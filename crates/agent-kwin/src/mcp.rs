@@ -306,6 +306,14 @@ impl fmt::Display for ShuttingDown {
 
 impl std::error::Error for ShuttingDown {}
 
+/// What [`EngineThread::shutdown`] did.
+#[derive(Debug, Clone)]
+pub struct Cleanup {
+    pub path: &'static str,
+    /// A warning for each temporary path that could not be removed.
+    pub leftovers: Vec<String>,
+}
+
 type Job = Box<dyn FnOnce(&mut Engine) + Send>;
 
 /// The one thread that owns the engine. Session, input and D-Bus state have thread affinity,
@@ -314,7 +322,7 @@ pub struct EngineThread {
     jobs: sync_mpsc::Sender<Job>,
     stopping: Arc<AtomicBool>,
     /// What the first [`shutdown`](Self::shutdown) did.
-    outcome: Mutex<Option<String>>,
+    outcome: Mutex<Option<Cleanup>>,
 }
 
 impl EngineThread {
@@ -358,12 +366,20 @@ impl EngineThread {
 
     /// Stop the session, or terminate the owned processes when a tool still holds the engine,
     /// and return what was done. Blocking and bounded; later calls return the first outcome.
-    pub fn shutdown(&self) -> String {
+    pub fn shutdown(&self) -> Cleanup {
         let mut outcome = lock(&self.outcome);
         outcome.get_or_insert_with(|| self.stop_session()).clone()
     }
 
-    fn stop_session(&self) -> String {
+    fn stop_session(&self) -> Cleanup {
+        let path = self.run_final_stop();
+        // Also after a stop that ran: it may have panicked, a path it could not remove gets one
+        // more chance, and so does what no session knows, such as an interrupted launch.
+        registry().close();
+        Cleanup { path, leftovers: registry().terminate_all() }
+    }
+
+    fn run_final_stop(&self) -> &'static str {
         self.stopping.store(true, Ordering::SeqCst);
         // A gesture in flight (a hold, a drag dwell, a swipe) ends at once and releases what it
         // pressed, so the stop below can run and release input held across calls too.
@@ -384,15 +400,12 @@ impl EngineThread {
         }));
         let running = has_started.recv_timeout(EXIT_DRAIN).is_ok();
         if !running && !claimed.swap(true, Ordering::SeqCst) {
-            registry().close();
-            registry().terminate_all();
             return "owned-process registry path (stop cancelled before it ran; owned groups \
-                    terminated)"
-                .to_owned();
+                    terminated)";
         }
         match has_finished.recv() {
-            Ok(()) => "serialized session_stop path (completed on the tool thread)".to_owned(),
-            Err(_) => "serialized session_stop path panicked".to_owned(),
+            Ok(()) => "serialized session_stop path (completed on the tool thread)",
+            Err(_) => "serialized session_stop path panicked",
         }
     }
 }
@@ -1214,9 +1227,13 @@ fn serve_stdio(flags: ServerFlags, engine: Arc<EngineThread>) -> Result<(), Stri
 fn finish(engine: &EngineThread, code: i32, failure: &str) -> ! {
     static EXITING: Mutex<()> = Mutex::new(());
     let _exiting = lock(&EXITING);
-    let outcome = catch_unwind(AssertUnwindSafe(|| engine.shutdown()))
-        .unwrap_or_else(|_| "cleanup panicked".to_owned());
-    let report = format!("{failure}agent-kwin: exit cleanup: {outcome}\n");
+    let Cleanup { path, leftovers } = catch_unwind(AssertUnwindSafe(|| engine.shutdown()))
+        .unwrap_or_else(|_| Cleanup { path: "cleanup panicked", leftovers: Vec::new() });
+    let mut report = failure.to_owned();
+    for warning in leftovers {
+        report.push_str(&format!("agent-kwin: {warning}\n"));
+    }
+    report.push_str(&format!("agent-kwin: exit cleanup: {path}\n"));
     // The write may block on a client that stopped draining stderr, so it gets a bounded thread.
     let (reported, has_reported) = sync_mpsc::channel();
     let writer = thread::Builder::new().spawn(move || {

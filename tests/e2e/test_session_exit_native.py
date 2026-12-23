@@ -6,7 +6,6 @@ import contextlib
 import json
 import os
 import shlex
-import shutil
 import signal
 import subprocess
 import time
@@ -59,8 +58,10 @@ EXIT_CODES = {"eof": 0, "sigterm": 128 + signal.SIGTERM}
 
 
 @contextlib.contextmanager
-def _server(command: str = "kwin-mcp") -> Generator[tuple[subprocess.Popen[str], _LineReader]]:
-    server = _spawn_with_stderr([command])
+def _server(
+    *command: str, env: dict[str, str] | None = None
+) -> Generator[tuple[subprocess.Popen[str], _LineReader]]:
+    server = _spawn_with_stderr([*(command or ("kwin-mcp",))], env)
     try:
         yield server, _LineReader(_stdout(server))
     finally:
@@ -181,34 +182,32 @@ def test_exit_amid_a_burst_of_launches_leaves_no_app(exit_mode: str) -> None:
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
-def test_a_failed_removal_is_reported_and_does_not_stop_the_cleanup() -> None:
-    """One undeletable directory costs neither the others nor the bounded exit."""
-    command = 'sh -c \'mkdir -p "$HOME/locked/inner" && chmod 0 "$HOME/locked"; exec sleep 600\''
-    home: Path | None = None
+def test_a_failed_removal_is_reported_and_does_not_stop_the_cleanup(tmp_path: Path) -> None:
+    """Directories that cannot be removed cost neither the others nor the bounded exit."""
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
     try:
-        with _server() as (server, reader):
+        with _server(env={**os.environ, "TMPDIR": str(tmp_path)}) as (server, reader):
             info = _start_server_session(server, reader, {"home": "isolated"})
             home, artifacts = Path(info["home_dir"]), Path(info["artifacts_dir"])
-            app = _launch_server_app(server, reader, 3, command)
-            locked = home / "locked"
-            assert _wait_until(lambda: locked.exists() and not os.access(locked, os.R_OK), 10)
-            assert artifacts.is_dir()
+            app = _launch_server_app(server, reader, 3, "sleep 600")
             pgid = _session_pgid(server.pid)
+            assert list(runtime.glob(f"{info['wayland_socket']}*"))
+            # Nothing can be deleted from a read-only directory, which is not the session's.
+            tmp_path.chmod(0o555)
+
             _fire_overrun_tool(server)
             time.sleep(1.0)
-
             stderr = _leave(server, "eof", SERVER_EXIT_TIMEOUT_TOOL_OVERRUN_SECONDS)
 
             assert "registry" in stderr, stderr
-            assert f"agent-kwin: cannot remove {home}: " in stderr, stderr
-            assert locked.exists()
-            # Registered after the home, so its removal comes after the failure.
-            assert not artifacts.exists()
+            for stuck in (home, artifacts):
+                assert f"agent-kwin: Cannot remove all of {stuck}: " in stderr, stderr
+                assert not list(stuck.iterdir())
+            # Registered after the home, so their removal comes after the failure.
+            assert not list(runtime.glob(f"{info['wayland_socket']}*"))
             _assert_session_gone(pgid, app["pid"])
     finally:
-        if home is not None and (home / "locked").exists():
-            (home / "locked").chmod(0o700)
-            shutil.rmtree(home)
+        tmp_path.chmod(0o700)
 
 
 def test_sigterm_amid_tool_calls_exits_143() -> None:

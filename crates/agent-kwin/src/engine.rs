@@ -48,7 +48,7 @@ use crate::schema::{
     WindowPlaceParams,
 };
 use crate::screenshot::{capture_frame_burst, capture_screenshot, reframe, to_frame};
-use crate::session::{Session, SessionConfig, SessionEnv, accessibility_enabled};
+use crate::session::{Session, SessionConfig, SessionEnv, Stopped, accessibility_enabled};
 use crate::wayland_globals;
 
 pub const SESSION_RUNNING_TEXT: &str = "Session already running.\nCall session_stop first.";
@@ -343,7 +343,7 @@ impl Engine {
         check_session_start(&params)?;
         self.require_no_session()?;
         // Whatever an earlier session that crashed left behind is bound to that session's bus.
-        self.reset_session_state();
+        let leftovers = self.reset_session_state();
 
         let SessionStartParams {
             screen_width,
@@ -365,7 +365,8 @@ impl Engine {
         // Nothing after this step can fail, so a failed start leaves no session behind.
         let session = Session::start_virtual(config, TOTAL_STEPS)?;
         let dbus_address = session.info().dbus_address.clone();
-        let mut warnings = session.info().startup_warnings.clone();
+        let mut warnings = leftovers;
+        warnings.extend_from_slice(&session.info().startup_warnings);
         self.session = Some(session);
         self.clipboard_enabled = enable_clipboard;
         self.retention = retention;
@@ -412,7 +413,7 @@ impl Engine {
             ));
         }
         self.require_no_session()?;
-        self.reset_session_state();
+        let leftovers = self.reset_session_state();
 
         let dbus_address = or_env(dbus_address, "DBUS_SESSION_BUS_ADDRESS").ok_or_else(|| {
             Error::runtime(
@@ -451,7 +452,7 @@ impl Engine {
             screenshot_dir.keep(),
             retention,
         );
-        let mut warnings = Vec::new();
+        let mut warnings = leftovers;
         self.connect_input(&dbus_address, &mut warnings);
         self.accessibility =
             live_accessibility(&mut session, &dbus_address, enable_accessibility, &mut warnings);
@@ -489,12 +490,12 @@ impl Engine {
         })
     }
 
-    fn reset_session_state(&mut self) {
+    /// Returns a warning for each temporary path that could not be removed.
+    fn reset_session_state(&mut self) -> Vec<String> {
         self.a11y.reset();
         // A session that died on its own is still here, with its files and its apps.
-        if let Some(mut session) = self.session.take() {
-            session.stop();
-        }
+        let leftovers =
+            self.session.take().map(|mut session| session.stop().warnings).unwrap_or_default();
         self.input = None;
         self.clipboard_enabled = false;
         self.retention = Retention::default();
@@ -502,6 +503,7 @@ impl Engine {
         self.accessibility = AccessibilityState::On;
         self.session_warnings = Vec::new();
         self.eis_lost = false;
+        leftovers
     }
 
     /// End the current session, releasing held input. Idempotent.
@@ -531,7 +533,8 @@ impl Engine {
         // The accessibility client is bound to this session's bus; drop it before the bus goes.
         self.a11y.reset();
         let kind = session.kind();
-        let kept = session.stop();
+        let Stopped { kept, warnings: leftovers } = session.stop();
+        warnings.extend(leftovers);
         self.reset_session_state();
         SessionStopResult { stopped: true, kind: Some(kind), kept, released, warnings }
     }

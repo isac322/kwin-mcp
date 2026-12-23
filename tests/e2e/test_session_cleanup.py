@@ -1,0 +1,235 @@
+"""What a session's end removes: homes that applications locked, but nothing behind a mount."""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import shutil
+import signal
+import subprocess
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+from _suite_policy import require_or_skip
+from test_exit_cleanup_virtual import (
+    SERVER_EXIT_TIMEOUT_SECONDS,
+    _is_live,
+    _launch_server_app,
+    _LineReader,
+    _rpc,
+    _start_server_session,
+    _structured,
+    _wait_until,
+)
+from test_session_exit_native import _leave, _server
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
+
+EXITS = ("eof", "sigterm")
+AS_ROOT_OF_A_NAMESPACE = ("unshare", "--user", "--map-root-user", "--mount")
+not_as_root = pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+
+
+@pytest.fixture
+def outside(tmp_path: Path) -> Generator[Path]:
+    """A read-only directory of the user that no session owns."""
+    path = tmp_path / "outside dir"
+    (path / "sub").mkdir(parents=True)
+    (path / "sub" / "file").write_text("keep")
+    path.chmod(0o555)
+    yield path
+    path.chmod(0o755)
+
+
+def _assert_untouched(outside: Path) -> None:
+    assert outside.stat().st_mode & 0o7777 == 0o555
+    assert (outside / "sub" / "file").read_text() == "keep"
+
+
+def _locking_app(outside: Path) -> str:
+    """An app that leaves directories like Go's module cache, and a link out of the home."""
+    script = f"""
+        mkdir -p "$HOME/go/mod/x" "$HOME/locked/inner" "$HOME/plain"
+        touch "$HOME/go/mod/x/f" "$HOME/locked/inner/f" "$HOME/plain/f"
+        ln -s {shlex.quote(str(outside))} "$HOME/go/mod/x/link"
+        chmod 555 "$HOME/go/mod/x" "$HOME/go/mod"
+        chmod 0 "$HOME/locked"
+        touch "$HOME/ready"
+        exec sleep 600
+    """
+    return f"sh -c {shlex.quote(script)}"
+
+
+def _stop(server: subprocess.Popen[str], reader: _LineReader) -> dict:
+    params: dict[str, object] = {"name": "session_stop", "arguments": {}}
+    result = _structured(_rpc(reader, server, 90, "tools/call", params))
+    assert result["stopped"], result
+    return result
+
+
+@not_as_root
+@pytest.mark.parametrize("ending", ["stop", *EXITS])
+def test_a_home_with_locked_directories_is_removed(ending: str, outside: Path) -> None:
+    with _server() as (server, reader):
+        info = _start_server_session(server, reader, {"home": "isolated"})
+        home, artifacts = Path(info["home_dir"]), Path(info["artifacts_dir"])
+        _launch_server_app(server, reader, 3, _locking_app(outside))
+        assert _wait_until((home / "ready").exists, 10)
+
+        if ending == "stop":
+            assert _stop(server, reader)["warnings"] == []
+        else:
+            assert "Cannot remove" not in _leave(server, ending, SERVER_EXIT_TIMEOUT_SECONDS)
+
+        assert not home.exists()
+        assert not artifacts.exists()
+    _assert_untouched(outside)
+
+
+def _cli(*args: str) -> dict:
+    command = ["agent-kwin", *args, "--json"]
+    done = subprocess.run(command, capture_output=True, text=True, timeout=90, check=False)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+@not_as_root
+@pytest.mark.parametrize("ending", ["stop", "sigterm"])
+def test_the_session_daemon_removes_a_locked_home(ending: str, outside: Path) -> None:
+    info = _cli("session", "start", "--home", "isolated")
+    try:
+        home = Path(info["home_dir"])
+        _cli("app", "launch", _locking_app(outside))
+        assert _wait_until((home / "ready").exists, 10)
+        if ending == "stop":
+            assert _cli("session", "stop")["warnings"] == []
+        else:
+            daemon = _daemon_pid()
+            os.kill(daemon, signal.SIGTERM)
+            assert _wait_until(lambda: not _is_live(daemon), SERVER_EXIT_TIMEOUT_SECONDS)
+        assert not home.exists()
+    finally:
+        _cli("session", "stop")
+    _assert_untouched(outside)
+
+
+def _daemon_pid() -> int:
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdigit() and _is_live(entry.name):
+            argv = (entry / "cmdline").read_bytes().split(b"\0")
+            if b"__daemon" in argv[1:2]:
+                return int(entry.name)
+    raise AssertionError("no session daemon")
+
+
+@not_as_root
+@pytest.mark.parametrize("ending", EXITS)
+def test_a_leftover_is_named_and_the_exit_tries_again(ending: str, tmp_path: Path) -> None:
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    temp_dir = tmp_path / "tmp"
+    temp_dir.mkdir()
+    try:
+        with _server(env={**os.environ, "TMPDIR": str(temp_dir)}) as (server, reader):
+            info = _start_server_session(server, reader, {"home": "isolated"})
+            stuck = [info["home_dir"], info["artifacts_dir"]]
+            # Nothing can be deleted from a read-only directory, which is not the session's.
+            temp_dir.chmod(0o555)
+
+            warnings = _stop(server, reader)["warnings"]
+
+            assert len(warnings) == 2, warnings
+            for path in stuck:
+                assert any(f"Cannot remove all of {path}: " in text for text in warnings), warnings
+                assert not list(Path(path).iterdir())
+            assert not list(runtime.glob(f"{info['wayland_socket']}*"))
+            assert temp_dir.stat().st_mode & 0o7777 == 0o555
+
+            temp_dir.chmod(0o755)
+            assert "Cannot remove" not in _leave(server, ending, SERVER_EXIT_TIMEOUT_SECONDS)
+            assert not list(temp_dir.iterdir())
+    finally:
+        temp_dir.chmod(0o755)
+
+
+@pytest.fixture
+def mounts() -> None:
+    """The server can run where its applications may mount."""
+    probe = [*AS_ROOT_OF_A_NAMESPACE, "mount", "-t", "tmpfs", "none", "/mnt"]
+    done = subprocess.run(probe, capture_output=True, text=True, check=False)
+    if done.returncode:
+        reason = f"container limit: no mount namespace ({done.stderr.strip()})"
+        require_or_skip("mount-namespace", reason, os.environ)
+
+
+def _mount_outside(
+    server: subprocess.Popen[str], reader: _LineReader, outside: Path
+) -> tuple[dict, Path]:
+    """Start a session whose application binds ``outside`` into its home."""
+    info = _start_server_session(server, reader, {"home": "isolated"})
+    home = Path(info["home_dir"])
+    # /tmp is one filesystem, so the device number does not give the mount away.
+    assert home.stat().st_dev == outside.stat().st_dev
+    # The blank in the name is escaped in the mount table.
+    script = f"""
+        mkdir "$HOME/a mount" && mount --bind {shlex.quote(str(outside))} "$HOME/a mount" &&
+        touch "$HOME/ready"
+        exec sleep 600
+    """
+    _launch_server_app(server, reader, 3, f"sh -c {shlex.quote(script)}")
+    assert _wait_until((home / "ready").exists, 10), "the app could not mount"
+    return info, home
+
+
+@pytest.mark.usefixtures("mounts")
+def test_session_stop_keeps_the_files_behind_a_mount(outside: Path) -> None:
+    home: Path | None = None
+    try:
+        with _server(*AS_ROOT_OF_A_NAMESPACE, "kwin-mcp") as (server, reader):
+            info, home = _mount_outside(server, reader, outside)
+            mount = home / "a mount"
+
+            warnings = _stop(server, reader)["warnings"]
+
+            _assert_untouched(outside)
+            assert len(warnings) == 1, warnings
+            assert str(home) in warnings[0]
+            assert f"'{mount}' is a mount point" in warnings[0]
+            assert "Unmount it" in warnings[0]
+            assert not Path(info["artifacts_dir"]).exists()
+
+            enter = [
+                "nsenter",
+                f"--target={server.pid}",
+                "--user",
+                "--mount",
+                "--preserve-credentials",
+            ]
+            subprocess.run([*enter, "umount", str(mount)], check=True)
+            _leave(server, "eof", SERVER_EXIT_TIMEOUT_SECONDS)
+            assert not home.exists()
+        _assert_untouched(outside)
+    finally:
+        if home is not None:
+            shutil.rmtree(home, ignore_errors=True)
+
+
+@pytest.mark.usefixtures("mounts")
+@pytest.mark.parametrize("ending", EXITS)
+def test_an_exit_keeps_the_files_behind_a_mount(ending: str, outside: Path) -> None:
+    home: Path | None = None
+    try:
+        with _server(*AS_ROOT_OF_A_NAMESPACE, "kwin-mcp") as (server, reader):
+            info, home = _mount_outside(server, reader, outside)
+
+            stderr = _leave(server, ending, SERVER_EXIT_TIMEOUT_SECONDS)
+
+            _assert_untouched(outside)
+            assert f"agent-kwin: Cannot remove {home}: '{home}/a mount' is a mount" in stderr
+            assert not Path(info["artifacts_dir"]).exists()
+    finally:
+        # The mount went with the namespace.
+        if home is not None:
+            shutil.rmtree(home, ignore_errors=True)

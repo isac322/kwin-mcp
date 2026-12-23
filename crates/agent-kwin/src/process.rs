@@ -22,6 +22,7 @@ use rustix::process::{
 
 use crate::error::{Error, Result};
 use crate::pyfmt::repr_str;
+use crate::remove::remove_tree;
 use crate::session::set_accessibility_enabled;
 
 /// Time between SIGTERM and SIGKILL for launched apps, shared across all of them.
@@ -135,21 +136,18 @@ impl Registry {
             }
         }
         // Outside the lock, because the removal sleeps between retries.
-        remove_tree(path);
+        remove_trees(&[path.to_owned()]);
         Err(Error::runtime("the process registry is closed; refusing to register a temp dir"))
     }
 
-    /// Forget a temp path without removing it.
-    pub fn unregister_temp_dir(&self, path: &Path) {
-        self.lock().temp_paths.retain(|known| known != path);
-    }
-
-    /// Remove a temp path and forget it; one that cannot be removed stays registered, so the
-    /// exit path tries again.
-    pub fn remove_temp_dir(&self, path: &Path) {
-        if remove_tree(path) {
-            self.unregister_temp_dir(path);
-        }
+    /// Remove temp paths and forget them. One that cannot be removed stays registered, so the
+    /// exit path tries again; the result has a warning for each of those.
+    pub fn remove_temp_paths(&self, paths: &[PathBuf]) -> Vec<String> {
+        let left = remove_trees(paths);
+        self.lock()
+            .temp_paths
+            .retain(|known| !paths.contains(known) || left.iter().any(|(path, _)| path == known));
+        left.into_iter().map(|(_, warning)| warning).collect()
     }
 
     /// Turn a live desktop's accessibility switch on and record it for restoring.
@@ -266,8 +264,9 @@ impl Registry {
     /// Stop every owned group, turn accessibility switches back off and remove temp paths.
     ///
     /// For the exit path, after `close()`. The engine thread may still own the `Child` handles,
-    /// so the leaders are left for the exit of this process to reap.
-    pub fn terminate_all(&self) {
+    /// so the leaders are left for the exit of this process to reap. Returns a warning for each
+    /// temp path that stays.
+    pub fn terminate_all(&self) -> Vec<String> {
         let leaders = self.lock().leaders.clone();
         self.escalate(&leaders, TERM_GRACE, KILL_GRACE);
         let restores = self.lock().accessibility_restores.clone();
@@ -275,9 +274,7 @@ impl Registry {
             self.restore_accessibility(&dbus_address);
         }
         let paths = self.lock().temp_paths.clone();
-        for path in paths {
-            self.remove_temp_dir(&path);
-        }
+        self.remove_temp_paths(&paths)
     }
 
     #[cfg(test)]
@@ -338,34 +335,28 @@ fn is_live_member(stat: &[u8], groups: &[i32]) -> bool {
         .is_some_and(|group: i32| groups.contains(&group))
 }
 
-/// Remove a directory tree or file, retrying while stragglers finish writing.
-///
-/// Reports what is left behind on stderr: ignoring it once hid a leaked home for a whole session.
-fn remove_tree(path: &Path) -> bool {
-    let mut attempt = 1;
-    loop {
-        let result = match fs::symlink_metadata(path) {
-            Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
-            Ok(_) => fs::remove_file(path),
-            Err(error) => Err(error),
-        };
-        match result {
-            Ok(()) => return true,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return true,
-            Err(error) if attempt == REMOVE_ATTEMPTS => {
-                eprintln!("agent-kwin: cannot remove {}: {error}", path.display());
-                return false;
-            }
-            Err(_) => {}
+/// Remove temp paths, retrying while stragglers finish writing. The retries are shared, so the
+/// time does not grow with the number of paths that stay. Returns those, each with a warning.
+fn remove_trees(paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
+    let remove = |path: &PathBuf| {
+        remove_tree(path).err().map(|obstacle| (path.clone(), obstacle.warning(path)))
+    };
+    let mut left: Vec<_> = paths.iter().filter_map(remove).collect();
+    for _ in 1..REMOVE_ATTEMPTS {
+        if left.is_empty() {
+            break;
         }
-        attempt += 1;
         thread::sleep(REMOVE_RETRY_DELAY);
+        left = left.iter().filter_map(|(path, _)| remove(path)).collect();
     }
+    left
 }
 
 #[cfg(test)]
 mod tests {
     use std::io::{Read, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::slice;
 
     use super::*;
 
@@ -395,6 +386,33 @@ mod tests {
         assert!(registry.spawn(&mut Command::new("true")).is_err());
         assert!(registry.register_temp_dir(&dir).is_err());
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn a_path_that_stays_costs_no_other_and_is_tried_again() {
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let registry = Registry::new();
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join("parent");
+        let (stuck, other) = (parent.join("stuck"), root.path().join("other"));
+        for dir in [&stuck, &other] {
+            fs::create_dir_all(dir).unwrap();
+            registry.register_temp_dir(dir).unwrap();
+        }
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let warnings = registry.remove_temp_paths(&[stuck.clone(), other.clone()]);
+
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains(&*stuck.to_string_lossy()), "{warnings:?}");
+        assert!(!other.exists());
+        assert_eq!(registry.temp_paths(), slice::from_ref(&stuck));
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+        registry.close();
+        assert!(registry.terminate_all().is_empty());
+        assert!(!stuck.exists());
     }
 
     #[test]

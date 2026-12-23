@@ -19,6 +19,7 @@ pub mod models;
 pub mod process;
 pub mod progress;
 pub mod pyfmt;
+mod remove;
 pub mod repl;
 pub mod schema;
 pub mod screenshot;

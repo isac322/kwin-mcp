@@ -243,7 +243,7 @@ def _spawn_new_session(argv: list[str]) -> subprocess.Popen[str]:
     )
 
 
-def _spawn_with_stderr(argv: list[str]) -> subprocess.Popen[str]:
+def _spawn_with_stderr(argv: list[str], env: dict[str, str] | None = None) -> subprocess.Popen[str]:
     """Spawn the server with stderr piped, so the exit outcome line can be read.
 
     The server writes a single ``agent-kwin: exit cleanup: ...`` line to stderr before
@@ -256,6 +256,7 @@ def _spawn_with_stderr(argv: list[str]) -> subprocess.Popen[str]:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        env=env,
     )
 
 
@@ -938,20 +939,18 @@ def test_virtual_keep_screen_captures_busy_exit_keeps_screen_capture_dir_removes
         shutil.rmtree(screenshot_dir, ignore_errors=True)
 
 
-# The app locks a subdirectory of its isolated home, so the busy-exit registry path
-# cannot remove that home: the removal error must not cost the bounded exit.
+# The app locks a subdirectory of its isolated home, as Go does with its module cache.
 _LOCKING_APP_COMMAND = (
     'sh -c \'mkdir -p "$HOME/locked/inner" && chmod 0 "$HOME/locked" && exec sleep 600\''
 )
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
-def test_busy_exit_with_undeletable_home_dir_still_exits_bounded() -> None:
-    """A temp dir the registry cannot remove does not block the bounded busy exit.
+def test_busy_exit_removes_a_home_an_app_locked() -> None:
+    """A directory without permissions does not keep the isolated home at the busy exit.
 
-    The launched app leaves an inaccessible subdirectory in the isolated home. On the
-    busy-exit registry path the home's removal fails; the server must still terminate
-    the owned groups and exit 0 within the bound.
+    The registry path opens it up and removes the whole home, still terminates the owned
+    groups and exits 0 within the bound.
     """
     server = _spawn_with_stderr(["kwin-mcp"])
     reader = _LineReader(_stdout(server))
@@ -987,6 +986,7 @@ def test_busy_exit_with_undeletable_home_dir_still_exits_bounded() -> None:
             f"expected the stderr outcome line to name the registry path, got: {stderr!r}"
         )
         _assert_session_gone(pgid, app_pid)
+        assert not home_dir.exists(), f"the locked home survived the exit: {home_dir}"
     finally:
         if server.poll() is None:
             server.kill()

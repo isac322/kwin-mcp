@@ -70,7 +70,9 @@ pub fn run(live: bool) -> i32 {
     runtime.block_on(shell.run(live, io::stdin().is_terminal()));
     // Also terminates what the session does not know about, such as an application whose
     // launch was interrupted.
-    engine.shutdown();
+    for warning in engine.shutdown().leftovers {
+        let _ = writeln!(io::stderr(), "Warning: {warning}");
+    }
     0
 }
 

@@ -213,6 +213,7 @@ crates/agent-kwin/               # The program: MCP server, one-shot commands, R
         +-- supervisor.rs        # Leader of a virtual session: private D-Bus daemon, AT-SPI bus and KWin
         +-- service_file.rs      # D-Bus service-file parser and exec helper for the direct AT-SPI start
         +-- process.rs           # Process groups, temp paths and accessibility switches the process owns
+        +-- remove.rs            # Removal of temporary trees, never through a mount
         +-- deps.rs              # External programs and the packages that provide them
         +-- a11y.rs              # AT-SPI2 client: queries, waits, refs and actions
         +-- spoken_name.rs       # Unicode normalization and spoken accessible-name matching
@@ -268,7 +269,7 @@ integrations/
 
 There is no MCP tool that discovers sessions: each virtual KWin runs on a private D-Bus bus with no central registry, while a live KWin registers `org.kde.KWin` on `$DBUS_SESSION_BUS_ADDRESS`. That is why `session_start` and `session_connect` are separate tools. `agent-kwin session list` only knows the daemons of the one-shot commands, by their sockets.
 
-Read the exit path before changing session teardown. When the server exits, `mcp.rs` runs `session_stop` on the engine thread. If a running tool still holds that thread after 2 seconds, the `Registry` in `process.rs` terminates the owned process groups and removes the temporary directories directly. The registry signals a group only while its leader is still an unreaped child of the process, so a live session's KWin and pre-existing apps are never reached. The REPL and the session daemon use the same path.
+Read the exit path before changing session teardown. When the server exits, `mcp.rs` runs `session_stop` on the engine thread. If a running tool still holds that thread after 2 seconds, the `Registry` in `process.rs` terminates the owned process groups and removes the temporary directories directly. Either way the registry then retries what could not be removed. `remove.rs` deletes these trees: it must never cross a mount or follow a symlink, because the files behind them are the user's. The registry signals a group only while its leader is still an unreaped child of the process, so a live session's KWin and pre-existing apps are never reached. The REPL and the session daemon use the same path.
 
 ## Pull Request Process
 

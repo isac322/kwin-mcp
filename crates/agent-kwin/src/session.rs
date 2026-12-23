@@ -12,6 +12,7 @@ use std::mem;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdout, Command, Stdio};
+use std::slice;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -266,13 +267,22 @@ impl Session {
         Ok(true)
     }
 
-    /// Stop everything the session started. Returns the retained directories that still exist.
-    pub fn stop(&mut self) -> KeptPaths {
+    /// Stop everything the session started.
+    pub fn stop(&mut self) -> Stopped {
         match self {
             Self::Virtual(session) => session.stop(),
             Self::Live(session) => session.stop(),
         }
     }
+}
+
+/// What is left of a stopped session.
+#[derive(Debug, Default)]
+pub struct Stopped {
+    /// The retained directories that still exist.
+    pub kept: KeptPaths,
+    /// One for each temporary path that could not be removed.
+    pub warnings: Vec<String>,
 }
 
 /// Where sessions keep their resources.
@@ -448,9 +458,9 @@ impl VirtualSession {
         self.supervisor.as_mut().is_some_and(|child| self.registry.poll(child).is_none())
     }
 
-    fn stop(&mut self) -> KeptPaths {
+    fn stop(&mut self) -> Stopped {
         if mem::replace(&mut self.stopped, true) {
-            return KeptPaths { artifacts_dir: None, home_dir: None };
+            return Stopped::default();
         }
         // Apps lead their own groups. They go first: a surviving one would keep writing into the
         // isolated home and defeat its removal.
@@ -459,13 +469,12 @@ impl VirtualSession {
             // Also reaches the descendants of a supervisor that is already dead.
             self.registry.terminate(&mut [&mut child], SESSION_STOP_GRACE, SESSION_STOP_GRACE);
         }
-        for path in mem::take(&mut self.owned_paths) {
-            self.registry.remove_temp_dir(&path);
-        }
-        KeptPaths {
+        let warnings = self.registry.remove_temp_paths(&mem::take(&mut self.owned_paths));
+        let kept = KeptPaths {
             artifacts_dir: kept_dir(Some(&self.info.screenshot_dir), self.retention.artifacts),
             home_dir: kept_dir(self.info.home_dir.as_deref(), self.retention.home),
-        }
+        };
+        Stopped { kept, warnings }
     }
 }
 
@@ -479,20 +488,23 @@ pub struct LiveSession {
 
 impl LiveSession {
     /// Disconnect: stop only the apps launched through this connection.
-    fn stop(&mut self) -> KeptPaths {
+    fn stop(&mut self) -> Stopped {
         if mem::replace(&mut self.stopped, true) {
-            return KeptPaths { artifacts_dir: None, home_dir: None };
+            return Stopped::default();
         }
         self.apps.terminate();
         // A no-op unless this connection switched accessibility on.
         self.apps.registry.restore_accessibility(&self.info.dbus_address);
-        if !self.retention.artifacts {
-            self.apps.registry.remove_temp_dir(&self.info.screenshot_dir);
-        }
-        KeptPaths {
+        let warnings = if self.retention.artifacts {
+            Vec::new()
+        } else {
+            self.apps.registry.remove_temp_paths(slice::from_ref(&self.info.screenshot_dir))
+        };
+        let kept = KeptPaths {
             artifacts_dir: kept_dir(Some(&self.info.screenshot_dir), self.retention.artifacts),
             home_dir: None,
-        }
+        };
+        Stopped { kept, warnings }
     }
 }
 
@@ -1065,7 +1077,7 @@ mod tests {
             let frame = info.screenshot_dir.join("frame.png");
             fs::write(&frame, "png").unwrap();
 
-            let kept = session.stop();
+            let kept = session.stop().kept;
 
             let path = |dir: &Path| dir.display().to_string();
             assert_eq!(
@@ -1078,7 +1090,7 @@ mod tests {
             assert_eq!(frame.exists(), retention.artifacts, "{context}");
             assert_only_retained_dirs_exist(&harness, retention, &context);
 
-            let again = session.stop();
+            let again = session.stop().kept;
             assert_eq!((again.artifacts_dir, again.home_dir), (None, None), "{context}");
         }
     }
@@ -1307,12 +1319,12 @@ mod tests {
             let mut live = harness.live(Retention { artifacts, home: false });
             let dir = live.info.screenshot_dir.clone();
 
-            let kept = live.stop();
+            let kept = live.stop().kept;
 
             assert_eq!(kept.artifacts_dir, artifacts.then(|| dir.display().to_string()));
             assert_eq!(dir.is_dir(), artifacts);
             assert!(harness.host.registry.temp_paths().is_empty());
-            assert_eq!(live.stop().artifacts_dir, None);
+            assert_eq!(live.stop().kept.artifacts_dir, None);
         }
     }
 

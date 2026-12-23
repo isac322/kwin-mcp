@@ -116,6 +116,7 @@ These are properties of the Wayland / AT-SPI2 / EIS stack, not bugs. Know them o
 
 - Release anything you held with `pointer_hold` / `keyboard_hold` (`phase="release"`); `session_stop` also releases it.
 - Always call `session_stop` once the task is complete, even if a step errored.
+- Read the `warnings` of `session_stop`: they name temporary paths it could not remove. When one contains a mount, unmount it before deleting the path; deleting through it destroys the mounted files.
 - If `retention={"artifacts": true}` was used, `/tmp/agent-kwin-screenshots-*` (screenshots, frames and app logs) survives `session_stop`. Delete it explicitly when no longer needed.
 - If `home="isolated"` with `retention={"home": true}` was used, the temp HOME under `/tmp/` also survives — delete it manually.
 

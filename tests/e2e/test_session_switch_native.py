@@ -11,7 +11,6 @@ import contextlib
 import json
 import os
 import shlex
-import shutil
 import signal
 import subprocess
 import sys
@@ -27,11 +26,9 @@ from test_exit_cleanup_virtual import (
     _fire_overrun_tool,
     _initialize_server,
     _LineReader,
-    _rpc,
     _spawn_with_stderr,
     _stdin,
     _stdout,
-    _structured,
     _wait_until,
 )
 from test_session_accessibility_switch import _kwin_without_a11y_bus
@@ -53,7 +50,8 @@ DENIED = "Error org.freedesktop.DBus.Error.AccessDenied: stub refuses"
 # argv: a JSON object of behaviours, then the log file.
 # Behaviours: "enabled" is the initial value; "Get", "SetTrue" and "SetFalse" name what the call
 # does: "answer" (default), "refuse", "stall" (never answers), "lose" (applies, never answers),
-# "slow", or for Get a malformed answer: "none", "string", "int", "bare".
+# "slow" ("slow_s" seconds if given), or for Get a malformed answer: "none", "string", "int",
+# "bare".
 _FAKE_A11Y_BUS = f"""
 import json, sys, time
 import dbus, dbus.lowlevel
@@ -91,7 +89,7 @@ def handle(bus, message):
     print(f"{{member}} {{message.get_signature()}} {{args[0]}}{{kind}}", file=log)
     does = behaviour.get(member if value is None else f"Set{{bool(value)}}", "answer")
     if does == "slow":
-        time.sleep({SLOW_S})
+        time.sleep(behaviour.get("slow_s", {SLOW_S}))
     if does == "refuse":
         name = "org.freedesktop.DBus.Error.AccessDenied"
         bus.send_message(dbus.lowlevel.ErrorMessage(message, name, "stub refuses"))
@@ -411,30 +409,28 @@ def test_exit_waits_for_a_restore_in_progress(tmp_path: Path) -> None:
 def test_a_connect_cannot_switch_once_the_exit_has_begun(tmp_path: Path) -> None:
     """A connect that learns during the exit that the switch is off does not turn it on.
 
-    The exit cleans up 2 s after the signal. Directories it cannot delete, each tried for 0.6 s,
-    keep it busy until after the slow read of the switch is answered.
+    The exit cleans up 2 s after the signal. An artifacts dir it cannot delete takes it another
+    0.6 s and a client that does not read stderr 1 s, so the slow read of the switch is answered
+    in between.
     """
-    locked: list[Path] = []
+    temp_dir = tmp_path / "tmp"
+    temp_dir.mkdir()
     with _kwin_without_a11y_bus(tmp_path) as live:
-        server = _spawn_with_stderr(["kwin-mcp"])
+        server = _spawn_with_stderr(["kwin-mcp"], {**os.environ, "TMPDIR": str(temp_dir)})
         try:
             reader = _LineReader(_stdout(server))
             _initialize_server(server, reader)
+            _fill_stderr(server)
             arguments: dict[str, object] = {
                 "dbus_address": live.dbus_address,
                 "wayland_display": live.wayland_display,
+                "enable_accessibility": True,
             }
-            for number in range(6):
-                params: dict[str, object] = {"name": "session_connect", "arguments": arguments}
-                info = _structured(_rpc(reader, server, 10 + number, "tools/call", params))
-                locked.append(Path(info["artifacts_dir"]) / "locked")
-                (locked[-1] / "inner").mkdir(parents=True)
-                locked[-1].chmod(0)
-                params = {"name": "session_stop", "arguments": {}}
-                assert _structured(_rpc(reader, server, 30 + number, "tools/call", params))
-            with _fake_a11y_bus(live, tmp_path / "log", Get="slow") as fake:
-                _call(server, 50, "session_connect", {**arguments, "enable_accessibility": True})
+            with _fake_a11y_bus(live, tmp_path / "log", Get="slow", slow_s=2.8) as fake:
+                _call(server, 50, "session_connect", arguments)
                 assert _wait_until(lambda: "Get ss org.a11y.Status" in fake.lines(), 20)
+                assert list(temp_dir.iterdir()), "the connect made no artifacts dir"
+                temp_dir.chmod(0o555)
 
                 server.send_signal(signal.SIGTERM)
                 exit_code = server.wait(timeout=SERVER_EXIT_TIMEOUT_TOOL_OVERRUN_SECONDS)
@@ -445,9 +441,20 @@ def test_a_connect_cannot_switch_once_the_exit_has_begun(tmp_path: Path) -> None
         finally:
             server.kill()
             server.wait()
-            for path in locked:
-                path.chmod(0o700)
-                shutil.rmtree(path.parent)
+            temp_dir.chmod(0o700)
+
+
+def _fill_stderr(server: subprocess.Popen[str]) -> None:
+    """Fill the stderr pipe, so that the server's next write to it blocks."""
+    assert server.stderr is not None
+    # An open file description of its own: the server's writes must still block.
+    filler = os.open(f"/proc/self/fd/{server.stderr.fileno()}", os.O_WRONLY | os.O_NONBLOCK)
+    try:
+        with contextlib.suppress(BlockingIOError):
+            while True:
+                os.write(filler, b"x")
+    finally:
+        os.close(filler)
 
 
 def _call(

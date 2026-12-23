@@ -117,7 +117,7 @@ async def test_installed_server_observes_virtual_session_and_apps(
             )
             assert isinstance(kwin_owner["reply"], str), kwin_owner
             assert re.fullmatch(r":\d+\.\d+", kwin_owner["reply"]), kwin_owner
-            assert owner_text.startswith(kwin_owner["reply"]), owner_text
+            assert owner_text == f"(reply signature 's')\n{kwin_owner['reply']}", owner_text
 
             kcalc, kcalc_text = await client.call_structured("app_launch", {"command": "kcalc"})
             assert kcalc["command"] == "kcalc", kcalc

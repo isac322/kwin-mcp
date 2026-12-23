@@ -68,13 +68,15 @@ jobs:
           install -d shard-status
           install -d "${{ runner.temp }}/e2e-image"
 
-      - name: Download the KWin test image
+      - &download_image
+        name: Download the KWin test image
         uses: actions/download-artifact@v8
         with:
           name: e2e-image-${{ matrix.row.label }}
           path: ${{ runner.temp }}/e2e-image
 
-      - name: Load the KWin test image
+      - &load_image
+        name: Load the KWin test image
         shell: bash
         run: |
           set -o pipefail
@@ -123,7 +125,8 @@ jobs:
       # path. KWin >= 6.8 also needs the host's udmabuf allocator for its
       # virtual software render device; only the actual E2E container gets it
       # when needed.
-      - name: Prepare the udmabuf software allocator when required
+      - &udmabuf
+        name: Prepare the udmabuf software allocator when required
         shell: bash
         run: |
           set -euo pipefail
@@ -375,3 +378,157 @@ jobs:
           --jobs-file "${{ runner.temp }}/e2e-jobs.json"
           --label "${{ matrix.row.label }}"
           --shards 5
+
+  # The Rust rewrite (crates/kwin-pilot) runs the same suite on the same images.
+  pilot-binary:
+    name: Build kwin-pilot (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-26.04
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the release binary
+        run: |
+          docker build --file docker/pilot.Dockerfile --target pilot-builder \
+            --output type=local,dest=pilot-binary .
+
+      - name: Upload the release binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: kwin-pilot-${{ matrix.arch }}
+          path: pilot-binary/kwin-pilot
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  pilot-shard:
+    name: kwin-pilot E2E (${{ matrix.row.label }}, ${{ matrix.shard }}/5)
+    needs: [build-image, pilot-binary]
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+        row: *e2e_rows
+    runs-on: ${{ matrix.row.runner }}
+    timeout-minutes: 40
+    env:
+      E2E_ARTIFACT_DIR: artifacts/pilot/${{ matrix.row.label }}-s${{ matrix.shard }}
+      E2E_CONTAINER_NAME: kwin-pilot-e2e-${{ matrix.row.label }}-s${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Create the artifact directories
+        run: |
+          install -d -m 0777 "$E2E_ARTIFACT_DIR"
+          install -d "${{ runner.temp }}/e2e-image"
+
+      - *download_image
+      - *load_image
+
+      - name: Download the release binary
+        uses: actions/download-artifact@v8
+        with:
+          name: kwin-pilot-${{ contains(matrix.row.label, 'arm64') && 'arm64' || 'amd64' }}
+          path: pilot-binary
+
+      - name: Add the binary and its test suite to the image
+        run: |
+          docker build --file docker/pilot.Dockerfile \
+            --build-context pilot-builder=pilot-binary \
+            --build-arg E2E_IMAGE=kwin-mcp-e2e --tag kwin-pilot-e2e .
+
+      - *udmabuf
+
+      - name: Write the common container arguments
+        shell: bash
+        run: |
+          args=(--volume "$PWD/$E2E_ARTIFACT_DIR:/artifacts")
+          if [[ "${KWIN_MCP_NEEDS_UDMABUF:-0}" == 1 ]]; then
+            args+=(--device=/dev/udmabuf:/dev/udmabuf:rw)
+            args+=(--group-add "$(stat -c '%g' /dev/udmabuf)")
+            args+=(--env KWIN_MCP_E2E_SCREENSHOT=1)
+          fi
+          printf '%s\n' "${args[@]}" > "${{ runner.temp }}/docker-args"
+
+      - name: Require every excluded test to exist
+        if: matrix.shard == 1
+        run: |
+          docker run --rm --env KWIN_MCP_ARTIFACT_DIR= --env KWIN_PILOT_CHECK_EXCLUDED=1 \
+            kwin-pilot-e2e /app/crates/kwin-pilot/parity/run-e2e.sh --collect-only -q | tail -n 3
+
+      - name: Run the end-to-end tests against kwin-pilot
+        shell: bash
+        run: |
+          set -o pipefail
+          mapfile -t docker_args < "${{ runner.temp }}/docker-args"
+          timeout --signal=INT --kill-after=1m 25m \
+            docker run "${docker_args[@]}" \
+              --name "$E2E_CONTAINER_NAME" \
+              --env KWIN_MCP_E2E_STRICT_SKIPS=1 \
+              --env KWIN_MCP_E2E_REQUIRE=layer-shell \
+              kwin-pilot-e2e \
+              /app/crates/kwin-pilot/parity/run-e2e.sh -v \
+                -m "not slow" \
+                --kwin-shard="${{ matrix.shard }}/5" \
+                --junitxml=/artifacts/junit.xml \
+              2>&1 | tee "$E2E_ARTIFACT_DIR/pytest.log"
+
+      - name: Run the fault and isolation checks
+        if: ${{ !cancelled() && matrix.shard == 1 }}
+        shell: bash
+        run: |
+          set -o pipefail
+          mapfile -t docker_args < "${{ runner.temp }}/docker-args"
+          timeout --signal=INT --kill-after=1m 10m \
+            docker run --rm "${docker_args[@]}" kwin-pilot-e2e \
+              /opt/kwin-mcp-venv/bin/python \
+              /app/crates/kwin-pilot/parity/faults.py /opt/pilot/kwin-pilot \
+              2>&1 | tee "$E2E_ARTIFACT_DIR/faults.log"
+
+      - name: Compare every reply with kwin-mcp
+        if: ${{ !cancelled() && matrix.shard == 1 }}
+        shell: bash
+        run: |
+          set -o pipefail
+          mapfile -t docker_args < "${{ runner.temp }}/docker-args"
+          timeout --signal=INT --kill-after=1m 10m \
+            docker run --rm "${docker_args[@]}" kwin-pilot-e2e \
+              /opt/kwin-mcp-venv/bin/python \
+              /app/crates/kwin-pilot/parity/differential.py \
+              kwin-mcp "/opt/pilot/kwin-pilot mcp" \
+              2>&1 | tee "$E2E_ARTIFACT_DIR/differential.log"
+
+      - name: Remove the test container
+        if: always()
+        run: docker rm --force "$E2E_CONTAINER_NAME" || true
+
+      - name: Normalize artifact permissions
+        if: always()
+        run: sudo chmod -R a+rX "$E2E_ARTIFACT_DIR"
+
+      - name: Upload the kwin-pilot artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: kwin-pilot-e2e-${{ matrix.row.label }}-s${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          path: ${{ env.E2E_ARTIFACT_DIR }}
+          if-no-files-found: warn
+
+  # One stable check name for all rows and shards.
+  pilot:
+    name: kwin-pilot E2E
+    needs: [build-image, pilot-binary, pilot-shard]
+    if: always()
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Require every row and shard to have succeeded
+        run: test "${{ join(needs.*.result, ' ') }}" = "success success success"

@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from atspi_oracle import AtspiOracle
+from kwin_oracle import KWinOracle
 from probe_session import (
     KEY_KINDS,
     PROBE_APP,
@@ -372,6 +373,10 @@ def test_unicode_nothing_requested_text(
     socket = info.wayland_socket
     with ZooProcess(wayland_display=socket, dbus_address=info.dbus_address) as zoo:
         zoo.expect(f"window: {MAIN_CAPTION}")
+        # The line says GTK mapped it; KWin lists the window a little later.
+        KWinOracle(info.dbus_address).wait_for_windows(
+            lambda ws: any(w.caption == MAIN_CAPTION for w in ws)
+        )
         engine.window_focus(WindowSelector(app_id=ZOO_APP_ID, caption=MAIN_CAPTION))
         _seed(socket, SENTINEL)
 

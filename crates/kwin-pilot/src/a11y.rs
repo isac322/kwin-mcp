@@ -1,0 +1,3058 @@
+//! AT-SPI2 client: element queries, waits, live re-reads of refs and actions.
+//!
+//! Speaks `org.a11y.atspi.*` directly on the accessibility bus and follows libatspi in what it
+//! reads, in its role names and state nicks, and in how long it waits for an application. Every
+//! element returned carries a ref `e<generation>.<n>` that names it in an LRU ref table; a new
+//! connection to the accessibility bus starts a new generation.
+
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::OsStr;
+use std::fmt;
+use std::ops::Range;
+use std::pin::pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Duration;
+
+use futures_util::future::join_all;
+use futures_util::stream::{self, FuturesUnordered, StreamExt};
+use tokio::sync::{OnceCell, Semaphore, mpsc, oneshot};
+use tokio::time::{Instant, sleep, timeout, timeout_at};
+use zbus::message::Type;
+use zbus::{
+    DBusError as _, DynamicType, Message, MessageStream, OwnedObjectPath, OwnedVariant, Structure,
+    Variant,
+};
+
+use crate::bus::{Bus, BusError};
+use crate::error::{Error, Result};
+use crate::kwin::{KWin, KWinWindow};
+use crate::models::{ElementAddress, Locator, MatchMode, Rect, UIElement, WaitUntil};
+use crate::progress;
+use crate::pyfmt::{fmt_g, repr_list, repr_str};
+use crate::schema::close_match;
+use crate::session::SessionEnv;
+use crate::spoken_name::{
+    SpokenNameKey, casefold, collapse_whitespace, normalize_spoken_name, spoken_name_matches,
+};
+
+const REGISTRY: &str = "org.a11y.atspi.Registry";
+const ROOT_PATH: &str = "/org/a11y/atspi/accessible/root";
+/// The path of a reference to no object.
+const NULL_PATH: &str = "/org/a11y/atspi/null";
+
+const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
+const APPLICATION: &str = "org.a11y.atspi.Application";
+const ACTION: &str = "org.a11y.atspi.Action";
+const COMPONENT: &str = "org.a11y.atspi.Component";
+const TEXT: &str = "org.a11y.atspi.Text";
+const VALUE: &str = "org.a11y.atspi.Value";
+
+/// The signals that announce destroyed objects and applications that left the bus.
+///
+/// `ChildrenChanged` is left out: a removed child may only have moved to another parent, and
+/// libatspi keeps such an object alive too.
+const REMOVAL_SIGNALS: [&str; 3] = [
+    "type='signal',interface='org.a11y.atspi.Cache',member='RemoveAccessible'",
+    "type='signal',interface='org.a11y.atspi.Event.Object',member='StateChanged',arg0='defunct'",
+    "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',\
+     member='NameOwnerChanged'",
+];
+
+/// `ATSPI_COORD_TYPE_WINDOW`.
+///
+/// WINDOW extents are window-local and reliable for both Qt and GTK; SCREEN extents are (0,0) on
+/// GTK4 and already include the output origin for Qt on a second output, so they cannot be used.
+const COORD_WINDOW: u32 = 1;
+
+/// `ATSPI_ROLE_EXTENDED`: the application names the role itself.
+const ROLE_EXTENDED: usize = 70;
+
+/// `atspi_role_get_name()` of every role, by value.
+const ROLES: [&str; 132] = [
+    "invalid",
+    "accelerator label",
+    "alert",
+    "animation",
+    "arrow",
+    "calendar",
+    "canvas",
+    "check box",
+    "check menu item",
+    "color chooser",
+    "column header",
+    "combo box",
+    "date editor",
+    "desktop icon",
+    "desktop frame",
+    "dial",
+    "dialog",
+    "directory pane",
+    "drawing area",
+    "file chooser",
+    "filler",
+    "focus traversable",
+    "font chooser",
+    "frame",
+    "glass pane",
+    "html container",
+    "icon",
+    "image",
+    "internal frame",
+    "label",
+    "layered pane",
+    "list",
+    "list item",
+    "menu",
+    "menu bar",
+    "menu item",
+    "option pane",
+    "page tab",
+    "page tab list",
+    "panel",
+    "password text",
+    "popup menu",
+    "progress bar",
+    "button",
+    "radio button",
+    "radio menu item",
+    "root pane",
+    "row header",
+    "scroll bar",
+    "scroll pane",
+    "separator",
+    "slider",
+    "spin button",
+    "split pane",
+    "status bar",
+    "table",
+    "table cell",
+    "table column header",
+    "table row header",
+    "tearoff menu item",
+    "terminal",
+    "text",
+    "toggle button",
+    "tool bar",
+    "tool tip",
+    "tree",
+    "tree table",
+    "unknown",
+    "viewport",
+    "window",
+    "extended",
+    "header",
+    "footer",
+    "paragraph",
+    "ruler",
+    "application",
+    "autocomplete",
+    "editbar",
+    "embedded",
+    "entry",
+    "chart",
+    "caption",
+    "document frame",
+    "heading",
+    "page",
+    "section",
+    "redundant object",
+    "form",
+    "link",
+    "input method window",
+    "table row",
+    "tree item",
+    "document spreadsheet",
+    "document presentation",
+    "document text",
+    "document web",
+    "document email",
+    "comment",
+    "list box",
+    "grouping",
+    "image map",
+    "notification",
+    "info bar",
+    "level bar",
+    "title bar",
+    "block quote",
+    "audio",
+    "video",
+    "definition",
+    "article",
+    "landmark",
+    "log",
+    "marquee",
+    "math",
+    "rating",
+    "timer",
+    "static",
+    "math fraction",
+    "math root",
+    "subscript",
+    "superscript",
+    "description list",
+    "description term",
+    "description value",
+    "footnote",
+    "content deletion",
+    "content insertion",
+    "mark",
+    "suggestion",
+    "push button menu",
+    "switch",
+    "last defined",
+];
+
+/// The nick of every `AtspiStateType`, by bit number, with the enum's sentinel.
+const STATES: [&str; 45] = [
+    "invalid",
+    "active",
+    "armed",
+    "busy",
+    "checked",
+    "collapsed",
+    "defunct",
+    "editable",
+    "enabled",
+    "expandable",
+    "expanded",
+    "focusable",
+    "focused",
+    "has-tooltip",
+    "horizontal",
+    "iconified",
+    "modal",
+    "multi-line",
+    "multiselectable",
+    "opaque",
+    "pressed",
+    "resizable",
+    "selectable",
+    "selected",
+    "sensitive",
+    "showing",
+    "single-line",
+    "stale",
+    "transient",
+    "vertical",
+    "visible",
+    "manages-descendants",
+    "indeterminate",
+    "required",
+    "truncated",
+    "animated",
+    "invalid-entry",
+    "supports-autocompletion",
+    "selectable-text",
+    "is-default",
+    "visited",
+    "checkable",
+    "has-popup",
+    "read-only",
+    "last-defined",
+];
+
+/// Elements such as editors expose their whole document through the Text interface; cap it so a
+/// tree dump stays readable.
+const MAX_TEXT_CHARS: i32 = 200;
+
+/// Acting on an element found by an incomplete discovery could trigger the wrong control, so any
+/// unreadable node in the searched scope, even a non-candidate, fails the strict search closed
+/// instead of being skipped. The depth limit exists for the same reason: no match may hide below.
+const ACTION_SEARCH_MAX_DEPTH: i64 = 64;
+
+/// Keeps a wait with a poll interval of 0 from occupying a CPU core.
+const MIN_POLL_INTERVAL: Duration = Duration::from_millis(20);
+/// How long a wait for present elements re-polls matches whose window mapping failed because
+/// KWin's window list changed during the walk.
+const WINDOWS_CHANGED_SETTLE: Duration = Duration::from_secs(1);
+
+/// Entries of the ref table; the least recently used ref is evicted beyond it.
+const REF_TABLE_CAPACITY: usize = 4096;
+
+/// libatspi's limit for one call, and the longer one it grants an application it met recently.
+const CALL_TIMEOUT: Duration = Duration::from_millis(800);
+const STARTUP_TIME: Duration = Duration::from_secs(15);
+/// Calls in flight per application.
+const APP_CONCURRENCY: usize = 32;
+
+const KWIN_TIMEOUT: Duration = Duration::from_secs(5);
+/// Bound of one attempt; a wait adds its own timeout.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const RETRY_PAUSE: Duration = Duration::from_millis(500);
+const HEARTBEAT: Duration = Duration::from_millis(250);
+/// libdbus's default reply timeout.
+const ADDRESS_TIMEOUT: Duration = Duration::from_secs(25);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// libdbus's text for a call that got no reply in time.
+const NO_REPLY: &str = "Did not receive a reply. Possible causes include: the remote application \
+                        did not send a reply, the message bus security policy blocked the reply, \
+                        the reply timeout expired, or the network connection was broken.";
+
+// ── Public interface ─────────────────────────────────────────────────────
+
+/// An invoked action. `error` is set when the application did not confirm the dispatch: the
+/// request was sent and the action may have run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Invoked {
+    pub element: UIElement,
+    pub action: String,
+    pub error: Option<String>,
+}
+
+/// Snapshots every KWin window of the session bus at an address; `None` when KWin did not answer.
+type WindowSource = Arc<dyn Fn(&str) -> Option<Vec<KWinWindow>> + Send + Sync>;
+
+/// The accessibility side of one engine: the ref table and the connection it belongs to.
+pub struct Accessibility {
+    /// Generation of the current connection; refs embed it. 0 means none was made yet.
+    generation: u64,
+    refs: RefTable,
+    worker: Option<Worker>,
+    windows: WindowSource,
+}
+
+impl Default for Accessibility {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Accessibility {
+    pub fn new() -> Self {
+        Self::with_windows(Arc::new(|address: &str| KWin::new(address).collect_windows().ok()))
+    }
+
+    fn with_windows(windows: WindowSource) -> Self {
+        Self { generation: 0, refs: RefTable::new(0, REF_TABLE_CAPACITY), worker: None, windows }
+    }
+
+    /// Every element matching `locator` down to `max_depth`, in pre-order, with refs.
+    pub fn query(
+        &mut self,
+        env: &SessionEnv,
+        locator: &Locator,
+        max_depth: i64,
+    ) -> Result<Vec<UIElement>> {
+        let criteria = Criteria::new(locator)?;
+        self.run(
+            env,
+            "query",
+            true,
+            REQUEST_TIMEOUT,
+            &mut || {},
+            async |worker: &Worker, refs: &mut RefTable| {
+                Ok(refs.mint_all(worker.walk(&criteria, max_depth).await))
+            },
+        )
+    }
+
+    /// Poll the `locator` walk until its matches are present (one or more) or absent (none).
+    ///
+    /// Returns the matches of the last poll, whether the wait was satisfied, and the elapsed
+    /// milliseconds; a timeout is data, not an error. `timeout_ms <= 0` polls exactly once.
+    /// Progress is reported on the calling thread.
+    pub fn wait(
+        &mut self,
+        env: &SessionEnv,
+        locator: &Locator,
+        max_depth: i64,
+        until: WaitUntil,
+        timeout_ms: i64,
+        poll_interval_ms: i64,
+    ) -> Result<(Vec<UIElement>, bool, i64)> {
+        let criteria = Criteria::new(locator)?;
+        let wait_time = millis(timeout_ms);
+        let interval = millis(poll_interval_ms).max(MIN_POLL_INTERVAL);
+        let description = format!("Waiting for {}", locator.describe());
+        let start = Instant::now();
+        let mut last_reported = 0.0;
+        let mut heartbeat = || {
+            // The last walk can run past the timeout. Clamp to the total and skip values that do
+            // not advance: progress::report() would treat an equal value as a new phase.
+            let total = wait_time.as_secs_f64() * 1000.0;
+            let elapsed = (start.elapsed().as_secs_f64() * 1000.0).min(total);
+            if elapsed > last_reported {
+                last_reported = elapsed;
+                progress::report(elapsed, Some(total), Some(&description));
+            }
+        };
+        self.run(
+            env,
+            "wait",
+            true,
+            wait_time + REQUEST_TIMEOUT,
+            &mut heartbeat,
+            async |worker: &Worker, refs: &mut RefTable| {
+                let (found, satisfied, elapsed) =
+                    worker.wait(&criteria, max_depth, until, wait_time, interval).await;
+                Ok((refs.mint_all(found), satisfied, elapsed))
+            },
+        )
+    }
+
+    /// Live data for minted refs, in order; the first stale ref is the error.
+    pub fn resolve(&mut self, env: &SessionEnv, refs: &[String]) -> Result<Vec<UIElement>> {
+        for reference in refs {
+            self.check_ref(reference)?;
+        }
+        self.run(
+            env,
+            "resolve",
+            true,
+            REQUEST_TIMEOUT,
+            &mut || {},
+            async |worker: &Worker, table: &mut RefTable| {
+                let found = worker.resolve(table, refs).await;
+                found
+                    .into_iter()
+                    .map(|found| found.map(|found| found.element))
+                    .collect::<Result<Vec<_>, String>>()
+            },
+        )
+    }
+
+    /// Invoke the first available of `actions` on a ref, or on the single element a strict,
+    /// fail-closed search finds. `actions` are trimmed, non-empty names in priority order.
+    pub fn invoke(
+        &mut self,
+        env: &SessionEnv,
+        address: &ElementAddress,
+        actions: &[String],
+    ) -> Result<Invoked> {
+        if let ElementAddress::Ref(address) = address {
+            self.check_ref(&address.r#ref)?;
+        }
+        // Set while an action that was sent has no answer yet. Until then nothing can have run.
+        let unanswered = Cell::new(false);
+        self.run(
+            env,
+            "action",
+            false,
+            REQUEST_TIMEOUT,
+            &mut || {},
+            async |worker: &Worker, refs: &mut RefTable| {
+                let target = match address {
+                    ElementAddress::Ref(address) => {
+                        worker.target_by_ref(refs, &address.r#ref, actions).await?
+                    }
+                    ElementAddress::Strict(address) => {
+                        worker.target_by_locator(refs, &address.strict, actions).await?
+                    }
+                };
+                unanswered.set(true);
+                let Target { found, index, action } = target;
+                let error = match worker.call(&found.entry.node, ACTION, "DoAction", &index).await {
+                    Ok(true) => None,
+                    Ok(false) => {
+                        unanswered.set(false);
+                        return Err(format!(
+                            "AT-SPI action {} matched one element but the application \
+                                 reported failure.",
+                            repr_str(&action)
+                        ));
+                    }
+                    // The request was sent but not confirmed (e.g. a timeout because the
+                    // action opened a modal dialog): it may still have run.
+                    Err(error) => Some(error.to_string()),
+                };
+                Ok(Invoked { element: found.element, action, error })
+            },
+        )
+        .map_err(|error| {
+            if unanswered.get() {
+                Error::runtime(format!(
+                    "{error}. The action may still have run; check the UI before retrying."
+                ))
+            } else {
+                error
+            }
+        })
+    }
+
+    /// Reject a malformed ref, or one minted by another generation.
+    pub fn check_ref(&self, reference: &str) -> Result<()> {
+        check_generation(reference, self.generation)
+    }
+
+    /// Drop the connection and with it every ref.
+    pub fn reset(&mut self) {
+        self.worker = None;
+        self.refs = RefTable::new(self.generation, REF_TABLE_CAPACITY);
+    }
+
+    /// Run one request on the current connection, bounded by `limit`.
+    ///
+    /// `body` fails with a refusal, which is final. A timeout or a lost connection discards the
+    /// connection, and with `retry` the request runs once more on a fresh one. `heartbeat` runs
+    /// periodically meanwhile.
+    fn run<T>(
+        &mut self,
+        env: &SessionEnv,
+        op: &str,
+        retry: bool,
+        limit: Duration,
+        heartbeat: &mut dyn FnMut(),
+        mut body: impl AsyncFnMut(&Worker, &mut RefTable) -> Result<T, String>,
+    ) -> Result<T> {
+        let mut last_error = String::new();
+        let attempts = if retry { 2 } else { 1 };
+        for attempt in 0..attempts {
+            if attempt > 0 {
+                std::thread::sleep(RETRY_PAUSE);
+            }
+            let outcome = match self.ensure_worker(env) {
+                Ok((worker, refs)) => {
+                    let request = with_heartbeat(body(worker, refs), &mut *heartbeat);
+                    let outcome = worker.bus.block_on(limit, async { Ok(request.await) });
+                    if outcome.is_ok() && worker.bus.connection().is_closed() {
+                        Err(BusError::Local("the accessibility bus closed the connection".into()))
+                    } else {
+                        outcome
+                    }
+                }
+                Err(error) => Err(error),
+            };
+            last_error = match outcome {
+                Ok(result) => return result.map_err(Error::Runtime),
+                Err(BusError::Timeout(_)) => {
+                    format!(
+                        "AT-SPI2 query timed out after {}s (op={op})",
+                        fmt_g(limit.as_secs_f64())
+                    )
+                }
+                Err(error) => format!("AT-SPI2 query failed: {error}"),
+            };
+            self.worker = None;
+        }
+        if retry {
+            last_error
+                .push_str(". Retried once but still failed — the AT-SPI2 bus may be unstable.");
+        }
+        Err(Error::Runtime(last_error))
+    }
+
+    /// The connection for the current session bus, replaced when its bus is another one now.
+    fn ensure_worker(
+        &mut self,
+        env: &SessionEnv,
+    ) -> std::result::Result<(&Worker, &mut RefTable), BusError> {
+        let session_bus = env.dbus_address();
+        let a11y_bus = a11y_bus_address(env);
+        let current = self
+            .worker
+            .take()
+            .filter(|worker| worker.session_bus == session_bus && worker.a11y_bus == a11y_bus);
+        let worker = match current {
+            Some(worker) => {
+                worker.objects.forget_unused();
+                worker
+            }
+            None => {
+                self.generation += 1;
+                self.refs = RefTable::new(self.generation, REF_TABLE_CAPACITY);
+                Worker::connect(session_bus, a11y_bus, self.windows.clone())?
+            }
+        };
+        let worker: &Worker = self.worker.insert(worker);
+        Ok((worker, &mut self.refs))
+    }
+}
+
+fn millis(value: i64) -> Duration {
+    Duration::from_millis(u64::try_from(value).unwrap_or(0))
+}
+
+async fn with_heartbeat<T>(work: impl Future<Output = T>, heartbeat: &mut dyn FnMut()) -> T {
+    let mut work = pin!(work);
+    loop {
+        if let Ok(result) = timeout(HEARTBEAT, work.as_mut()).await {
+            return result;
+        }
+        heartbeat();
+    }
+}
+
+/// Identity of the session's AT-SPI bus; empty when it cannot be read.
+///
+/// Apps reach the accessibility bus through `AT_SPI_BUS_ADDRESS` when it is set, else through
+/// `org.a11y.Bus.GetAddress` on the session bus. The reply embeds the bus's guid, so it changes
+/// when the a11y bus restarts even though its socket path stays the same. A connection to the old
+/// one would never see the new applications, so this is probed on every request.
+fn a11y_bus_address(env: &SessionEnv) -> String {
+    if let Some(explicit) = env.vars.get(OsStr::new("AT_SPI_BUS_ADDRESS"))
+        && !explicit.is_empty()
+    {
+        return explicit.to_string_lossy().into_owned();
+    }
+    let session_bus = env.dbus_address();
+    if session_bus.is_empty() {
+        return String::new();
+    }
+    Bus::connect(session_bus, ADDRESS_TIMEOUT)
+        .and_then(|bus| {
+            bus.call(
+                "org.a11y.Bus",
+                "/org/a11y/bus",
+                "org.a11y.Bus",
+                "GetAddress",
+                &(),
+                ADDRESS_TIMEOUT,
+            )
+        })
+        .ok()
+        .and_then(|reply| reply.body().deserialize::<String>().ok())
+        .unwrap_or_default()
+}
+
+// ── Locator matching ─────────────────────────────────────────────────────
+
+/// Reject unknown state nicks.
+fn validate_state_nicks(states: &[String]) -> Result<()> {
+    let Some(unknown) = states.iter().find(|state| !STATES.contains(&state.as_str())) else {
+        return Ok(());
+    };
+    let mut names = STATES;
+    names.sort_unstable();
+    let hint = close_match(&unknown.to_lowercase().replace('_', "-"), &names)
+        .map(|name| format!(" Did you mean {}?", repr_str(name)))
+        .unwrap_or_default();
+    Err(Error::runtime(format!(
+        "Unknown AT-SPI state nick {}.{hint} State nicks are case-sensitive. \
+         Valid state nicks: {}.",
+        repr_str(unknown),
+        names.join(", ")
+    )))
+}
+
+/// A [`Locator`] prepared for matching. Empty values match everything.
+struct Criteria {
+    app: String,
+    query: String,
+    role: String,
+    states: Vec<String>,
+    mode: MatchMode,
+    /// Only in spoken mode.
+    spoken: Option<SpokenNameKey>,
+}
+
+impl Criteria {
+    fn new(locator: &Locator) -> Result<Self> {
+        let states = locator.states.clone().unwrap_or_default();
+        validate_state_nicks(&states)?;
+        let query = locator.query.as_deref().unwrap_or_default();
+        let lower = |field: &Option<String>| field.as_deref().unwrap_or_default().to_lowercase();
+        Ok(Self {
+            app: lower(&locator.app),
+            query: match locator.r#match {
+                MatchMode::Exact => collapse_whitespace(&casefold(query)),
+                _ => query.to_lowercase(),
+            },
+            role: lower(&locator.role),
+            states,
+            mode: locator.r#match,
+            spoken: (locator.r#match == MatchMode::Spoken).then(|| normalize_spoken_name(query)),
+        })
+    }
+
+    /// Application-name substring, case-insensitive.
+    fn matches_app(&self, name: &str) -> bool {
+        name.to_lowercase().contains(&self.app)
+    }
+
+    /// Role is exact; query is substring text or an exact/spoken accessible name.
+    fn matches_text(&self, name: &str, role: &str, description: &str) -> bool {
+        if !self.role.is_empty() && role.to_lowercase() != self.role {
+            return false;
+        }
+        if self.query.is_empty() {
+            return true;
+        }
+        if self.mode == MatchMode::Exact {
+            return collapse_whitespace(&casefold(name)) == self.query;
+        }
+        if let Some(spoken) = &self.spoken {
+            return spoken_name_matches(spoken, &normalize_spoken_name(name));
+        }
+        [name, role, description].iter().any(|text| text.to_lowercase().contains(&self.query))
+    }
+
+    fn matches_states(&self, states: &[String]) -> bool {
+        self.states.iter().all(|state| states.contains(state))
+    }
+}
+
+// ── Ref table ────────────────────────────────────────────────────────────
+
+/// What a ref names: the element and what is needed to re-read it in place.
+#[derive(Clone)]
+struct RefEntry {
+    node: Node,
+    /// Role at mint time; a changed role makes the ref stale.
+    role: String,
+    app: String,
+    depth: i64,
+    application: Node,
+    /// The depth-1 ancestor (itself at depth 1), from which the live window mapping is recomputed;
+    /// `None` for an application node.
+    toplevel: Option<Node>,
+}
+
+/// LRU map from refs to the elements they name.
+///
+/// `n` increases for the life of the table, so minting the same element again yields a new ref.
+/// Resolving a ref makes it the most recently used.
+struct RefTable {
+    generation: u64,
+    capacity: usize,
+    minted: u64,
+    /// Counts uses; orders `by_use`.
+    clock: u64,
+    entries: HashMap<String, (u64, RefEntry)>,
+    by_use: BTreeMap<u64, String>,
+}
+
+fn check_generation(reference: &str, generation: u64) -> Result<()> {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let parsed = reference
+        .strip_prefix('e')
+        .and_then(|rest| rest.split_once('.'))
+        .filter(|(generation, n)| digits(generation) && digits(n));
+    let Some((minted, _)) = parsed else {
+        return Err(Error::invalid(format!(
+            "Malformed ref {}: refs look like e<generation>.<n>, as element_query returns \
+             them.\nRe-run element_query and copy a ref.",
+            repr_str(reference)
+        )));
+    };
+    if minted.parse() != Ok(generation) {
+        return Err(Error::runtime(format!(
+            "Stale ref {reference} (AT-SPI worker restarted); re-run element_query."
+        )));
+    }
+    Ok(())
+}
+
+impl RefTable {
+    fn new(generation: u64, capacity: usize) -> Self {
+        Self {
+            generation,
+            capacity,
+            minted: 0,
+            clock: 0,
+            entries: HashMap::new(),
+            by_use: BTreeMap::new(),
+        }
+    }
+
+    fn mint(&mut self, entry: RefEntry) -> String {
+        self.minted += 1;
+        self.clock += 1;
+        let reference = format!("e{}.{}", self.generation, self.minted);
+        self.entries.insert(reference.clone(), (self.clock, entry));
+        self.by_use.insert(self.clock, reference.clone());
+        if self.entries.len() > self.capacity
+            && let Some((_, evicted)) = self.by_use.pop_first()
+        {
+            self.entries.remove(&evicted);
+        }
+        reference
+    }
+
+    fn mint_all(&mut self, found: Vec<Found>) -> Vec<UIElement> {
+        found
+            .into_iter()
+            .map(|Found { mut element, entry, .. }| {
+                element.r#ref = self.mint(entry);
+                element
+            })
+            .collect()
+    }
+
+    /// The entry `reference` names, now most recently used, or why it is stale.
+    fn resolve(&mut self, reference: &str) -> Result<RefEntry, String> {
+        check_generation(reference, self.generation).map_err(|error| error.to_string())?;
+        let Some((used, entry)) = self.entries.get_mut(reference) else {
+            return Err(format!(
+                "Stale ref {reference} (evicted from the ref table or never issued); \
+                 re-run element_query."
+            ));
+        };
+        self.clock += 1;
+        if let Some(reference) = self.by_use.remove(used) {
+            self.by_use.insert(self.clock, reference);
+        }
+        *used = self.clock;
+        Ok(entry.clone())
+    }
+}
+
+// ── The accessibility bus ────────────────────────────────────────────────
+
+/// One application on the accessibility bus.
+struct App {
+    bus_name: String,
+    /// Set once the application was asked to announce the objects it destroys.
+    announces: OnceCell<()>,
+    /// It left the bus.
+    gone: AtomicBool,
+    /// The `dead` flag of the object at each path, while something holds it.
+    objects: Mutex<HashMap<Arc<str>, Weak<AtomicBool>>>,
+    first_seen: Instant,
+    /// When it last answered, in milliseconds after `first_seen`.
+    last_reply_ms: AtomicU64,
+    permits: Semaphore,
+}
+
+impl App {
+    fn new(bus_name: &str) -> Self {
+        Self {
+            bus_name: bus_name.to_owned(),
+            announces: OnceCell::new(),
+            gone: AtomicBool::new(false),
+            objects: Mutex::default(),
+            first_seen: Instant::now(),
+            last_reply_ms: AtomicU64::new(0),
+            permits: Semaphore::new(APP_CONCURRENCY),
+        }
+    }
+}
+
+/// One accessible object.
+///
+/// Equal nodes are the same object, which an equal path does not prove: an application may give
+/// the path of a destroyed object to a new one.
+#[derive(Clone)]
+struct Node {
+    app: Arc<App>,
+    path: Arc<str>,
+    /// Shared by every node of the object; set when the application destroyed it.
+    dead: Arc<AtomicBool>,
+}
+
+impl Node {
+    fn is_dead(&self) -> bool {
+        self.dead.load(Ordering::Acquire) || self.app.gone.load(Ordering::Acquire)
+    }
+}
+
+impl PartialEq for Node {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.dead, &other.dead)
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The applications and objects in use, by bus name and path.
+#[derive(Default)]
+struct Objects {
+    apps: Mutex<HashMap<String, Arc<App>>>,
+}
+
+impl Objects {
+    fn node(&self, bus_name: &str, path: &str) -> Node {
+        let app = {
+            let mut apps = lock(&self.apps);
+            match apps.get(bus_name) {
+                Some(app) => app.clone(),
+                None => {
+                    let app = Arc::new(App::new(bus_name));
+                    apps.insert(bus_name.to_owned(), app.clone());
+                    app
+                }
+            }
+        };
+        let mut objects = lock(&app.objects);
+        let known = objects
+            .get_key_value(path)
+            .and_then(|(path, dead)| Some((path.clone(), dead.upgrade()?)));
+        let (path, dead) = known.unwrap_or_else(|| {
+            let path: Arc<str> = path.into();
+            let dead = Arc::new(AtomicBool::new(false));
+            objects.insert(path.clone(), Arc::downgrade(&dead));
+            (path, dead)
+        });
+        drop(objects);
+        Node { app, path, dead }
+    }
+
+    /// Mark what a removal signal names as dead; a later object at the same path is another one.
+    fn apply(&self, signal: &Message) {
+        let header = signal.header();
+        let body = signal.body();
+        match header.member().map(|member| member.as_str()) {
+            Some("RemoveAccessible") => {
+                if let Ok((bus_name, path)) = body.deserialize::<(String, OwnedObjectPath)>() {
+                    self.remove(&bus_name, path.as_str());
+                }
+            }
+            Some("StateChanged") => {
+                // The type of the later arguments differs between toolkits.
+                if let Ok(arguments) = body.deserialize::<Structure<'_>>()
+                    && let [Variant::Str(state), Variant::I32(set), ..] = arguments.fields()
+                    && state.as_str() == "defunct"
+                    && *set != 0
+                    && let (Some(sender), Some(path)) = (header.sender(), header.path())
+                {
+                    self.remove(sender.as_str(), path.as_str());
+                }
+            }
+            Some("NameOwnerChanged") => {
+                if let Ok((name, _, owner)) = body.deserialize::<(String, String, String)>()
+                    && owner.is_empty()
+                    && let Some(app) = lock(&self.apps).remove(&name)
+                {
+                    app.gone.store(true, Ordering::Release);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn remove(&self, bus_name: &str, path: &str) {
+        let Some(app) = lock(&self.apps).get(bus_name).cloned() else { return };
+        let removed = lock(&app.objects).remove(path);
+        if let Some(dead) = removed.and_then(|dead| dead.upgrade()) {
+            dead.store(true, Ordering::Release);
+        }
+    }
+
+    fn forget_unused(&self) {
+        for app in lock(&self.apps).values() {
+            lock(&app.objects).retain(|_, dead| dead.strong_count() > 0);
+        }
+    }
+}
+
+/// Apply removal signals as they arrive, also between requests: unread messages would block the
+/// connection. A request is answered once every message received before it was applied.
+async fn track_removals(
+    mut messages: MessageStream,
+    mut requests: mpsc::UnboundedReceiver<oneshot::Sender<()>>,
+    objects: Arc<Objects>,
+) {
+    loop {
+        tokio::select! {
+            // In this order, so a request is only taken when no message is waiting.
+            biased;
+            message = messages.next() => match message {
+                Some(Ok(message)) if message.message_type() == Type::Signal => {
+                    objects.apply(&message);
+                }
+                Some(Ok(_)) => {}
+                Some(Err(_)) | None => return,
+            },
+            request = requests.recv() => match request {
+                // The requester may have timed out meanwhile.
+                Some(applied) => { let _ = applied.send(()); }
+                None => return,
+            },
+        }
+    }
+}
+
+/// A failed call, displayed like the `GLib.Error` libatspi reports.
+#[derive(Debug)]
+struct CallError(String);
+
+impl fmt::Display for CallError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "atspi_error: {} (1)", self.0)
+    }
+}
+
+/// One connection to an accessibility bus.
+struct Worker {
+    bus: Bus,
+    session_bus: String,
+    a11y_bus: String,
+    objects: Arc<Objects>,
+    /// Requests to [`track_removals`].
+    removals: mpsc::UnboundedSender<oneshot::Sender<()>>,
+    windows: WindowSource,
+}
+
+impl Worker {
+    fn connect(
+        session_bus: &str,
+        a11y_bus: String,
+        windows: WindowSource,
+    ) -> std::result::Result<Self, BusError> {
+        if a11y_bus.is_empty() {
+            // An empty address would select the session bus of the environment.
+            return Err(BusError::Local(
+                "Couldn't connect to accessibility bus. Is at-spi-bus-launcher running?".into(),
+            ));
+        }
+        let bus = Bus::connect(&a11y_bus, CONNECT_TIMEOUT)?;
+        let objects = Arc::new(Objects::default());
+        let (removals, requests) = mpsc::unbounded_channel();
+        bus.block_on(CONNECT_TIMEOUT, async {
+            let messages = MessageStream::from(bus.connection());
+            tokio::spawn(track_removals(messages, requests, objects.clone()));
+            let dbus = "org.freedesktop.DBus";
+            for rule in REMOVAL_SIGNALS {
+                bus.connection()
+                    .call_method(Some(dbus), "/org/freedesktop/DBus", Some(dbus), "AddMatch", &rule)
+                    .await?;
+            }
+            Ok(())
+        })?;
+        Ok(Self { bus, session_bus: session_bus.to_owned(), a11y_bus, objects, removals, windows })
+    }
+
+    fn node(&self, bus_name: &str, path: &str) -> Node {
+        self.objects.node(bus_name, path)
+    }
+
+    /// Wait until every removal signal received so far is applied.
+    ///
+    /// An application's signals arrive before its later replies, so after a reply this covers
+    /// everything the application destroyed before it answered.
+    async fn apply_removals(&self) {
+        let (applied, done) = oneshot::channel();
+        // Both fail only when the connection is lost, which fails the request by itself.
+        if self.removals.send(applied).is_ok() {
+            let _ = done.await;
+        }
+    }
+
+    /// The name of an application, empty when it does not answer.
+    ///
+    /// The first time this also makes the application announce the objects it destroys. ATK
+    /// stays silent, and keeps answering for destroyed objects, until a client asks for its bus
+    /// address; libatspi does so whenever it meets an application. The answer itself is of no
+    /// use here, and not every toolkit has one.
+    async fn app_name(&self, application: &Node) -> String {
+        let announce = application.app.announces.get_or_init(|| async {
+            let root = self.node(&application.app.bus_name, ROOT_PATH);
+            let _: Result<String, CallError> =
+                self.call(&root, APPLICATION, "GetApplicationBusAddress", &()).await;
+        });
+        let (_, name) = tokio::join!(announce, self.name(application));
+        name.unwrap_or_default()
+    }
+
+    /// Call one method of `node`.
+    ///
+    /// Applications answer one call at a time, so with several in flight libatspi's limit counts
+    /// from the application's last answer: a slow one is not mistaken for a hung one.
+    async fn call<T: serde::de::DeserializeOwned + zbus::Type>(
+        &self,
+        node: &Node,
+        interface: &str,
+        method: &str,
+        body: &(impl serde::Serialize + DynamicType),
+    ) -> Result<T, CallError> {
+        let app = &*node.app;
+        let _permit = app.permits.acquire().await;
+        let limit = CALL_TIMEOUT.max(STARTUP_TIME.saturating_sub(app.first_seen.elapsed()));
+        let mut call = pin!(self.bus.connection().call_method(
+            Some(app.bus_name.as_str()),
+            &*node.path,
+            Some(interface),
+            method,
+            body,
+        ));
+        let mut deadline = Instant::now() + limit;
+        let reply = loop {
+            if let Ok(reply) = timeout_at(deadline, call.as_mut()).await {
+                break reply;
+            }
+            let last_reply = Duration::from_millis(app.last_reply_ms.load(Ordering::Relaxed));
+            let extended = app.first_seen + last_reply + limit;
+            if extended <= deadline {
+                return Err(CallError(NO_REPLY.to_owned()));
+            }
+            deadline = extended;
+        };
+        let answered = u64::try_from(app.first_seen.elapsed().as_millis()).unwrap_or(u64::MAX);
+        app.last_reply_ms.store(answered, Ordering::Relaxed);
+        let reply = reply.map_err(|error| {
+            CallError(match error {
+                zbus::Error::MethodError(_, message, _) => message.unwrap_or_default(),
+                zbus::Error::FDO(error) => error.description().unwrap_or_default().to_owned(),
+                other => other.to_string(),
+            })
+        })?;
+        let body = reply.body();
+        body.deserialize().map_err(|error| CallError(error.to_string()))
+    }
+
+    async fn property<T>(&self, node: &Node, interface: &str, name: &str) -> Result<T, CallError>
+    where
+        T: TryFrom<OwnedVariant>,
+        T::Error: fmt::Display,
+    {
+        let value: OwnedVariant =
+            self.call(node, "org.freedesktop.DBus.Properties", "Get", &(interface, name)).await?;
+        T::try_from(value).map_err(|error| CallError(error.to_string()))
+    }
+
+    async fn name(&self, node: &Node) -> Result<String, CallError> {
+        self.property(node, ACCESSIBLE, "Name").await
+    }
+
+    /// `atspi_accessible_get_role_name()`, or `unknown` when it is empty.
+    async fn role(&self, node: &Node) -> Result<String, CallError> {
+        let role: u32 = self.call(node, ACCESSIBLE, "GetRole", &()).await?;
+        let role = role as usize;
+        if role != ROLE_EXTENDED
+            && let Some(name) = ROLES.get(role)
+        {
+            return Ok((*name).to_owned());
+        }
+        let name: String = self.call(node, ACCESSIBLE, "GetRoleName", &()).await?;
+        Ok(if name.is_empty() { "unknown".to_owned() } else { name })
+    }
+
+    async fn states(&self, node: &Node) -> Result<Vec<String>, CallError> {
+        let words: Vec<u32> = self.call(node, ACCESSIBLE, "GetState", &()).await?;
+        Ok(state_nicks(&words))
+    }
+
+    async fn interfaces(&self, node: &Node) -> Result<Vec<String>, CallError> {
+        self.call(node, ACCESSIBLE, "GetInterfaces", &()).await
+    }
+
+    async fn child_count(&self, node: &Node) -> Result<i32, CallError> {
+        self.property(node, ACCESSIBLE, "ChildCount").await
+    }
+
+    async fn child(&self, node: &Node, index: i32) -> Result<Option<Node>, CallError> {
+        let (bus_name, path): (String, OwnedObjectPath) =
+            self.call(node, ACCESSIBLE, "GetChildAtIndex", &index).await?;
+        Ok((path.as_str() != NULL_PATH).then(|| self.node(&bus_name, path.as_str())))
+    }
+
+    /// The children of `node` in order; `None` is a child the application reports as missing.
+    async fn children(&self, node: &Node, count: i32) -> Vec<Result<Option<Node>, CallError>> {
+        stream::iter(0..count)
+            .map(|index| self.child(node, index))
+            .buffered(APP_CONCURRENCY)
+            .collect()
+            .await
+    }
+
+    /// Window-local extents of an element with a Component interface.
+    async fn extents(&self, node: &Node) -> Option<[i64; 4]> {
+        let (x, y, width, height): (i32, i32, i32, i32) =
+            self.call(node, COMPONENT, "GetExtents", &COORD_WINDOW).await.ok()?;
+        Some([x, y, width, height].map(i64::from))
+    }
+
+    /// The raw action names by index; the outer error is a failure to count them.
+    async fn action_names(&self, node: &Node) -> Result<Vec<Result<String, CallError>>, CallError> {
+        let count: i32 = self.property(node, ACTION, "NActions").await?;
+        Ok(stream::iter(0..count)
+            .map(async |index| self.call(node, ACTION, "GetName", &index).await)
+            .buffered(APP_CONCURRENCY)
+            .collect()
+            .await)
+    }
+
+    async fn text(&self, node: &Node) -> Option<String> {
+        let count: i32 = self.property(node, TEXT, "CharacterCount").await.ok()?;
+        if count == 0 {
+            return None;
+        }
+        let range = (0_i32, count.min(MAX_TEXT_CHARS));
+        let mut text: String = self.call(node, TEXT, "GetText", &range).await.ok()?;
+        if count > MAX_TEXT_CHARS {
+            text.push('…');
+        }
+        Some(text)
+    }
+
+    async fn pid(&self, app: &Node) -> Option<i64> {
+        let bus = self.node("org.freedesktop.DBus", "/org/freedesktop/DBus");
+        let name = app.app.bus_name.as_str();
+        let pid: u32 = self
+            .call(&bus, "org.freedesktop.DBus", "GetConnectionUnixProcessID", &name)
+            .await
+            .ok()?;
+        (pid > 0).then_some(i64::from(pid))
+    }
+
+    /// The process name behind an application, or empty.
+    async fn process_name(&self, app: &Node) -> String {
+        let Some(pid) = self.pid(app).await else { return String::new() };
+        let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+        name.trim().to_owned()
+    }
+
+    /// Snapshot every KWin window; `None` when KWin did not answer.
+    async fn kwin_windows(&self) -> Option<Vec<KWinWindow>> {
+        // The KWin client blocks on a runtime of its own, which this thread's runtime forbids.
+        let (sender, receiver) = oneshot::channel();
+        let (windows, address) = (self.windows.clone(), self.session_bus.clone());
+        std::thread::spawn(move || {
+            // Nobody listens any more when the query outlived its timeout.
+            let _ = sender.send(windows(&address));
+        });
+        timeout(KWIN_TIMEOUT, receiver).await.ok()?.ok()?
+    }
+}
+
+/// The nicks of the active states of an AT-SPI state set, in bit order.
+fn state_nicks(words: &[u32]) -> Vec<String> {
+    let &[low, high] = words else { return Vec::new() };
+    let bits = (u64::from(high) << 32) | u64::from(low);
+    let active = STATES.iter().enumerate().filter(|(bit, _)| bits & (1_u64 << *bit) != 0);
+    active.map(|(_, nick)| (*nick).to_owned()).collect()
+}
+
+/// Read a subtree with many calls in flight and return `visit`'s data in pre-order.
+///
+/// `visit` reads one node at a depth and returns its data and the children to descend into.
+async fn read_tree<T, F>(root: Node, depth: i64, visit: impl Fn(Node, i64) -> F) -> Vec<T>
+where
+    F: Future<Output = (T, Vec<Node>)>,
+{
+    let start = |slot: usize, node: Node, depth: i64| {
+        let read = visit(node, depth);
+        async move { (slot, depth, read.await) }
+    };
+    // Slots are in discovery order, where the children of one node are adjacent.
+    let mut slots: Vec<(Option<T>, Range<usize>)> = vec![(None, 0..0)];
+    let mut reads = FuturesUnordered::new();
+    reads.push(start(0, root, depth));
+    while let Some((slot, depth, (data, children))) = reads.next().await {
+        let first = slots.len();
+        for child in children {
+            reads.push(start(slots.len(), child, depth + 1));
+            slots.push((None, 0..0));
+        }
+        slots[slot] = (Some(data), first..slots.len());
+    }
+    let mut ordered = Vec::with_capacity(slots.len());
+    let mut pending = vec![0];
+    while let Some(slot) = pending.pop() {
+        let (data, children) = &mut slots[slot];
+        ordered.extend(data.take());
+        pending.extend(children.clone().rev());
+    }
+    ordered
+}
+
+// ── query / wait: the lenient filtered walk ──────────────────────────────
+
+/// What matching needs to know about an element.
+struct Basics {
+    role: String,
+    name: String,
+    description: String,
+    states: Vec<String>,
+    child_count: i32,
+}
+
+/// One element a walk selected and the entry its ref will name.
+struct Found {
+    /// Without a rect until [`Found::place`]; without a ref until it is minted.
+    element: UIElement,
+    /// Window-local.
+    extents: Option<[i64; 4]>,
+    /// Index of its top-level in its application's mappings; `None` for an application node.
+    toplevel: Option<usize>,
+    entry: RefEntry,
+}
+
+/// The application a subtree belongs to and what is searched in it.
+struct Scope<'a> {
+    application: &'a Node,
+    app: &'a str,
+    criteria: &'a Criteria,
+}
+
+struct AppWalk<'w> {
+    windows: AppWindows<'w>,
+    found: Vec<Found>,
+}
+
+impl Worker {
+    /// One filtered pre-order walk from the application nodes (depth 0).
+    ///
+    /// Elements deeper than `max_depth` are not visited (`<= 0`: application nodes only).
+    /// Non-matching elements are hidden but their children are still searched. A node that cannot
+    /// be read is skipped with its subtree; applications without children are included.
+    async fn walk(&self, criteria: &Criteria, max_depth: i64) -> Vec<Found> {
+        let before = self.kwin_windows().await;
+        let desktop = self.node(REGISTRY, ROOT_PATH);
+        let count = self.child_count(&desktop).await.unwrap_or(-1);
+        let apps = self.children(&desktop, count).await;
+        let walks = apps
+            .into_iter()
+            .filter_map(|app| app.ok().flatten())
+            .map(|app| self.walk_app(app, criteria, max_depth, before.as_deref()));
+        let mut walks: Vec<AppWalk> = join_all(walks).await.into_iter().flatten().collect();
+
+        if let Some(before) = &before {
+            let after = self.kwin_windows().await;
+            for walk in &mut walks {
+                walk.windows.settle(before, after.as_deref());
+            }
+        }
+        let mut all = Vec::new();
+        for AppWalk { windows, mut found } in walks {
+            for found in &mut found {
+                match found.toplevel {
+                    Some(index) => found.place(&windows.mappings[index]),
+                    None => found.place(&Mapping::failed("not-a-window")),
+                }
+            }
+            all.append(&mut found);
+        }
+        all
+    }
+
+    async fn walk_app<'w>(
+        &self,
+        application: Node,
+        criteria: &Criteria,
+        max_depth: i64,
+        kwin: Option<&'w [KWinWindow]>,
+    ) -> Option<AppWalk<'w>> {
+        let app = self.app_name(&application).await;
+        if !criteria.matches_app(&app) {
+            return None;
+        }
+        let basics = self.basics(&application).await?;
+        let scope = &Scope { application: &application, app: &app, criteria };
+        let mut found = Vec::new();
+        found.extend(self.found(scope, None, &application, 0, basics).await);
+        if max_depth < 1 {
+            return Some(AppWalk { windows: AppWindows::default(), found });
+        }
+        let windows = self.app_windows(&application, kwin).await;
+        let subtrees = windows.toplevels.iter().enumerate().filter_map(|(index, toplevel)| {
+            let toplevel = toplevel.as_ref()?;
+            Some(read_tree(toplevel.clone(), 1, move |node, depth| {
+                self.visit(scope, max_depth, (index, toplevel), node, depth)
+            }))
+        });
+        found.extend(join_all(subtrees).await.into_iter().flatten().flatten());
+        Some(AppWalk { windows, found })
+    }
+
+    async fn visit(
+        &self,
+        scope: &Scope<'_>,
+        max_depth: i64,
+        toplevel: (usize, &Node),
+        node: Node,
+        depth: i64,
+    ) -> (Option<Found>, Vec<Node>) {
+        let Some(basics) = self.basics(&node).await else { return (None, Vec::new()) };
+        let count = if depth < max_depth { basics.child_count } else { 0 };
+        let (children, found) = tokio::join!(
+            self.children(&node, count),
+            self.found(scope, Some(toplevel), &node, depth, basics),
+        );
+        (found, children.into_iter().filter_map(|child| child.ok().flatten()).collect())
+    }
+
+    /// `None` when the element cannot be read. Like libatspi, only an unreadable role says so:
+    /// failing properties read as empty and an unreadable state set as `defunct`.
+    async fn basics(&self, node: &Node) -> Option<Basics> {
+        let (role, name, description, states, child_count) = tokio::join!(
+            self.role(node),
+            self.name(node),
+            self.property::<String>(node, ACCESSIBLE, "Description"),
+            self.states(node),
+            self.child_count(node),
+        );
+        Some(Basics {
+            role: role.ok()?,
+            name: name.unwrap_or_default(),
+            description: description.unwrap_or_default(),
+            states: states.unwrap_or_else(|_| vec!["defunct".to_owned()]),
+            child_count: child_count.unwrap_or(-1),
+        })
+    }
+
+    /// The element when it matches; the rest of its data is only read then.
+    async fn found(
+        &self,
+        scope: &Scope<'_>,
+        toplevel: Option<(usize, &Node)>,
+        node: &Node,
+        depth: i64,
+        basics: Basics,
+    ) -> Option<Found> {
+        let Basics { role, name, description, states, .. } = &basics;
+        if !scope.criteria.matches_text(name, role, description)
+            || !scope.criteria.matches_states(states)
+        {
+            return None;
+        }
+        let entry = RefEntry {
+            node: node.clone(),
+            role: role.clone(),
+            app: scope.app.to_owned(),
+            depth,
+            application: scope.application.clone(),
+            toplevel: toplevel.map(|(_, node)| node.clone()),
+        };
+        let mut found = self.read_details(entry, basics).await;
+        found.toplevel = toplevel.map(|(index, _)| index);
+        Some(found)
+    }
+
+    async fn read_details(&self, entry: RefEntry, basics: Basics) -> Found {
+        let node = &entry.node;
+        let interfaces = self.interfaces(node).await.unwrap_or_default();
+        let has = |interface: &str| interfaces.iter().any(|name| name == interface);
+        let (extents, actions, text, (value, value_max)) = tokio::join!(
+            async { if has(COMPONENT) { self.extents(node).await } else { None } },
+            async {
+                if !has(ACTION) {
+                    return Vec::new();
+                }
+                let names = self.action_names(node).await.unwrap_or_default();
+                let readable = names.into_iter().map_while(|name| name.ok());
+                readable.filter(|name| !name.is_empty()).collect()
+            },
+            // Editors and entries carry their content in the Text interface rather than in the
+            // name, so without this their contents are invisible to callers.
+            async { if has(TEXT) { self.text(node).await } else { None } },
+            // Scrollbars and sliders keep their position in the Value interface; without it a
+            // caller can see that a scrollbar exists but not where it sits.
+            async {
+                if !has(VALUE) {
+                    return (None, None);
+                }
+                let (value, maximum) = tokio::join!(
+                    self.property::<f64>(node, VALUE, "CurrentValue"),
+                    self.property::<f64>(node, VALUE, "MaximumValue"),
+                );
+                let value = value.ok();
+                (value, value.and(maximum.ok()))
+            },
+        );
+        let element = UIElement {
+            r#ref: String::new(),
+            role: basics.role,
+            name: basics.name,
+            description: basics.description,
+            states: basics.states,
+            depth: entry.depth,
+            app: entry.app.clone(),
+            window_id: None,
+            child_count: i64::from(basics.child_count),
+            rect: None,
+            unavailable: None,
+            actions,
+            text: text.unwrap_or_default(),
+            value,
+            value_max,
+        };
+        Found { element, extents, toplevel: None, entry }
+    }
+
+    /// Poll the walk; returns the last matches, whether the wait was satisfied and the elapsed ms.
+    ///
+    /// Present matches whose window mapping failed only because KWin's window list changed during
+    /// the walk are re-polled for up to [`WINDOWS_CHANGED_SETTLE`], bounded by the timeout, and
+    /// then returned as they are.
+    async fn wait(
+        &self,
+        criteria: &Criteria,
+        max_depth: i64,
+        until: WaitUntil,
+        limit: Duration,
+        interval: Duration,
+    ) -> (Vec<Found>, bool, i64) {
+        let start = Instant::now();
+        let deadline = start + limit;
+        let mut settle_deadline = None;
+        loop {
+            let found = self.walk(criteria, max_depth).await;
+            let now = Instant::now();
+            let satisfied = found.is_empty() == (until == WaitUntil::Absent);
+            let changed =
+                |found: &Found| found.element.unavailable.as_deref() == Some("windows-changed");
+            if satisfied && found.iter().any(changed) && until == WaitUntil::Present {
+                // Typically a window that is still opening: re-poll briefly so the caller gets
+                // coordinates, then return what is there.
+                let settle =
+                    *settle_deadline.get_or_insert(deadline.min(now + WINDOWS_CHANGED_SETTLE));
+                if now < settle {
+                    sleep(interval.min(settle - now)).await;
+                    continue;
+                }
+            }
+            if satisfied || now >= deadline {
+                let elapsed = ((now - start).as_secs_f64() * 1000.0).round_ties_even();
+                return (found, satisfied, elapsed as i64);
+            }
+            sleep(interval.min(deadline - now)).await;
+        }
+    }
+}
+
+// ── resolve: live data for minted refs ───────────────────────────────────
+
+fn gone(reference: &str) -> String {
+    format!("Stale ref {reference} (element no longer exists); re-run element_query.")
+}
+
+impl Worker {
+    /// Re-read every ref's element with its live rect and window mapping, or say why it is stale.
+    ///
+    /// A changed name is tolerated, a changed role is not. Every application involved is mapped
+    /// once against one KWin window snapshot, with the same stability check as a walk.
+    async fn resolve(&self, table: &mut RefTable, refs: &[String]) -> Vec<Result<Found, String>> {
+        let before = self.kwin_windows().await;
+        let entries: Vec<_> = refs.iter().map(|reference| table.resolve(reference)).collect();
+        let reads = refs.iter().zip(entries).map(async |(reference, entry)| {
+            let entry = entry?;
+            let basics = self.basics(&entry.node).await;
+            self.apply_removals().await;
+            let basics = basics
+                .filter(|basics| !basics.states.iter().any(|state| state == "defunct"))
+                .filter(|_| !entry.node.is_dead())
+                .ok_or_else(|| gone(reference))?;
+            if basics.role != entry.role {
+                return Err(format!(
+                    "Stale ref {reference} (role changed from '{}' to '{}'); \
+                     re-run element_query.",
+                    entry.role, basics.role
+                ));
+            }
+            let mut found = self.read_details(entry, basics).await;
+            found.element.r#ref.clone_from(reference);
+            Ok(found)
+        });
+        let mut results: Vec<Result<Found, String>> = join_all(reads).await;
+
+        let mut apps: Vec<Node> = Vec::new();
+        for found in results.iter().flatten() {
+            if found.entry.toplevel.is_some() && !apps.contains(&found.entry.application) {
+                apps.push(found.entry.application.clone());
+            }
+        }
+        let windows = apps.iter().map(|app| self.app_windows(app, before.as_deref()));
+        let mut windows = join_all(windows).await;
+        if let Some(before) = &before {
+            let after = self.kwin_windows().await;
+            for windows in &mut windows {
+                windows.settle(before, after.as_deref());
+            }
+        }
+        for found in results.iter_mut().flatten() {
+            let Some(toplevel) = &found.entry.toplevel else {
+                found.place(&Mapping::failed("not-a-window"));
+                continue;
+            };
+            let mapping = apps
+                .iter()
+                .position(|app| *app == found.entry.application)
+                .map(|index| &windows[index])
+                .and_then(|windows| windows.mapping(toplevel));
+            // Without one the top-level is no longer one of its application's children.
+            found.place(mapping.unwrap_or(&Mapping::failed("window-set-mismatch")));
+        }
+        results
+    }
+}
+
+// ── action: invoke by ref or by strict locator ───────────────────────────
+
+/// The element and the action index to invoke.
+struct Target {
+    found: Found,
+    index: i32,
+    action: String,
+}
+
+/// One (element, action) pair a strict search found.
+struct Candidate {
+    entry: RefEntry,
+    name: String,
+    action: String,
+}
+
+/// What a strict search reads from one element.
+#[derive(Default)]
+struct StrictNode {
+    candidate: Option<Candidate>,
+    /// Non-empty action names of a matching element.
+    exposed: Vec<String>,
+}
+
+/// A read needed to evaluate every element in scope failed.
+struct Incomplete {
+    reason: String,
+    /// Whose subtree could not be read completely; empty when unknown.
+    application: String,
+}
+
+impl Incomplete {
+    /// Refusal text naming the incompletely read application and how to get around it.
+    fn message(&self, app_filter: &str) -> String {
+        let Self { reason, application } = self;
+        if application.is_empty() {
+            return format!("Incomplete discovery: {reason}");
+        }
+        let remedy = if app_filter.is_empty() {
+            format!("Set app='{application}' to scope the search.")
+        } else {
+            // Already scoped: only a ref, which skips the search, gets past it.
+            "Find the element with element_query, then act on its ref.".to_owned()
+        };
+        format!("Incomplete discovery in application '{application}': {reason}.\n{remedy}")
+    }
+}
+
+fn unreadable(what: &'static str) -> impl FnOnce(CallError) -> String {
+    move |error| format!("could not read {what}: {error}")
+}
+
+fn exposed_text(actions: &[String]) -> String {
+    if actions.is_empty() { "(none)".to_owned() } else { actions.join(", ") }
+}
+
+impl Worker {
+    /// The live element and the first available action in the caller's priority order.
+    async fn target_by_ref(
+        &self,
+        refs: &mut RefTable,
+        reference: &str,
+        actions: &[String],
+    ) -> Result<Target, String> {
+        let resolved = self.resolve(refs, &[reference.to_owned()]).await.pop();
+        let found = resolved.unwrap_or_else(|| Err(gone(reference)))?;
+        let node = &found.entry.node;
+        let interfaces = self.interfaces(node).await.map_err(|_| gone(reference))?;
+        let mut names = Vec::new();
+        if interfaces.iter().any(|name| name == ACTION) {
+            for name in self.action_names(node).await.map_err(|_| gone(reference))? {
+                names.push(name.map_err(|_| gone(reference))?);
+            }
+        }
+        // The last check before the action is sent.
+        self.apply_removals().await;
+        if node.is_dead() {
+            return Err(gone(reference));
+        }
+        for wanted in actions {
+            let lower = wanted.to_lowercase();
+            let index = names
+                .iter()
+                .position(|name| name == wanted)
+                .or_else(|| names.iter().position(|name| name.to_lowercase() == lower));
+            if let Some(index) = index
+                && let Ok(number) = i32::try_from(index)
+            {
+                return Ok(Target { index: number, action: names.swap_remove(index), found });
+            }
+        }
+        names.retain(|name| !name.is_empty());
+        let missing = match actions {
+            [action] => format!("no AT-SPI action {}", repr_str(action)),
+            _ => format!("none of AT-SPI actions {}", repr_list(actions)),
+        };
+        Err(format!(
+            "Element {reference} [{}] \"{}\" has {missing}; it exposes: {}.\n\
+             Use one of those action names.",
+            found.element.role,
+            found.element.name,
+            exposed_text(&names)
+        ))
+    }
+
+    /// The single (element, action) candidate of a strict search; refuse anything else.
+    async fn target_by_locator(
+        &self,
+        refs: &mut RefTable,
+        locator: &Locator,
+        actions: &[String],
+    ) -> Result<Target, String> {
+        let criteria = Criteria::new(locator).map_err(|error| error.to_string())?;
+        let (mut candidates, exposed) = self
+            .strict_candidates(&criteria, actions)
+            .await
+            .map_err(|incomplete| incomplete.message(&criteria.app))?;
+        let description = locator.describe();
+        if candidates.is_empty() {
+            let wanted = match actions {
+                [action] => format!("AT-SPI action {}", repr_str(action)),
+                _ => format!("any AT-SPI action in {}", repr_list(actions)),
+            };
+            return Err(format!(
+                "No element matching {description} exposes {wanted}. \
+                 Matching elements expose: {}.\n\
+                 Use one of those action names, or check the locator with element_query.",
+                exposed_text(&exposed)
+            ));
+        }
+        if candidates.len() == 1 {
+            let Candidate { entry, action, .. } = candidates.remove(0);
+            let reference = refs.mint(entry);
+            return self.target_by_ref(refs, &reference, &[action]).await;
+        }
+        let count = candidates.len();
+        let listed: Vec<String> = candidates
+            .into_iter()
+            .map(|Candidate { entry, name, .. }| {
+                let (role, app) = (entry.role.clone(), entry.app.clone());
+                format!("[{role}] \"{name}\" in {app} ({})", refs.mint(entry))
+            })
+            .collect();
+        let expose = match actions {
+            [action] => repr_str(action),
+            _ => format!("an action in {}", repr_list(actions)),
+        };
+        Err(format!(
+            "Refused ambiguous AT-SPI action: {count} elements matching {description} \
+             expose {expose}: {}\n\
+             Narrow the locator (role, states, app) or act on one ref.",
+            listed.join("; ")
+        ))
+    }
+
+    /// One preferred matching action per element, with fail-closed discovery, and every action
+    /// name the matching elements expose.
+    async fn strict_candidates(
+        &self,
+        criteria: &Criteria,
+        actions: &[String],
+    ) -> Result<(Vec<Candidate>, Vec<String>), Incomplete> {
+        let incomplete = |reason| Incomplete { reason, application: String::new() };
+        let priorities: Vec<String> = actions.iter().map(|action| action.to_lowercase()).collect();
+        let desktop = self.node(REGISTRY, ROOT_PATH);
+        let count = self
+            .child_count(&desktop)
+            .await
+            .map_err(|error| incomplete(format!("could not read desktop child count: {error}")))?;
+        let apps = self.children(&desktop, count).await.into_iter().map(async |app| match app {
+            Ok(Some(app)) => self.strict_app(&app, criteria, &priorities).await,
+            Ok(None) => Ok(Vec::new()),
+            Err(error) => Err(incomplete(format!("could not read desktop child: {error}"))),
+        });
+        let mut candidates = Vec::new();
+        let mut exposed: Vec<String> = Vec::new();
+        // In desktop order, so the first failure is reported however the reads interleaved.
+        for nodes in join_all(apps).await {
+            for node in nodes? {
+                candidates.extend(node.candidate);
+                for action in node.exposed {
+                    if !exposed.contains(&action) {
+                        exposed.push(action);
+                    }
+                }
+            }
+        }
+        Ok((candidates, exposed))
+    }
+
+    /// Every element of one application in pre-order; empty when the app filter excludes it.
+    async fn strict_app(
+        &self,
+        application: &Node,
+        criteria: &Criteria,
+        priorities: &[String],
+    ) -> Result<Vec<StrictNode>, Incomplete> {
+        // As in libatspi, an application that does not answer has an empty name: an app filter
+        // excludes it, and without one reading its root node fails the search.
+        let app = self.app_name(application).await;
+        if !criteria.matches_app(&app) {
+            return Ok(Vec::new());
+        }
+        let scope = &Scope { application, app: &app, criteria };
+        let (root, toplevels) =
+            self.strict_visit(scope, priorities, None, application.clone(), 0).await;
+        let subtrees = toplevels.iter().map(|toplevel| {
+            read_tree(toplevel.clone(), 1, move |node, depth| {
+                self.strict_visit(scope, priorities, Some(toplevel), node, depth)
+            })
+        });
+        let subtrees = join_all(subtrees).await;
+        let nodes: Result<Vec<StrictNode>, String> =
+            std::iter::once(root).chain(subtrees.into_iter().flatten()).collect();
+        match nodes {
+            Ok(nodes) => Ok(nodes),
+            Err(reason) => {
+                // Name an application that stopped answering by its process, so the remedy can
+                // still say which app= to scope to.
+                let application =
+                    if app.is_empty() { self.process_name(application).await } else { app };
+                Err(Incomplete { reason, application })
+            }
+        }
+    }
+
+    async fn strict_visit(
+        &self,
+        scope: &Scope<'_>,
+        priorities: &[String],
+        toplevel: Option<&Node>,
+        node: Node,
+        depth: i64,
+    ) -> (Result<StrictNode, String>, Vec<Node>) {
+        match self.strict_node(scope, priorities, toplevel, node, depth).await {
+            Ok((node, children)) => (Ok(node), children),
+            Err(reason) => (Err(reason), Vec::new()),
+        }
+    }
+
+    async fn strict_node(
+        &self,
+        scope: &Scope<'_>,
+        priorities: &[String],
+        toplevel: Option<&Node>,
+        node: Node,
+        depth: i64,
+    ) -> Result<(StrictNode, Vec<Node>), String> {
+        if depth > ACTION_SEARCH_MAX_DEPTH {
+            return Err(format!(
+                "accessibility subtree deeper than {ACTION_SEARCH_MAX_DEPTH} levels"
+            ));
+        }
+        let (role, name, description, count) = tokio::join!(
+            self.role(&node),
+            self.name(&node),
+            self.property::<String>(&node, ACCESSIBLE, "Description"),
+            self.child_count(&node),
+        );
+        // The role first: of an application that does not answer, libatspi reports only that.
+        let role = role.map_err(unreadable("element role"))?;
+        let name = name.map_err(unreadable("element name"))?;
+        let description = description.map_err(unreadable("element description"))?;
+
+        let mut matched = scope.criteria.matches_text(&name, &role, &description);
+        if matched && !scope.criteria.states.is_empty() {
+            let states = self.states(&node).await.map_err(unreadable("element states"))?;
+            matched = scope.criteria.matches_states(&states);
+        }
+        let mut result = StrictNode::default();
+        // An element without an Action interface is not a candidate; every other failure to
+        // enumerate its actions is a read fault.
+        if matched
+            && self
+                .interfaces(&node)
+                .await
+                .map_err(unreadable("action interface"))?
+                .iter()
+                .any(|name| name == ACTION)
+        {
+            let names = self.action_names(&node).await.map_err(unreadable("action count"))?;
+            for action in names {
+                let action = action.map_err(unreadable("action name"))?;
+                if !action.is_empty() {
+                    result.exposed.push(action);
+                }
+            }
+            let chosen = priorities.iter().find_map(|wanted| {
+                result.exposed.iter().find(|action| action.to_lowercase() == *wanted)
+            });
+            result.candidate = chosen.map(|action| Candidate {
+                entry: RefEntry {
+                    node: node.clone(),
+                    role,
+                    app: scope.app.to_owned(),
+                    depth,
+                    application: scope.application.clone(),
+                    // Children of the application node are top-levels themselves.
+                    toplevel: toplevel.cloned(),
+                },
+                name,
+                action: action.clone(),
+            });
+        }
+        let count = count.map_err(unreadable("child count"))?;
+        let mut children = Vec::new();
+        for child in self.children(&node, count).await {
+            children.extend(child.map_err(unreadable("child"))?);
+        }
+        Ok((result, children))
+    }
+}
+
+// ── AT-SPI top-level → KWin window mapping ───────────────────────────────
+//
+// AT-SPI reports window-local coordinates; a Wayland client cannot know where the compositor
+// placed it. KWin does know, so each AT-SPI top-level is matched to exactly one KWin window and
+// the whole subtree is translated by the origin of the KWin rectangle it matched. Any uncertainty
+// (the KWin query failing, no candidate, several candidates, a window set that changed mid-walk)
+// fails closed: elements report "unavailable" with a reason instead of coordinates that would
+// click the wrong place.
+//
+// AT-SPI's window-local origin is the client's surface origin. For most windows that is KWin's
+// client geometry; a client-side decorated window (Chromium) draws its shadow inside the surface,
+// so its top-level matches KWin's buffer geometry instead.
+
+/// How one AT-SPI top-level maps to a KWin window.
+#[derive(Debug)]
+struct Mapping<'w> {
+    window: Option<&'w KWinWindow>,
+    /// Why the mapping failed, else empty.
+    reason: &'static str,
+    /// Translation from window-local to screen coordinates.
+    offset: Option<(i64, i64)>,
+}
+
+impl Mapping<'_> {
+    fn failed(reason: &'static str) -> Self {
+        Self { window: None, reason, offset: None }
+    }
+}
+
+/// The top-levels of one application, aligned with their mappings.
+#[derive(Default)]
+struct AppWindows<'w> {
+    toplevels: Vec<Option<Node>>,
+    mappings: Vec<Mapping<'w>>,
+    /// The KWin window pids of the application.
+    pids: BTreeSet<i64>,
+}
+
+/// What the matcher reads from one top-level.
+struct Toplevel {
+    name: String,
+    extents: Option<[i64; 4]>,
+}
+
+impl Worker {
+    /// Match every top-level of one application to a KWin window.
+    async fn app_windows<'w>(&self, app: &Node, kwin: Option<&'w [KWinWindow]>) -> AppWindows<'w> {
+        let (pid, count) = tokio::join!(self.pid(app), self.child_count(app));
+        let children = self.children(app, count.unwrap_or(-1)).await;
+        let toplevels: Vec<Option<Node>> =
+            children.into_iter().map(|child| child.ok().flatten()).collect();
+        let reads = toplevels.iter().map(async |toplevel| {
+            let node = toplevel.as_ref()?;
+            let (name, interfaces) = tokio::join!(self.name(node), self.interfaces(node));
+            let has_extents = interfaces.is_ok_and(|names| names.iter().any(|n| n == COMPONENT));
+            let extents = if has_extents { self.extents(node).await } else { None };
+            Some(Toplevel { name: name.unwrap_or_default(), extents })
+        });
+        let (pids, mappings) = map_toplevels(pid, &join_all(reads).await, kwin);
+        AppWindows { toplevels, mappings, pids }
+    }
+}
+
+impl<'w> AppWindows<'w> {
+    fn mapping(&self, toplevel: &Node) -> Option<&Mapping<'w>> {
+        let index = self.toplevels.iter().position(|node| node.as_ref() == Some(toplevel))?;
+        self.mappings.get(index)
+    }
+
+    /// Unmap every top-level when the app's KWin windows changed since the `before` snapshot.
+    ///
+    /// The traversal takes a while; a window opening, closing or moving during it would otherwise
+    /// translate elements against stale geometry. A Flatpak instance can gain a window owner
+    /// meanwhile, so the owners are resolved again against the second snapshot.
+    fn settle(&mut self, before: &[KWinWindow], after: Option<&[KWinWindow]>) {
+        let Some(after) = after else {
+            // Cannot prove the snapshot was stable; fail closed for everything.
+            for mapping in self.mappings.iter_mut().filter(|mapping| mapping.offset.is_some()) {
+                *mapping = Mapping::failed("windows-changed");
+            }
+            return;
+        };
+        let mut owners = self.pids.clone();
+        for pid in &self.pids {
+            owners.extend(window_pids(*pid, after));
+        }
+        if window_keys(before, &owners) != window_keys(after, &owners) {
+            for mapping in &mut self.mappings {
+                *mapping = Mapping::failed("windows-changed");
+            }
+        }
+    }
+}
+
+impl Found {
+    /// Turn window-local extents into screen coordinates, or mark them unavailable.
+    ///
+    /// Element-level problems win over mapping problems. An offset is usable only when the element
+    /// is both visible and showing and its window is on the current virtual desktop.
+    fn place(&mut self, mapping: &Mapping<'_>) {
+        let element = &mut self.element;
+        element.window_id = mapping.window.map(|window| window.id.clone());
+        let has_state = |nick: &str| element.states.iter().any(|state| state == nick);
+        let placed = match (self.extents, mapping.window, mapping.offset) {
+            (None, ..) => Err("no-extents"),
+            (Some([_, _, width, height]), ..) if width <= 0 || height <= 0 => Err("empty-extents"),
+            (Some(extents), Some(window), Some(offset)) => {
+                let current = window.current_desktop.as_ref().filter(|id| !id.is_empty());
+                if !has_state("showing") {
+                    Err("not-showing")
+                } else if !has_state("visible") {
+                    Err("not-visible")
+                } else if window.on_all_desktops {
+                    Ok((extents, offset))
+                } else if window.desktops.is_empty() {
+                    Err("desktop-unavailable")
+                } else {
+                    match current {
+                        None => Err("desktop-unavailable"),
+                        Some(id) if !window.desktops.contains(id) => Err("inactive-desktop"),
+                        Some(_) => Ok((extents, offset)),
+                    }
+                }
+            }
+            _ => Err(if mapping.reason.is_empty() { "unmapped" } else { mapping.reason }),
+        };
+        match placed {
+            Ok(([x, y, width, height], (dx, dy))) => {
+                element.rect = Some(Rect { x: x + dx, y: y + dy, width, height });
+                element.unavailable = None;
+            }
+            Err(reason) => {
+                element.rect = None;
+                element.unavailable = Some(reason.to_owned());
+            }
+        }
+    }
+}
+
+/// Match the top-levels of one application to KWin windows.
+///
+/// A child that vanished mid-walk, a top-level with several candidate windows, two top-levels
+/// claiming the same KWin window, or a top-level only the caption check tells apart from a
+/// same-size sibling unmaps the whole application: a partial mapping could silently click the
+/// wrong window. A top-level that no KWin window matches is unmapped alone: it cannot take a
+/// window from a sibling, and Chromium keeps hidden omnibox popups as AT-SPI top-levels that
+/// report themselves showing.
+fn map_toplevels<'w>(
+    pid: Option<i64>,
+    toplevels: &[Option<Toplevel>],
+    kwin: Option<&'w [KWinWindow]>,
+) -> (BTreeSet<i64>, Vec<Mapping<'w>>) {
+    let unmapped = |reason| toplevels.iter().map(|_| Mapping::failed(reason)).collect();
+    let Some(pid) = pid else {
+        return (BTreeSet::new(), unmapped("pid-unavailable"));
+    };
+    let Some(kwin) = kwin else {
+        return (BTreeSet::from([pid]), unmapped("kwin-query-failed"));
+    };
+    if toplevels.iter().any(Option::is_none) {
+        return (BTreeSet::from([pid]), unmapped("window-set-mismatch"));
+    }
+
+    let pids = window_pids(pid, kwin);
+    let mut poisoned = false;
+    let mut claimed = BTreeSet::new();
+    let mut mappings = Vec::with_capacity(toplevels.len());
+    for toplevel in toplevels.iter().flatten() {
+        let Some(extents) = toplevel.extents else {
+            // No extents at all: nothing to translate, and nothing to match.
+            mappings.push(Mapping::failed("no-extents"));
+            continue;
+        };
+        let size = [extents[2], extents[3]];
+        mappings.push(match match_toplevel(&pids, &toplevel.name, size, kwin) {
+            Ok((window, origin)) => {
+                poisoned |= !claimed.insert(window.id.as_str());
+                Mapping {
+                    window: Some(window),
+                    reason: "",
+                    offset: Some((origin[0] - extents[0], origin[1] - extents[1])),
+                }
+            }
+            Err(reason) => {
+                // A caption-only miss does not prove a top-level owns no window: an unnamed
+                // sibling of the same size could still claim that window.
+                poisoned |= reason == AMBIGUOUS
+                    || !matches!(match_toplevel(&pids, "", size, kwin), Err(NO_KWIN_WINDOW));
+                Mapping::failed(reason)
+            }
+        });
+    }
+    if poisoned {
+        for mapping in mappings.iter_mut().filter(|mapping| mapping.window.is_some()) {
+            *mapping = Mapping::failed("ambiguous-window-match");
+        }
+    }
+    (pids, mappings)
+}
+
+const NO_KWIN_WINDOW: &str = "no-kwin-window";
+const AMBIGUOUS: &str = "ambiguous";
+
+/// Match one AT-SPI top-level to exactly one KWin window.
+///
+/// Returns the window and the screen origin of the KWin rectangle the window-local coordinates
+/// start from, or the failure reason. No singleton shortcut: every candidate must survive the
+/// caption and size checks even when it is the only window of the process. The size is compared
+/// with both the client geometry and the buffer geometry, whose shadow margin a client-side
+/// decorated window includes in its own coordinates; exactly one window may match through either.
+/// When that window matches through both, the client origin is used.
+fn match_toplevel<'w>(
+    pids: &BTreeSet<i64>,
+    name: &str,
+    size: [i64; 2],
+    kwin: &'w [KWinWindow],
+) -> Result<(&'w KWinWindow, [i64; 2]), &'static str> {
+    let mut matches = kwin
+        .iter()
+        .filter(|window| {
+            pids.contains(&window.pid)
+                && eligible(window)
+                && caption_consistent(&window.caption, name)
+        })
+        .filter_map(|window| {
+            [window.client, window.buffer]
+                .into_iter()
+                .find(|rect| [rect[2], rect[3]] == size)
+                .map(|rect| (window, [rect[0], rect[1]]))
+        });
+    let found = matches.next().ok_or(NO_KWIN_WINDOW)?;
+    if matches.any(|(window, _)| window.id != found.0.id) {
+        return Err(AMBIGUOUS);
+    }
+    Ok(found)
+}
+
+/// KWin windows that can own an AT-SPI top-level.
+///
+/// Popups stay eligible: GTK3 menus are separate AT-SPI top-levels backed by KWin popup windows,
+/// and excluding them would leave a wrong singleton match. They still must pass the caption and
+/// size checks.
+fn eligible(window: &KWinWindow) -> bool {
+    window.managed && !window.deleted && !window.desktop && !window.dock && !window.notification
+}
+
+/// Caption check; it applies only when both sides are non-empty.
+///
+/// Both sides are compared with whitespace runs collapsed to one space, the same way KWin
+/// simplifies a client title into its caption: KWrite 26.08 names its AT-SPI frame
+/// 'file.txt  — KWrite' (two spaces) while KWin shows 'file.txt — KWrite'.
+///
+/// Accepts exact equality or the KDE " — App" suffix KWin shows for KDE apps (AT-SPI 'Open File'
+/// vs KWin 'Open File — KWrite'). A plain prefix is never accepted: 'Document' must not match
+/// 'Document 2 — KWrite'.
+fn caption_consistent(caption: &str, name: &str) -> bool {
+    let (name, caption) = (collapse_whitespace(name), collapse_whitespace(caption));
+    if name.is_empty() || caption.is_empty() {
+        return true;
+    }
+    caption.strip_prefix(&name).is_some_and(|rest| rest.is_empty() || rest.starts_with(" — "))
+}
+
+/// Identity, desktop membership and geometry of the windows of `owners`, to compare snapshots.
+fn window_keys<'w>(windows: &'w [KWinWindow], owners: &BTreeSet<i64>) -> BTreeSet<impl Ord + 'w> {
+    windows
+        .iter()
+        .filter(|window| owners.contains(&window.pid))
+        .map(|window| {
+            (
+                (window.id.as_str(), window.pid, window.caption.as_str()),
+                (window.current_desktop.as_deref(), window.on_all_desktops),
+                window.desktops.iter().map(String::as_str).collect::<BTreeSet<_>>(),
+                (window.client, window.buffer),
+            )
+        })
+        .collect()
+}
+
+/// The cgroup v2 path of a process.
+fn cgroup(pid: i64) -> Option<String> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+    text.lines().find_map(|line| line.strip_prefix("0::")).map(str::to_owned)
+}
+
+/// Whether a cgroup is one app instance's `app-flatpak-<app-id>-<n>.scope`.
+fn is_flatpak_scope(cgroup: &str) -> bool {
+    let unit = cgroup.rsplit('/').next().unwrap_or_default();
+    unit.strip_prefix("app-flatpak-")
+        .and_then(|rest| rest.strip_suffix(".scope"))
+        .and_then(|rest| rest.rsplit_once('-'))
+        .is_some_and(|(app, instance)| {
+            !app.is_empty()
+                && !instance.is_empty()
+                && instance.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+/// KWin window pids that belong to the AT-SPI application `pid`.
+///
+/// Normally the same pid. A Flatpak app reaches the accessibility bus through its sandbox's
+/// `xdg-dbus-proxy`, so AT-SPI reports the proxy's pid while KWin reports the app's. Both run in
+/// the instance's own scope cgroup, which identifies the windows of that instance and no other.
+fn window_pids(pid: i64, kwin: &[KWinWindow]) -> BTreeSet<i64> {
+    let mut pids = BTreeSet::from([pid]);
+    if kwin.iter().any(|window| window.pid == pid) {
+        return pids;
+    }
+    let is_proxy = std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .is_ok_and(|comm| comm.trim() == "xdg-dbus-proxy");
+    if is_proxy
+        && let Some(scope) = cgroup(pid)
+        && is_flatpak_scope(&scope)
+    {
+        let owners = kwin.iter().map(|window| window.pid);
+        pids.extend(owners.filter(|owner| cgroup(*owner).as_ref() == Some(&scope)));
+    }
+    pids
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, Command, Stdio};
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::mpsc;
+
+    use serde_json::{Value, json};
+    use zbus::ObjectPath;
+
+    use super::*;
+    use crate::models::{RefAddr, StrictAddr};
+
+    // ── A fake desktop on a private bus ──────────────────────────────────
+
+    const APP_NAMES: [&str; 3] =
+        ["org.kwinpilot.Fake0", "org.kwinpilot.Fake1", "org.kwinpilot.Fake2"];
+    const TIMEOUT: Duration = Duration::from_secs(10);
+
+    struct FakeNode {
+        id: usize,
+        name: String,
+        role: String,
+        states: Vec<&'static str>,
+        actions: Vec<&'static str>,
+        extents: Option<(i32, i32, i32, i32)>,
+        /// The method or property that answers with an error.
+        broken: Option<&'static str>,
+        children: Vec<FakeNode>,
+    }
+
+    fn node(name: &str, role: &str, children: Vec<FakeNode>) -> FakeNode {
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+        FakeNode {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            name: name.to_owned(),
+            role: role.to_owned(),
+            states: vec!["enabled", "visible"],
+            actions: Vec::new(),
+            extents: None,
+            broken: None,
+            children,
+        }
+    }
+
+    fn button(name: &str, actions: &[&'static str]) -> FakeNode {
+        FakeNode { actions: actions.to_vec(), ..node(name, "button", Vec::new()) }
+    }
+
+    fn kcalc(children: Vec<FakeNode>) -> FakeNode {
+        node("kcalc", "application", vec![node("KCalc", "frame", children)])
+    }
+
+    #[derive(Default)]
+    struct Desktop {
+        apps: Vec<FakeNode>,
+        dispatched: Vec<(String, String)>,
+        refuse_actions: bool,
+        /// A client asked for the bus address, so removals are announced.
+        announces: bool,
+        /// Removed from the tree but, like GTK 3's, still answering.
+        destroyed: Vec<FakeNode>,
+        /// Removals to announce before the next reply.
+        unannounced: Vec<usize>,
+        /// The method that destroys its element while it is answered.
+        destroy_on: Option<&'static str>,
+    }
+
+    fn find(nodes: &[FakeNode], id: usize) -> Option<&FakeNode> {
+        nodes.iter().find_map(
+            |node| {
+                if node.id == id { Some(node) } else { find(&node.children, id) }
+            },
+        )
+    }
+
+    fn reference(app: &str, node: Option<&FakeNode>) -> (String, ObjectPath<'static>) {
+        let path = node.map_or(NULL_PATH.to_owned(), |node| format!("/node/{}", node.id));
+        (app.to_owned(), ObjectPath::try_from(path).expect("valid path"))
+    }
+
+    fn removal(app: &str, id: usize) -> Message {
+        let path = ObjectPath::try_from(format!("/node/{id}")).expect("valid path");
+        Message::signal("/org/a11y/atspi/cache", "org.a11y.atspi.Cache", "RemoveAccessible")
+            .build(&((app, path),))
+            .expect("valid signal")
+    }
+
+    fn answer(desktop: &mut Desktop, call: &Message) -> zbus::Result<Message> {
+        let header = call.header();
+        let member = header.member().expect("calls have a member").to_string();
+        let path = header.path().expect("calls have a path").to_string();
+        let app = header.destination().expect("calls have a destination").to_string();
+        let body = call.body();
+        let key = if member == "Get" { body.deserialize::<(String, String)>()?.1 } else { member };
+        let reply = Message::method_return(&header);
+        if app == REGISTRY {
+            return match key.as_str() {
+                "ChildCount" => reply.build(&Variant::from(desktop.apps.len() as i32)),
+                _ => {
+                    let index = body.deserialize::<i32>()? as usize;
+                    reply.build(&(reference(APP_NAMES[index], desktop.apps.get(index)),))
+                }
+            };
+        }
+        if key == "GetApplicationBusAddress" {
+            desktop.announces = true;
+            return reply.build(&"");
+        }
+        let id = path.rsplit('/').next().and_then(|id| id.parse().ok());
+        let node =
+            id.and_then(|id| find(&desktop.apps, id).or_else(|| find(&desktop.destroyed, id)));
+        if desktop.destroy_on == Some(key.as_str()) {
+            desktop.unannounced.extend(id);
+        }
+        let Some(node) = node.filter(|node| node.broken != Some(key.as_str())) else {
+            return Message::error(&header, "org.freedesktop.DBus.Error.Failed")
+                .build(&"injected failure");
+        };
+        match key.as_str() {
+            "Name" => reply.build(&Variant::from(node.name.as_str())),
+            "Description" => reply.build(&Variant::from("")),
+            "ChildCount" => reply.build(&Variant::from(node.children.len() as i32)),
+            "NActions" => reply.build(&Variant::from(node.actions.len() as i32)),
+            "GetChildAtIndex" => {
+                let index = body.deserialize::<i32>()? as usize;
+                reply.build(&(reference(&app, node.children.get(index)),))
+            }
+            "GetRole" => {
+                let role = ROLES.iter().position(|role| *role == node.role);
+                reply.build(&(role.unwrap_or(ROLE_EXTENDED) as u32))
+            }
+            "GetRoleName" => reply.build(&node.role),
+            "GetState" => {
+                let bits = node.states.iter().fold(0_u64, |bits, state| {
+                    let bit = STATES.iter().position(|nick| nick == state);
+                    bits | (1_u64 << bit.expect("known state"))
+                });
+                reply.build(&vec![bits as u32, (bits >> 32) as u32])
+            }
+            "GetInterfaces" => {
+                let mut interfaces = vec![ACCESSIBLE];
+                interfaces.extend((!node.actions.is_empty()).then_some(ACTION));
+                interfaces.extend(node.extents.map(|_| COMPONENT));
+                reply.build(&interfaces)
+            }
+            "GetExtents" => reply.build(&(node.extents.expect("has extents"),)),
+            "GetName" => reply.build(&node.actions[body.deserialize::<i32>()? as usize]),
+            "DoAction" => {
+                let action = node.actions[body.deserialize::<i32>()? as usize];
+                let done = (node.name.clone(), action.to_owned());
+                desktop.dispatched.push(done);
+                reply.build(&!desktop.refuse_actions)
+            }
+            other => panic!("unexpected call {other}"),
+        }
+    }
+
+    fn serve(address: &str, desktop: &Mutex<Desktop>, ready: &mpsc::Sender<()>) {
+        let bus = Bus::connect(address, TIMEOUT).expect("connect the fake desktop");
+        let mut calls = MessageStream::from(bus.connection());
+        for name in APP_NAMES.into_iter().chain([REGISTRY]) {
+            let dbus = "org.freedesktop.DBus";
+            bus.call(dbus, "/org/freedesktop/DBus", dbus, "RequestName", &(name, 4_u32), TIMEOUT)
+                .expect("own a name");
+        }
+        ready.send(()).expect("the test waits");
+        // Ends with an error when the test kills the bus.
+        let _ = bus.block_on(Duration::from_secs(600), async {
+            while let Some(message) = calls.next().await {
+                let message = message?;
+                if message.message_type() == Type::MethodCall {
+                    let (reply, removed) = {
+                        let mut desktop = desktop.lock().expect("no panic");
+                        let reply = answer(&mut desktop, &message)?;
+                        let removed = std::mem::take(&mut desktop.unannounced);
+                        (reply, if desktop.announces { removed } else { Vec::new() })
+                    };
+                    for id in removed {
+                        bus.connection().send(&removal(APP_NAMES[0], id)).await?;
+                    }
+                    bus.connection().send(&reply).await?;
+                }
+            }
+            Ok(())
+        });
+    }
+
+    struct Fixture {
+        daemon: Child,
+        desktop: Arc<Mutex<Desktop>>,
+        env: SessionEnv,
+        a11y: Accessibility,
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = self.daemon.kill();
+            let _ = self.daemon.wait();
+        }
+    }
+
+    impl Fixture {
+        fn new(apps: Vec<FakeNode>) -> Self {
+            Self::with_windows(apps, Arc::new(|_: &str| None))
+        }
+
+        fn with_windows(apps: Vec<FakeNode>, windows: WindowSource) -> Self {
+            let mut daemon = Command::new("dbus-daemon")
+                .args(["--session", "--nofork", "--print-address"])
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("start dbus-daemon");
+            let mut address = String::new();
+            let stdout = daemon.stdout.take().expect("piped");
+            BufReader::new(stdout).read_line(&mut address).expect("read the bus address");
+            let address = address.trim().to_owned();
+            let desktop = Arc::new(Mutex::new(Desktop { apps, ..Desktop::default() }));
+            let (sender, ready) = mpsc::channel();
+            let (served, bus) = (desktop.clone(), address.clone());
+            std::thread::spawn(move || serve(&bus, &served, &sender));
+            ready.recv_timeout(TIMEOUT).expect("the fake desktop starts");
+            let env =
+                SessionEnv::new(BTreeMap::from([("AT_SPI_BUS_ADDRESS".into(), address.into())]));
+            Self { daemon, desktop, env, a11y: Accessibility::with_windows(windows) }
+        }
+
+        fn desktop(&self) -> MutexGuard<'_, Desktop> {
+            self.desktop.lock().expect("no panic")
+        }
+
+        /// Change the first element of the first application's frame.
+        fn edit(&self, edit: impl FnOnce(&mut FakeNode)) {
+            edit(&mut self.desktop().apps[0].children[0].children[0]);
+        }
+
+        /// Remove that element from the tree; it keeps answering at its path.
+        fn destroy(&self) -> usize {
+            let mut desktop = self.desktop();
+            let node = desktop.apps[0].children[0].children.remove(0);
+            let id = node.id;
+            desktop.unannounced.push(id);
+            desktop.destroyed.push(node);
+            id
+        }
+
+        fn query(&mut self, fields: Value) -> Vec<UIElement> {
+            self.a11y.query(&self.env, &locator(fields), 100).expect("query")
+        }
+
+        fn wait(
+            &mut self,
+            fields: Value,
+            until: WaitUntil,
+            ms: i64,
+        ) -> (Vec<UIElement>, bool, i64) {
+            self.a11y.wait(&self.env, &locator(fields), 15, until, ms, 10).expect("wait")
+        }
+
+        fn resolve(&mut self, reference: &str) -> Result<UIElement> {
+            let mut elements = self.a11y.resolve(&self.env, &[reference.to_owned()])?;
+            Ok(elements.remove(0))
+        }
+
+        fn act(&mut self, address: Value, actions: &[&str]) -> Result<Invoked> {
+            let address = match address {
+                Value::String(r#ref) => ElementAddress::Ref(RefAddr { r#ref }),
+                fields => ElementAddress::Strict(StrictAddr { strict: locator(fields) }),
+            };
+            let actions: Vec<String> = actions.iter().map(|&name| name.to_owned()).collect();
+            self.a11y.invoke(&self.env, &address, &actions)
+        }
+
+        fn refusal(&mut self, address: Value, actions: &[&str]) -> String {
+            self.act(address, actions).expect_err("refused").to_string()
+        }
+
+        fn dispatched(&self) -> Vec<(String, String)> {
+            self.desktop().dispatched.clone()
+        }
+    }
+
+    fn locator(fields: Value) -> Locator {
+        serde_json::from_value(fields).expect("valid locator")
+    }
+
+    fn criteria(fields: Value) -> Criteria {
+        Criteria::new(&locator(fields)).unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    fn window(pid: i64, id: &str, caption: &str, client: [i64; 4], buffer: [i64; 4]) -> KWinWindow {
+        KWinWindow {
+            pid,
+            id: id.to_owned(),
+            app: "app".to_owned(),
+            caption: caption.to_owned(),
+            normal: true,
+            dialog: false,
+            utility: false,
+            popup: false,
+            managed: true,
+            deleted: false,
+            desktop: false,
+            dock: false,
+            notification: false,
+            active: false,
+            closeable: true,
+            moveable: true,
+            resizeable: true,
+            desktops: vec!["d1".to_owned()],
+            on_all_desktops: false,
+            current_desktop: Some("d1".to_owned()),
+            transient: false,
+            transient_for: None,
+            modal: false,
+            frame: client,
+            client,
+            buffer,
+        }
+    }
+
+    // ── Matching ─────────────────────────────────────────────────────────
+
+    #[test]
+    fn locator_matching_rules() {
+        let states = ["enabled", "focusable", "focused"].map(str::to_owned);
+        for (fields, expected) in [
+            (json!({}), true),
+            (json!({"query": "", "role": "", "states": []}), true),
+            (json!({"query": "EVE"}), true),
+            (json!({"query": "BUTTON"}), true),
+            (json!({"query": "digit"}), true),
+            (json!({"query": "eight"}), false),
+            (json!({"role": "Push Button"}), true),
+            (json!({"role": "button"}), false),
+            (json!({"states": ["focused", "enabled"]}), true),
+            (json!({"states": ["focused", "checked"]}), false),
+            (json!({"query": "seven", "role": "push button", "states": ["focused"]}), true),
+            (json!({"query": "seven", "role": "label"}), false),
+        ] {
+            let criteria = criteria(fields.clone());
+            let matched = criteria.matches_text("Seven", "push button", "Digit 7")
+                && criteria.matches_states(&states);
+            assert_eq!(matched, expected, "{fields}");
+        }
+        for (app, expected) in [("", true), ("KCalc", true), ("calc", true), ("kwrite", false)] {
+            assert_eq!(criteria(json!({"app": app})).matches_app("kcalc"), expected, "{app}");
+        }
+    }
+
+    #[test]
+    fn name_matching_modes() {
+        for (mode, query, name, expected) in [
+            ("exact", "save as", "  SAVE\tAS ", true),
+            ("exact", "STRASSE", "Straße", true),
+            ("exact", "save", "Save As", false),
+            ("exact", "save as", "Save As...", false),
+            ("exact", "...", "...", true),
+            ("spoken", "save as", "SaveAs...", true),
+            ("spoken", "résumé", "Re\u{301}sume\u{301}", true),
+            ("spoken", "saveas", "Save As", false),
+            ("spoken", "save as", "Save-As", false),
+        ] {
+            let criteria = criteria(json!({"query": query, "match": mode}));
+            assert_eq!(criteria.matches_text(name, "", ""), expected, "{mode} {query} {name}");
+            assert!(!criteria.matches_text("Other", query, query), "{mode} reads names only");
+        }
+    }
+
+    #[test]
+    fn unknown_states_are_refused_with_a_suggestion() {
+        for (state, hint) in [
+            ("Visible", "'Visible'. Did you mean 'visible'? State"),
+            ("has_tooltip", "'has_tooltip'. Did you mean 'has-tooltip'? State"),
+            ("focus", "'focus'. Did you mean 'focused'? State"),
+            ("not-a-state-zz", "'not-a-state-zz'. State"),
+            ("", "''. State"),
+        ] {
+            let locator = locator(json!({"states": ["enabled", state]}));
+            let error = Criteria::new(&locator).err().expect("refused").to_string();
+            assert!(error.starts_with(&format!("Unknown AT-SPI state nick {hint}")), "{error}");
+        }
+    }
+
+    // ── Walks ────────────────────────────────────────────────────────────
+
+    #[test]
+    fn a_walk_is_one_filtered_pre_order_walk() {
+        let mut seven = button("Seven", &["Press"]);
+        seven.states = vec!["enabled", "focused"];
+        let mut broken = node("Broken", "panel", vec![node("Hidden", "label", Vec::new())]);
+        broken.broken = Some("GetRole");
+        let pad = node("", "panel", vec![seven, button("Eight", &[])]);
+        let custom = node("Result", "provider-specific control", Vec::new());
+        let mut fixture = Fixture::new(vec![
+            kcalc(vec![pad, broken, custom]),
+            node("kwrite", "application", vec![node("Seven", "frame", Vec::new())]),
+            node("portal", "application", Vec::new()),
+        ]);
+        let summary = |elements: Vec<UIElement>| -> Vec<(i64, String, String)> {
+            elements.into_iter().map(|e| (e.depth, e.app, e.name)).collect()
+        };
+        let expected = [
+            (0, "kcalc", "kcalc"),
+            (1, "kcalc", "KCalc"),
+            (2, "kcalc", ""),
+            (3, "kcalc", "Seven"),
+            (3, "kcalc", "Eight"),
+            (2, "kcalc", "Result"),
+            (0, "kwrite", "kwrite"),
+            (1, "kwrite", "Seven"),
+            (0, "portal", "portal"),
+        ]
+        .map(|(depth, app, name)| (depth, app.to_owned(), name.to_owned()));
+        assert_eq!(summary(fixture.query(json!({}))), expected);
+
+        let found = fixture.query(json!({"query": "seven", "states": ["focused"]}));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].states, ["enabled", "focused"]);
+        assert_eq!(found[0].actions, ["Press"]);
+        assert_eq!(found[0].unavailable.as_deref(), Some("no-extents"));
+        assert_eq!(fixture.query(json!({"role": "PROVIDER-SPECIFIC CONTROL"})).len(), 1);
+
+        for (max_depth, count) in [(-3, 3), (0, 3), (1, 5), (2, 7)] {
+            let found = fixture.a11y.query(&fixture.env, &Locator::default(), max_depth);
+            assert_eq!(found.expect("query").len(), count, "max_depth {max_depth}");
+        }
+    }
+
+    #[test]
+    fn waits_report_presence_absence_and_timeouts_as_data() {
+        let mut fixture = Fixture::new(vec![kcalc(vec![button("Eight", &[])])]);
+        let (found, satisfied, _) = fixture.wait(json!({"query": "Eight"}), WaitUntil::Present, 0);
+        assert!(satisfied && found.len() == 1);
+        let (found, satisfied, _) = fixture.wait(json!({"query": "Nine"}), WaitUntil::Present, -5);
+        assert!(!satisfied && found.is_empty());
+        let (found, satisfied, elapsed) =
+            fixture.wait(json!({"query": "Eight"}), WaitUntil::Absent, 30);
+        assert!(!satisfied && found.len() == 1 && elapsed >= 30, "{elapsed}");
+        fixture.desktop().apps[0].children[0].children.clear();
+        assert!(fixture.wait(json!({"query": "Eight"}), WaitUntil::Absent, 0).1);
+    }
+
+    fn placed_button() -> FakeNode {
+        let mut button = button("Seven", &["Press"]);
+        button.states = vec!["enabled", "visible", "showing"];
+        button.extents = Some((10, 20, 30, 40));
+        button
+    }
+
+    fn placed_kcalc() -> FakeNode {
+        let mut app = kcalc(vec![placed_button()]);
+        app.children[0].extents = Some((0, 0, 400, 500));
+        app
+    }
+
+    fn kcalc_window() -> KWinWindow {
+        let rect = [150, 120, 400, 500];
+        window(i64::from(std::process::id()), "w1", "KCalc", rect, rect)
+    }
+
+    #[test]
+    fn every_poll_snapshots_the_windows_before_and_after_its_walk() {
+        let snapshots = Arc::new(AtomicUsize::new(0));
+        let count = snapshots.clone();
+        let windows = Arc::new(move |_: &str| {
+            count.fetch_add(1, Ordering::Relaxed);
+            Some(vec![kcalc_window()])
+        });
+        let mut fixture = Fixture::with_windows(vec![placed_kcalc()], windows);
+        for fields in [json!({"query": "Seven"}), json!({"query": "Nine"}), json!({"app": "none"})]
+        {
+            snapshots.store(0, Ordering::Relaxed);
+            fixture.wait(fields.clone(), WaitUntil::Present, 0);
+            assert_eq!(snapshots.load(Ordering::Relaxed), 2, "{fields}");
+        }
+    }
+
+    #[test]
+    fn a_window_change_during_the_walk_is_repolled_until_mapped() {
+        let snapshots = Mutex::new(0);
+        let windows = Arc::new(move |_: &str| {
+            let mut count = snapshots.lock().expect("no panic");
+            *count += 1;
+            // The window opens between the two snapshots of the first walk.
+            Some(if *count == 1 { Vec::new() } else { vec![kcalc_window()] })
+        });
+        let mut fixture = Fixture::with_windows(vec![placed_kcalc()], windows);
+        let (found, satisfied, _) =
+            fixture.wait(json!({"query": "Seven"}), WaitUntil::Present, 5000);
+        assert!(satisfied);
+        assert_eq!(found[0].rect, Some(Rect { x: 160, y: 140, width: 30, height: 40 }));
+        assert_eq!(found[0].unavailable, None);
+    }
+
+    #[test]
+    fn a_window_that_never_settles_is_returned_after_the_settle_time() {
+        let snapshots = Mutex::new(0);
+        let windows = Arc::new(move |_: &str| {
+            let mut count = snapshots.lock().expect("no panic");
+            *count += 1;
+            let mut window = kcalc_window();
+            window.client[0] += *count;
+            Some(vec![window])
+        });
+        let mut fixture = Fixture::with_windows(vec![placed_kcalc()], windows);
+        let (found, satisfied, elapsed) =
+            fixture.wait(json!({"query": "Seven"}), WaitUntil::Present, 10_000);
+        assert!(satisfied);
+        assert_eq!(found[0].unavailable.as_deref(), Some("windows-changed"));
+        assert!((1000..5000).contains(&elapsed), "{elapsed}");
+    }
+
+    #[test]
+    fn queries_and_old_refs_share_the_click_geometry_policy() {
+        let current = Arc::new(Mutex::new(kcalc_window()));
+        let source = current.clone();
+        let windows = Arc::new(move |_: &str| Some(vec![source.lock().expect("ok").clone()]));
+        let mut fixture = Fixture::with_windows(vec![placed_kcalc()], windows);
+        let original = fixture.query(json!({"query": "Seven"})).remove(0);
+        assert!(original.rect.is_some());
+
+        fixture.edit(|button| button.states = vec!["enabled", "sensitive"]);
+        for element in [
+            fixture.query(json!({"query": "Seven"})).remove(0),
+            fixture.resolve(&original.r#ref).expect("resolves"),
+        ] {
+            assert_eq!(element.rect, None);
+            assert_eq!(element.unavailable.as_deref(), Some("not-showing"));
+            assert_eq!(element.window_id.as_deref(), Some("w1"));
+        }
+        fixture.edit(|button| button.states = vec!["visible", "showing"]);
+        current.lock().expect("ok").desktops = vec!["d2".to_owned()];
+        let element = fixture.resolve(&original.r#ref).expect("resolves");
+        assert_eq!(element.unavailable.as_deref(), Some("inactive-desktop"));
+        // An element without a click position can still be acted on.
+        assert_eq!(fixture.act(json!(original.r#ref), &["press"]).expect("acts").action, "Press");
+        current.lock().expect("ok").desktops = vec!["d1".to_owned()];
+        assert_eq!(fixture.resolve(&original.r#ref).expect("resolves").rect, original.rect);
+    }
+
+    // ── Refs ─────────────────────────────────────────────────────────────
+
+    #[test]
+    fn refs_follow_the_element_until_it_is_another_one() {
+        let mut fixture = Fixture::new(vec![kcalc(vec![button("Seven", &["Press"])])]);
+        let first = fixture.query(json!({"query": "Seven"})).remove(0).r#ref;
+        let again = fixture.query(json!({"query": "Seven"})).remove(0).r#ref;
+        assert_eq!((first.as_str(), again.as_str()), ("e1.1", "e1.2"));
+
+        fixture.edit(|button| button.name = "Eight".to_owned());
+        let resolved = fixture.resolve(&first).expect("a changed name is tolerated");
+        assert_eq!((resolved.name.as_str(), resolved.r#ref.as_str()), ("Eight", "e1.1"));
+
+        fixture.edit(|button| button.role = "toggle button".to_owned());
+        assert_eq!(
+            fixture.resolve(&first).expect_err("stale").to_string(),
+            "Stale ref e1.1 (role changed from 'button' to 'toggle button'); \
+             re-run element_query."
+        );
+        fixture.edit(|button| button.role = "button".to_owned());
+        let gone = "Stale ref e1.1 (element no longer exists); re-run element_query.";
+        fixture.edit(|button| button.states = vec!["defunct"]);
+        assert_eq!(fixture.resolve(&first).expect_err("stale").to_string(), gone);
+        fixture.desktop().apps[0].children[0].children.clear();
+        assert_eq!(fixture.resolve(&first).expect_err("stale").to_string(), gone);
+
+        fixture.a11y.reset();
+        fixture.query(json!({}));
+        assert_eq!(
+            fixture.a11y.check_ref(&first),
+            Err(Error::runtime("Stale ref e1.1 (AT-SPI worker restarted); re-run element_query."))
+        );
+    }
+
+    #[test]
+    fn refs_of_a_destroyed_element_stay_dead_when_its_path_is_reused() {
+        let mut fixture = Fixture::new(vec![kcalc(vec![button("Seven", &["Press"])])]);
+        let old = fixture.query(json!({"query": "Seven"})).remove(0).r#ref;
+        let gone = format!("Stale ref {old} (element no longer exists); re-run element_query.");
+        let id = fixture.destroy();
+        assert_eq!(fixture.refusal(json!(old), &["Press"]), gone);
+        assert_eq!(fixture.resolve(&old).expect_err("stale").to_string(), gone);
+        assert!(fixture.dispatched().is_empty());
+
+        let reused = FakeNode { id, ..button("Seven", &["Press"]) };
+        fixture.desktop().apps[0].children[0].children.push(reused);
+        let new = fixture.query(json!({"query": "Seven"})).remove(0).r#ref;
+        assert_eq!(fixture.act(json!(new), &["Press"]).expect("acts").action, "Press");
+        assert_eq!(fixture.refusal(json!(old), &["Press"]), gone);
+        assert_eq!(fixture.dispatched().len(), 1);
+    }
+
+    #[test]
+    fn an_element_destroyed_while_its_actions_are_read_is_not_acted_on() {
+        let mut fixture = Fixture::new(vec![kcalc(vec![button("Seven", &["Press"])])]);
+        let reference = fixture.query(json!({"query": "Seven"})).remove(0).r#ref;
+        fixture.desktop().destroy_on = Some("GetName");
+        assert_eq!(
+            fixture.refusal(json!(reference), &["Press"]),
+            format!("Stale ref {reference} (element no longer exists); re-run element_query.")
+        );
+        assert!(fixture.dispatched().is_empty());
+    }
+
+    #[test]
+    fn removal_signals_kill_exactly_what_they_name() {
+        let state = |name: &str, set: i32| {
+            Message::signal("/node/1", "org.a11y.atspi.Event.Object", "StateChanged")
+                .sender(":1.1")
+                .build(&(name, set, 0_i32, Variant::from(0_i32), (":1.1", "/root")))
+        };
+        let owner = |name: &str, new: &str| {
+            Message::signal("/org/freedesktop/DBus", "org.freedesktop.DBus", "NameOwnerChanged")
+                .build(&(name, ":1.1", new))
+        };
+        for (signal, expected) in [
+            (Ok(removal(":1.1", 1)), [true, false, false]),
+            (state("defunct", 1), [true, false, false]),
+            (state("defunct", 0), [false; 3]),
+            (state("focused", 1), [false; 3]),
+            (owner(":1.1", ""), [true, true, false]),
+            (owner(":1.1", ":1.3"), [false; 3]),
+        ] {
+            let signal = signal.expect("valid signal");
+            let objects = Objects::default();
+            let nodes = [(":1.1", "/node/1"), (":1.1", "/node/2"), (":1.2", "/node/1")]
+                .map(|(bus_name, path)| objects.node(bus_name, path));
+            objects.apply(&signal);
+            assert_eq!(nodes.each_ref().map(Node::is_dead), expected, "{signal:?}");
+            assert!(!objects.node(":1.1", "/node/1").is_dead(), "a later object is alive");
+        }
+    }
+
+    #[test]
+    fn malformed_refs_name_the_expected_shape() {
+        for reference in ["E1.2 ", "e1", "e1.", "e.1", "e1.2x", "e1.2.3"] {
+            assert_eq!(
+                check_generation(reference, 1),
+                Err(Error::invalid(format!(
+                    "Malformed ref '{reference}': refs look like e<generation>.<n>, as \
+                     element_query returns them.\nRe-run element_query and copy a ref."
+                )))
+            );
+        }
+    }
+
+    #[test]
+    fn the_least_recently_used_ref_is_evicted() {
+        let node = Objects::default().node(":1.1", "/node");
+        let entry = RefEntry {
+            node: node.clone(),
+            role: "panel".to_owned(),
+            app: "app".to_owned(),
+            depth: 0,
+            application: node,
+            toplevel: None,
+        };
+        let mut table = RefTable::new(3, 3);
+        for _ in 0..3 {
+            table.mint(entry.clone());
+        }
+        assert!(table.resolve("e3.1").is_ok());
+        assert_eq!(table.mint(entry), "e3.4");
+        assert!(table.resolve("e3.1").is_ok());
+        assert_eq!(
+            table.resolve("e3.2").err().as_deref(),
+            Some(
+                "Stale ref e3.2 (evicted from the ref table or never issued); \
+                 re-run element_query."
+            )
+        );
+        assert!(table.resolve("e3.3").is_ok());
+        assert!(table.resolve("e3.01").is_err(), "refs are compared as text");
+    }
+
+    // ── Actions ──────────────────────────────────────────────────────────
+
+    #[test]
+    fn refusals_list_the_exposed_actions() {
+        let mut fixture = Fixture::new(vec![kcalc(vec![
+            button("Seven", &["Press", "SetFocus"]),
+            button("Seventy", &["Press"]),
+            node("Seven", "label", Vec::new()),
+        ])]);
+        let reference = fixture.query(json!({"query": "Seven"})).remove(0).r#ref;
+        assert_eq!(
+            fixture.refusal(json!(reference), &["Pre"]),
+            "Element e1.1 [button] \"Seven\" has no AT-SPI action 'Pre'; it exposes: Press, \
+             SetFocus.\nUse one of those action names."
+        );
+        assert_eq!(
+            fixture.refusal(json!({"query": "seven", "app": "kcalc"}), &["Toggle"]),
+            "No element matching query='seven', app='kcalc' exposes AT-SPI action 'Toggle'. \
+             Matching elements expose: Press, SetFocus.\n\
+             Use one of those action names, or check the locator with element_query."
+        );
+        assert_eq!(
+            fixture.refusal(json!({"role": "label"}), &["Press", "click"]),
+            "No element matching role='label' exposes any AT-SPI action in ['Press', 'click']. \
+             Matching elements expose: (none).\n\
+             Use one of those action names, or check the locator with element_query."
+        );
+        assert_eq!(
+            fixture.refusal(json!({"query": "seven"}), &["PRESS"]),
+            "Refused ambiguous AT-SPI action: 2 elements matching query='seven' expose 'PRESS': \
+             [button] \"Seven\" in kcalc (e1.4); [button] \"Seventy\" in kcalc (e1.5)\n\
+             Narrow the locator (role, states, app) or act on one ref."
+        );
+        assert!(fixture.dispatched().is_empty());
+        // The refusal's refs are usable.
+        assert_eq!(fixture.act(json!("e1.4"), &["press"]).expect("acts").action, "Press");
+        assert_eq!(fixture.dispatched(), [("Seven".to_owned(), "Press".to_owned())]);
+    }
+
+    #[test]
+    fn the_first_available_action_is_invoked_once_per_element() {
+        for (available, wanted, chosen) in [
+            (&["Press", "Press"][..], &["Press"][..], "Press"),
+            (&["press", "PRESS"], &["Press"], "press"),
+            (&["click", "Press", "click"], &["Press", "click"], "Press"),
+            (&["click", "click"], &["Press", "click"], "click"),
+        ] {
+            let mut fixture = Fixture::new(vec![kcalc(vec![button("Save As", available)])]);
+            let invoked = fixture.act(json!({"query": "save as"}), wanted).expect("acts");
+            assert_eq!((invoked.action.as_str(), invoked.error), (chosen, None));
+            assert_eq!(fixture.dispatched(), [("Save As".to_owned(), chosen.to_owned())]);
+        }
+    }
+
+    #[test]
+    fn an_unconfirmed_dispatch_is_data_and_a_refused_one_an_error() {
+        let mut fixture = Fixture::new(vec![kcalc(vec![button("Seven", &["Press"])])]);
+        fixture.desktop().refuse_actions = true;
+        assert_eq!(
+            fixture.refusal(json!({"query": "Seven"}), &["press"]),
+            "AT-SPI action 'Press' matched one element but the application reported failure."
+        );
+        fixture.edit(|button| button.broken = Some("DoAction"));
+        let invoked = fixture.act(json!({"query": "Seven"}), &["Press"]).expect("was sent");
+        assert_eq!(invoked.error.as_deref(), Some("atspi_error: injected failure (1)"));
+    }
+
+    fn nested(levels: usize) -> FakeNode {
+        let inner = (0..levels - 2)
+            .fold(button("Seven", &["Press"]), |inner, _| node("", "filler", vec![inner]));
+        kcalc(vec![inner])
+    }
+
+    #[test]
+    fn a_strict_search_fails_closed_below_depth_64() {
+        let mut fixture = Fixture::new(vec![nested(64)]);
+        let invoked = fixture.act(json!({"query": "Seven"}), &["press"]).expect("acts");
+        assert_eq!(invoked.element.depth, 64);
+        fixture.desktop().apps = vec![nested(65)];
+        assert_eq!(
+            fixture.refusal(json!({"query": "Seven"}), &["Press"]),
+            "Incomplete discovery in application 'kcalc': accessibility subtree deeper than 64 \
+             levels.\nSet app='kcalc' to scope the search."
+        );
+        assert_eq!(fixture.dispatched().len(), 1);
+        assert_eq!(fixture.query(json!({"query": "Seven"}))[0].depth, 65);
+    }
+
+    #[test]
+    fn a_strict_search_fails_closed_on_any_unreadable_element() {
+        for (broken, what) in [
+            ("GetRole", "element role"),
+            ("Name", "element name"),
+            ("Description", "element description"),
+            ("ChildCount", "child count"),
+        ] {
+            let mut other = node("Other", "label", Vec::new());
+            other.broken = Some(broken);
+            let mut fixture = Fixture::new(vec![kcalc(vec![button("Seven", &["Press"]), other])]);
+            assert_eq!(
+                fixture.refusal(json!({"query": "Seven", "app": "kcalc"}), &["Press"]),
+                format!(
+                    "Incomplete discovery in application 'kcalc': could not read {what}: \
+                     atspi_error: injected failure (1).\n\
+                     Find the element with element_query, then act on its ref."
+                )
+            );
+            assert!(fixture.dispatched().is_empty());
+        }
+    }
+
+    // ── Window mapping ───────────────────────────────────────────────────
+
+    /// Chromium's client rect excludes the shadow it draws inside its surface; AT-SPI reports the
+    /// whole surface.
+    fn chromium(id: &str, caption: &str) -> KWinWindow {
+        window(3675, id, caption, [131, 8, 1018, 738], [115, -2, 1050, 780])
+    }
+
+    type Offsets = Vec<(Option<(i64, i64)>, &'static str)>;
+
+    fn offsets(toplevels: &[(&str, [i64; 2])], kwin: &[KWinWindow]) -> Offsets {
+        let toplevels: Vec<Option<Toplevel>> = toplevels
+            .iter()
+            .map(|(name, [width, height])| {
+                Some(Toplevel { name: (*name).to_owned(), extents: Some([0, 0, *width, *height]) })
+            })
+            .collect();
+        let (_, mappings) = map_toplevels(Some(3675), &toplevels, Some(kwin));
+        mappings.into_iter().map(|mapping| (mapping.offset, mapping.reason)).collect()
+    }
+
+    #[test]
+    fn toplevels_map_to_exactly_one_window() {
+        let size = [1050, 780];
+        let hello = "Hello Probe - Chromium";
+        // Through the buffer, with a hidden popup left alone.
+        assert_eq!(
+            offsets(&[(hello, size), ("", [856, 88])], &[chromium("w1", hello)]),
+            [(Some((115, -2)), ""), (None, "no-kwin-window")]
+        );
+        // Two windows of one size and caption leave nothing to tell them apart.
+        assert_eq!(
+            offsets(&[(hello, size)], &[chromium("w1", hello), chromium("w2", hello)]),
+            [(None, "ambiguous")]
+        );
+        // A caption-only miss must not leave its window to an unnamed sibling.
+        for size in [[1018, 738], size] {
+            assert_eq!(
+                offsets(
+                    &[("x.invalid - Network error - Chromium", size), ("", size)],
+                    &[chromium("w1", "x.invalid - Chromium")]
+                ),
+                [(None, "no-kwin-window"), (None, "ambiguous-window-match")]
+            );
+        }
+        // The client origin wins when the client geometry matches too.
+        let decorated = window(3675, "w1", "Calculator", [100, 200, 400, 500], [90, 190, 400, 500]);
+        assert_eq!(offsets(&[("Calculator", [400, 500])], &[decorated]), [(Some((100, 200)), "")]);
+    }
+
+    #[test]
+    fn captions_match_exactly_or_with_the_app_suffix() {
+        for (caption, name, expected) in [
+            ("file.txt — KWrite", "file.txt  — KWrite", true),
+            ("Open File — KWrite", "Open File", true),
+            ("Document 2 — KWrite", "Document", false),
+            ("", "Document", true),
+        ] {
+            assert_eq!(caption_consistent(caption, name), expected, "{caption} / {name}");
+        }
+    }
+
+    #[test]
+    fn only_flatpak_instance_scopes_alias_pids() {
+        let slice = "/user.slice/user-1000.slice/user@1000.service/app.slice";
+        for (unit, expected) in [
+            ("app-flatpak-eu.betterbird.Betterbird-4142079893.scope", true),
+            ("app-flatpak-eu.betterbird.Betterbird.scope", false),
+            ("session-2.scope", false),
+        ] {
+            assert_eq!(is_flatpak_scope(&format!("{slice}/{unit}")), expected, "{unit}");
+        }
+    }
+}

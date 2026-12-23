@@ -25,6 +25,7 @@ A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that e
 - [How It Works](#how-it-works)
 - [System Requirements](#system-requirements)
 - [Installation](#installation)
+- [Rust Preview: kwin-pilot](#rust-preview-kwin-pilot)
 - [Migrating from 0.11](#migrating-from-011)
 - [Limitations](#limitations)
 - [End-to-End Testing](#end-to-end-testing)
@@ -654,6 +655,18 @@ cd kwin-mcp
 uv sync
 uv run kwin-mcp
 ```
+
+## Rust Preview: kwin-pilot
+
+`kwin-pilot` is a Rust rewrite of kwin-mcp: one native binary with the same tools, an MCP server (`kwin-pilot mcp`), a REPL (`kwin-pilot repl`) and one-shot shell commands that share a session (`kwin-pilot session start`, `kwin-pilot pointer click 100,200`). It needs no Python, `wl-clipboard`, `wtype` or `wayland-utils`.
+
+It is a preview and is not released. This package, `kwin-mcp`, remains the published version. To try the rewrite, build it from a checkout with Rust 1.88 or later:
+
+```bash
+cargo install --path crates/kwin-pilot
+```
+
+See [crates/kwin-pilot/README.md](crates/kwin-pilot/README.md) for its requirements, configuration, CLI usage and differences from kwin-mcp.
 
 ## Migrating from 0.11
 

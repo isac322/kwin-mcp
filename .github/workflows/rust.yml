@@ -1,0 +1,40 @@
+# The end-to-end tests of the binary are the kwin-pilot jobs of e2e.yml.
+name: Rust
+
+on:
+  push:
+    branches: [main]
+    paths: &rust_paths
+      - "crates/**"
+      - ".github/workflows/rust.yml"
+  pull_request:
+    paths: *rust_paths
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Rust checks
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    # Keep this image in sync with the builder stage of docker/pilot.Dockerfile.
+    container:
+      image: rust:1.100.1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819
+    defaults:
+      run:
+        working-directory: crates/kwin-pilot
+    steps:
+      - uses: actions/checkout@v7
+
+      # The accessibility tests serve a fake desktop on a private dbus-daemon.
+      # The Rust image has the minimal toolchain profile, without these components.
+      - name: Install dbus-daemon, rustfmt and clippy
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends dbus-daemon
+          rustup component add rustfmt clippy
+
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked

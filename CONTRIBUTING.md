@@ -225,6 +225,56 @@ validating coverage, so an older success cannot hide a newer failed, missing, or
 
 See `docker/README.md` for backend details and test-by-test coverage.
 
+## Rust Rewrite (`crates/kwin-pilot`)
+
+`crates/kwin-pilot` is an unreleased Rust rewrite of `src/kwin_mcp/` with the same tools. The
+Python package stays the published product, so a change to a tool's name, arguments or results must
+be made in both. See the [crate README](crates/kwin-pilot/README.md) for requirements and usage.
+
+Building needs Rust 1.88 or later and a C linker. Run these from the crate directory; the unit
+tests need no KWin, but some start a private `dbus-daemon`:
+
+```bash
+cd crates/kwin-pilot
+cargo build --release
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```
+
+For a manual check, start a session with the binary you built. Its daemon keeps running the old
+code after a rebuild, so stop the session and start a new one:
+
+```bash
+target/release/kwin-pilot session start
+target/release/kwin-pilot app launch kcalc
+target/release/kwin-pilot element query --locator app=kcalc --wait timeout_ms=15000
+target/release/kwin-pilot session stop
+```
+
+The E2E suite runs against the binary too, together with tests of its own. Run it from the
+repository root, and only in a container: `faults.py` counts and kills processes.
+
+```bash
+docker build -f docker/e2e.Dockerfile -t kwin-mcp-e2e .
+docker build -f docker/pilot.Dockerfile --build-arg E2E_IMAGE=kwin-mcp-e2e -t kwin-pilot-e2e .
+
+# The E2E suite; add pytest arguments after the script to select tests
+docker run --rm kwin-pilot-e2e /app/crates/kwin-pilot/parity/run-e2e.sh -m "not slow"
+
+# Broken compositors, killed processes, missing programs, parallel sessions
+docker run --rm kwin-pilot-e2e /opt/kwin-mcp-venv/bin/python \
+  /app/crates/kwin-pilot/parity/faults.py /opt/pilot/kwin-pilot
+
+# The same calls to both servers, with a diff of every reply
+docker run --rm kwin-pilot-e2e /opt/kwin-mcp-venv/bin/python \
+  /app/crates/kwin-pilot/parity/differential.py kwin-mcp "/opt/pilot/kwin-pilot mcp"
+```
+
+A new E2E test that patches Python internals needs an entry in `crates/kwin-pilot/parity/excluded/`
+that names the test covering the binary. `.github/workflows/e2e.yml` runs all of this on every
+distribution; `.github/workflows/rust.yml` runs the format, lint and unit checks.
+
 ## Project Structure
 
 ```
@@ -244,11 +294,37 @@ src/kwin_mcp/
 ├── progress.py        # Per-call progress and screenshot-image scope (MCP-free; no-op in the CLI)
 └── input.py           # Input injection via KWin EIS D-Bus + libei, and the held-input state
 
+crates/kwin-pilot/      # Unreleased Rust rewrite of src/kwin_mcp/ (one binary: MCP server, REPL, one-shot CLI)
+├── Cargo.toml, Cargo.lock
+├── README.md           # Requirements, configuration, CLI usage, differences from kwin-mcp
+├── parity/             # Runs the E2E suite, native tests, fault checks and a reply diff against the binary
+└── src/
+    ├── main.rs         # Entry point: dispatches to the CLI, the MCP server and the internal helper processes
+    ├── tools.json      # The 29 tool definitions: source of the MCP listing, the CLI flags and the help texts
+    ├── schema.rs       # Argument validation and the typed calls
+    ├── models.rs       # Shared input types and result models, with their text rendering
+    ├── engine.rs       # The automation engine: one method per tool, independent of MCP and the CLI
+    ├── mcp.rs          # MCP server over stdio: flags, consent, resources, exit cleanup
+    ├── cli.rs          # One-shot commands (kwin-pilot <group> <verb>) and argument shorthands
+    ├── daemon.rs       # Background process that keeps a session between one-shot commands
+    ├── repl.rs         # Interactive prompt and pipe mode
+    ├── session.rs      # Virtual and live KWin sessions
+    ├── supervisor.rs   # Leader of a virtual session: private D-Bus daemon, AT-SPI bus and KWin
+    ├── process.rs      # Process groups, temp paths and accessibility switches the process owns
+    ├── deps.rs         # External programs and the packages that provide them
+    ├── a11y.rs         # AT-SPI2 client: queries, waits, refs and actions
+    ├── input.rs        # Pointer, keyboard and touch gestures, and the held-input state (over eis.rs, keymap.rs)
+    ├── clipboard.rs    # Native Wayland clipboard, paste helper and virtual keyboard
+    ├── kwin.rs         # Windows, virtual desktops and outputs via KWin scripting
+    └── screenshot.rs   # ScreenShot2, Spectacle and X11 capture (over topology.rs, x11.rs)
+                        #   Smaller modules omitted here: D-Bus calls, service files, Wayland globals, text formatting
+
 docker/
 ├── e2e.Dockerfile          # Reproducible installed-package E2E image (Debian trixie)
 ├── e2e-arch.Dockerfile     # Arch Linux (archlinux:base) variant of the same E2E image
 ├── e2e-fedora.Dockerfile   # Fedora 44 variant of the E2E image
 ├── e2e-opensuse.Dockerfile # openSUSE Tumbleweed variant of the E2E image
+├── pilot.Dockerfile        # Adds the kwin-pilot binary and its E2E suite to any E2E image
 ├── e2e-entrypoint.sh       # Records environment evidence, then executes the test command
 ├── e2e-environment.py      # Writes allowlisted environment.json provenance
 └── README.md               # Container backends, coverage, test-file inventory, and limitations

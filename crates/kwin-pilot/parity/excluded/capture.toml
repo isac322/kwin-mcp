@@ -1,0 +1,109 @@
+[[exclude]]
+tests = [
+    "test_spectacle_composition.py::test_negative_mixed_scale_layout_is_refused_before_spectacle_starts",
+    "test_spectacle_composition.py::test_qpainter_spectacle_still_captures_negative_mixed_layout",
+    "test_spectacle_composition.py::test_burst_probes_the_spectacle_version_once",
+    "test_spectacle_composition.py::test_layouts_spectacle_composes_are_still_captured",
+    "test_spectacle_composition.py::test_spectacle_fallback_when_screenshot2_fails",
+]
+reason = "makes ScreenShot2 fail and sets the output layout by patching kwin_mcp.screenshot"
+covered = [
+    "native/test_capture_native.py::test_a_layout_spectacle_cannot_compose_is_refused",
+    "native/test_capture_native.py::test_layouts_spectacle_composes_are_captured",
+    "native/test_capture_native.py::test_a_burst_reads_the_spectacle_version_once",
+    "native/test_capture_native.py::test_spectacle_replaces_a_failing_screenshot2",
+]
+
+[[exclude]]
+tests = ["test_capture.py::test_capture_on_all_15_carriers[window_close]"]
+reason = "passes the user's consent to the private AutomationEngine._close instead of answering the server's question"
+covered = ["native/test_capture_native.py::test_a_confirmed_window_close_takes_capture_frames"]
+
+[[exclude]]
+tests = ["test_capture.py::test_capture_failure_after_commit_is_warning_not_error"]
+reason = "patches the capture functions of kwin_mcp.screenshot to fail after the first frame"
+covered = [
+    "native/test_capture_native.py::test_a_capture_failure_after_the_action_is_a_warning",
+    "native/test_capture_native.py::test_an_x11_capture_failure_after_the_action_is_a_warning",
+]
+
+[[exclude]]
+tests = ["test_capture.py::test_topology_shift_mid_burst"]
+reason = "patches the capture functions of kwin_mcp.screenshot to rescale the output during the second frame"
+covered = [
+    "native/test_capture_native.py::test_a_layout_change_during_a_burst_withdraws_the_mapping",
+]
+
+[[exclude]]
+tests = ["test_capture.py::test_screenshot2_burst_delays_run_from_burst_start"]
+reason = "calls kwin_mcp.screenshot.capture_frame_burst with a patched D-Bus connection"
+covered = ["native/test_capture_native.py::test_burst_delays_run_from_the_burst_start"]
+
+[[exclude]]
+tests = [
+    "test_cli_errors.py::test_tool_errors_print_one_error_line",
+    "test_cli_errors.py::test_argument_without_equals_prints_one_error_line",
+    "test_cli_errors.py::test_successful_command_prints_its_result",
+    "test_cli_errors.py::test_one_line_errors",
+]
+reason = "calls the Python class KwinMcpShell, mostly on a stub engine"
+covered = [
+    "native/test_surface_native.py::test_a_mistyped_command_prints_one_error_line",
+    "native/test_surface_native.py::test_a_failed_operation_prints_one_error_line",
+    "native/test_surface_native.py::test_only_the_first_line_of_a_validation_error_has_the_prefix",
+    "native/test_surface_native.py::test_unknown_commands_are_answered_on_stdout",
+    "native/test_surface_native.py::test_results_and_launch_errors_of_a_session",
+]
+
+[[exclude]]
+tests = ["test_cli_errors.py::test_invalid_boolean_is_rejected_before_any_session_or_action"]
+reason = "calls KwinMcpShell and patches kwin_mcp.session.Session.start"
+covered = ["native/test_surface_native.py::test_a_mistyped_boolean_starts_no_session"]
+
+[[exclude]]
+tests = ["test_cli_errors.py::test_cli_help_shows_types"]
+reason = "calls KwinMcpShell.do_help"
+covered = ["native/test_surface_native.py::test_help_shows_types_and_the_published_description"]
+
+[[exclude]]
+tests = ["test_cli_errors.py::test_programming_errors_keep_their_traceback"]
+reason = "a stub engine raises KeyError to get a Python traceback; the binary has no exceptions, and every failure a tool returns is a tool error"
+covered = []
+
+[[exclude]]
+tests = ["test_cli_surface.py::test_cli_has_29_commands_and_rejects_old_names"]
+reason = "lists the do_* methods of KwinMcpShell and compares the help with Python docstrings"
+covered = [
+    "native/test_surface_native.py::test_help_lists_29_commands_without_kwin_and_old_names_are_unknown",
+    "native/test_surface_native.py::test_a_quit_word_ends_the_repl",
+]
+
+[[exclude]]
+tests = [
+    "test_installed_package.py::test_kwin_mcp_is_loaded_from_the_runtime_venv",
+    "test_installed_package.py::test_distribution_metadata_owns_the_imported_package",
+]
+reason = "checks where the Python package is installed; the binary is not a Python package"
+covered = []
+
+[[exclude]]
+tests = ["test_installed_package.py::test_console_entry_points_and_version"]
+reason = "compares the server's version with the Python package's 1.0.0"
+covered = ["native/test_surface_native.py::test_the_version_is_the_same_everywhere"]
+
+[[exclude]]
+tests = [
+    "test_lazy_libei.py::test_import_does_not_load_libei",
+    "test_lazy_libei.py::test_get_libei_loads_once_and_caches",
+    "test_lazy_libei.py::test_missing_libei_raises_runtime_error_with_hint",
+]
+reason = "checks when kwin_mcp.input loads libei.so.1; the binary speaks EIS itself and never loads it"
+covered = []
+
+[[exclude]]
+tests = [
+    "test_lazy_libei.py::test_session_start_without_libei_reports_no_input_backend",
+    "test_lazy_libei.py::test_no_input_backend_gate_names_eis_remedy",
+]
+reason = "removes the input backend by patching kwin_mcp.input and dbus.bus.BusConnection"
+covered = ["native/test_surface_native.py::test_a_session_without_eis_names_the_remedy"]

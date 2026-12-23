@@ -315,6 +315,12 @@ command keeps the `not slow` selection, strict skip handling, layer-shell requir
 existing timeouts. Image artifacts are retained for one day; diagnostic and status artifacts
 keep the repository's default retention.
 
+The `kwin-pilot` jobs run the same suite against the Rust rewrite (`crates/kwin-pilot`) on the
+same seven images and five shards: `pilot.Dockerfile` adds the binary, built once per
+architecture, and the converted suite. The first shard of each row also runs the fault checks and
+compares the replies of both servers. The check `kwin-pilot E2E` requires all of them. See
+`crates/kwin-pilot/parity/README.md`.
+
 Image artifacts use stable same-run names `e2e-image-LABEL`; status artifacts use
 `e2e-status-LABEL-sN`. Reruns overwrite these artifacts, allowing partial reruns to reuse
 successful jobs from the same workflow run. Diagnostic archives remain attempt-specific.

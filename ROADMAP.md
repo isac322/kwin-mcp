@@ -139,6 +139,7 @@ Triple isolation ensures no impact on the host desktop:
 - [ ] Ensure all alternatives are functionally identical (no behavioral differences)
 - [ ] Update `_INSTALL_HINTS` to suggest multiple options
 - **Goal**: Users on non-KDE or minimal setups don't need to install KDE-specific tools if equivalent alternatives are already present
+- **Note**: Applies to the Python package only. The Rust version (M15) speaks the clipboard, virtual-keyboard and D-Bus protocols itself and runs `spectacle` only as a screenshot fallback, so it has no CLI backends to choose between. The open items lapse if M15 retires the Python package.
 
 ### M13: Reproducible Installed MCP Docker E2E QA ✅
 - [x] Add `scripts/run-e2e-docker.sh` as the supported local build, execution, cleanup, and artifact-collection path
@@ -162,3 +163,14 @@ Triple isolation ensures no impact on the host desktop:
 - [x] Version 1.0.0 with the `Development Status :: 5 - Production/Stable` classifier
 - [x] Run the manual per-client schema smoke test (Claude Code, Codex, Gemini CLI and the other supported MCP clients) before tagging v1.0.0
 - **Goal**: A stable, orthogonal tool API for AI agents; later incompatible tool changes need 2.0.0
+
+### M15: Rust Rewrite (`kwin-pilot`)
+- [x] Port the 29 tools to `crates/kwin-pilot` with the same names, arguments and results
+- [x] Replace the helper programs and Python bindings with native D-Bus, Wayland, EIS, AT-SPI2 and X11 clients
+- [x] One binary with an MCP server (`kwin-pilot mcp`), a REPL (`kwin-pilot repl`) and one-shot commands that share a session through a per-session daemon
+- [x] Parity harness that runs the Python E2E suite against the binary and compares both servers' replies (`crates/kwin-pilot/parity`)
+- [x] The E2E suite runs against the binary in CI on every distribution and architecture
+- [ ] Manual test by the owner on a real desktop
+- [ ] Release under the new name
+- [ ] Retire the Python package
+- **Goal**: The same tools, for virtual and live sessions, without a Python environment or helper programs to install. Until the release, the Python package stays the published product

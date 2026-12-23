@@ -86,6 +86,8 @@ def launch_gui_probe_engine(engine: AutomationEngine) -> Rect:
     assert found.wait is not None and found.wait.satisfied, found.render()
     exact = [e for e in found.elements if e.name == "Animation Target"]
     assert len(exact) == 1 and exact[0].rect is not None, found.render()
+    # The accessibility tree is there before the window has stopped fading in and drawing.
+    time.sleep(0.5)
     return exact[0].rect
 
 

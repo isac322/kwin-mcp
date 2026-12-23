@@ -862,6 +862,8 @@ def nested_visual_kwin(
                 raise _StartupError(f"native capture readiness failed: {error}") from error
             screenshot_service_available = True
 
+        # KWin answers on D-Bus before it has drawn its first frame.
+        time.sleep(0.5)
         yield NestedVisualKWin(
             dbus_address=dbus_address,
             wayland_display=wayland_display,

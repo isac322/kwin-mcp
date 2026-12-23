@@ -1,0 +1,303 @@
+# kwin-pilot
+
+**MCP server and CLI for Linux desktop GUI automation on KDE Plasma 6 Wayland, in one native binary**
+
+kwin-pilot launches, observes and controls Wayland applications, either in an isolated virtual KWin session (headless GUI testing) or on a live KDE Plasma desktop. It is a Rust rewrite of [kwin-mcp](../../README.md) with the same 29 tools: same names, arguments and results. One program offers three ways to use them:
+
+| Command | Use |
+|---------|-----|
+| `kwin-pilot mcp` | MCP server on stdio, for Claude Code and other MCP clients |
+| `kwin-pilot <group> <verb>` | One-shot shell commands, such as `kwin-pilot pointer click 100,200`, that share a session |
+| `kwin-pilot repl` | Prompt or pipe that runs many tools in one process |
+
+> [!NOTE]
+> **Status: preview.** kwin-pilot is not released; build it from source. The published product is still the Python package [kwin-mcp](https://pypi.org/project/kwin-mcp/).
+
+## Table of Contents
+
+- [System Requirements](#system-requirements)
+- [Installation](#installation)
+- [MCP Client Configuration](#mcp-client-configuration)
+- [Command Line](#command-line)
+- [Sessions and the Daemon](#sessions-and-the-daemon)
+- [Argument Shorthands](#argument-shorthands)
+- [REPL](#repl)
+- [Environment Variables](#environment-variables)
+- [Differences from kwin-mcp](#differences-from-kwin-mcp)
+- [License](#license)
+
+## System Requirements
+
+kwin-pilot needs KDE Plasma 6 on Wayland. The binary links only libc, libm and libgcc_s, and speaks D-Bus, Wayland, EIS, AT-SPI2 and X11 itself. It uses these parts of the system:
+
+| Component | Used for |
+|-----------|----------|
+| `kwin_wayland` | The compositor of a virtual session |
+| KWin's EIS plugin | Mouse, keyboard and touch input (a separate package on Debian: `kwin-common`) |
+| `dbus-daemon` | The private bus of a virtual session |
+| `at-spi2-core` | The accessibility tree (`element query`, `element act`) |
+| Qt 6 Wayland platform plugin | Opening windows of Qt applications |
+| `spectacle` (optional) | Screenshot fallback when KWin's ScreenShot2 interface is unavailable |
+
+If `kwin_wayland`, `dbus-daemon` or `spectacle` is needed but missing, the error names the package to install.
+
+**Debian 13 (Trixie), and Ubuntu-based releases with Plasma 6**
+
+```bash
+sudo apt install kwin-wayland kwin-common qt6-wayland dbus-daemon at-spi2-core
+sudo apt install kde-spectacle  # optional
+```
+
+**Arch Linux / Manjaro**
+
+```bash
+sudo pacman -S kwin qt6-wayland dbus at-spi2-core
+sudo pacman -S spectacle  # optional
+```
+
+**Fedora**
+
+```bash
+sudo dnf install kwin qt6-qtwayland dbus-daemon at-spi2-core
+sudo dnf install spectacle  # optional
+```
+
+**openSUSE Tumbleweed**
+
+```bash
+sudo zypper install kwin6 qt6-wayland dbus-1-daemon at-spi2-core
+sudo zypper install spectacle  # optional
+```
+
+## Installation
+
+Building needs Rust 1.88 or later (use [rustup](https://rustup.rs/) if your distribution ships an older one) and a C linker such as the one in `gcc`.
+
+```bash
+git clone https://github.com/isac322/kwin-mcp.git
+cd kwin-mcp
+cargo install --path crates/kwin-pilot
+```
+
+This installs `kwin-pilot` into Cargo's binary directory, normally `~/.cargo/bin`. Add `--locked` to build with the exact dependency versions in `Cargo.lock`.
+
+## MCP Client Configuration
+
+For Claude Code, add this to your project's `.mcp.json`. Other clients that take a command and arguments use the same values:
+
+```json
+{
+  "mcpServers": {
+    "kwin-pilot": {
+      "command": "kwin-pilot",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+If the client does not have Cargo's binary directory on its `PATH`, use the absolute path as `command`.
+
+Server flags go after `mcp`. They are the flags of kwin-mcp, described in its [Server Flags](../../README.md#server-flags) section:
+
+| Flag | Effect |
+|------|--------|
+| `--default-live-session` | Tells the client that this server is meant for the live desktop |
+| `--screenshot-images` | Attaches every captured frame to the tool result as an MCP image |
+| `--screenshot-max-edge N` | Downscales captured frames so that the longer side is at most `N` pixels (`0` = no limit) |
+| `--live-consent {elicit,refuse}` | Whether `window_close` on a live desktop asks the user or always refuses |
+
+The MCP server keeps its session in its own process. It does not share sessions with the one-shot commands.
+
+## Command Line
+
+Every tool is a command: the tool name, split at its first underscore. `pointer_click` becomes `kwin-pilot pointer click`.
+
+| Group | Verbs |
+|-------|-------|
+| `session` | `start`, `connect`, `stop`, `info` |
+| `app` | `launch`, `log` |
+| `screen` | `capture` |
+| `element` | `query`, `act` |
+| `window` | `list`, `focus`, `place`, `close` |
+| `desktop` | `list` |
+| `pointer` | `click`, `move`, `scroll`, `drag`, `hold` |
+| `keyboard` | `press`, `type`, `hold` |
+| `touch` | `tap`, `swipe`, `pinch` |
+| `clipboard` | `read`, `write` |
+| `dbus` | `call` |
+| `wayland` | `list` |
+
+`kwin-pilot --help` lists the groups, and `kwin-pilot pointer click --help` describes one command and its flags.
+
+### Worked Example
+
+Calculate 7 + 3 in KCalc, without touching your desktop:
+
+```bash
+# Begin an isolated virtual session. It stays until 'session stop'.
+kwin-pilot session start --screen-width 1280 --screen-height 800
+kwin-pilot app launch kcalc
+
+# Wait for the "Seven" button, then press it through the accessibility tree.
+kwin-pilot element query --locator app=kcalc,role=button,query=Seven,match=exact --wait timeout_ms=15000
+kwin-pilot element act app=kcalc,role=button,query=Seven,match=exact Press
+
+# Type the rest with the keyboard.
+kwin-pilot window focus app_id=kcalc
+kwin-pilot keyboard type "+3"
+kwin-pilot keyboard press Return
+
+# Save a screenshot and copy it before the session's files are removed.
+cp "$(kwin-pilot --json screen capture | jq -r .path)" result.png
+
+kwin-pilot session stop
+```
+
+`element query` prints a `ref` for each element, such as `e1.12`. Pass it wherever a target is expected: `kwin-pilot pointer click e1.12`.
+
+To keep all screenshots and application logs after the session, start it with `--retention artifacts=true`; `session stop` then prints their directory.
+
+### Live Desktop
+
+```bash
+kwin-pilot session connect
+kwin-pilot window list
+kwin-pilot session stop
+```
+
+`session connect` uses `$DBUS_SESSION_BUS_ADDRESS` and `$WAYLAND_DISPLAY` unless `--dbus-address` and `--wayland-display` say otherwise. `session stop` only disconnects from the desktop, and stops the applications that kwin-pilot launched.
+
+On a live desktop `window close` asks on the terminal first. `--yes` answers in advance. Without a terminal and without `--yes`, the window stays open and the result says why.
+
+KWin restricts its ScreenShot2 interface on a live desktop to authorized executables; otherwise kwin-pilot falls back to Spectacle. See the `screen_capture` entry in the kwin-mcp [Limitations](../../README.md#limitations). The executable to authorize here is `kwin-pilot` itself, not a Python interpreter.
+
+### Output and Exit Codes
+
+A result is printed to stdout as readable text. `--json` prints the structured result instead, with the same fields as the MCP tool's `structuredContent`. Errors go to stderr.
+
+| Exit code | Meaning |
+|-----------|---------|
+| `0` | The tool ran |
+| `1` | The tool failed, or no session is running |
+| `2` | Usage error: unknown command or flag, or an invalid argument. Nothing was sent to the session |
+
+A negative outcome that is not an error also exits with `0`: an `element query --wait` that times out reports `"satisfied": false`, and a refused `window close` reports its `refusal`. Scripts should read those fields from `--json`.
+
+## Sessions and the Daemon
+
+A one-shot command ends at once, but its session has to stay. `session start` and `session connect` therefore start a background daemon that holds the session, and later commands talk to it. Refs and held input (`pointer hold`, `keyboard hold`) carry over from one command to the next.
+
+**Several sessions.** `--session NAME` selects a session; the default name is `default`. Each name has its own daemon:
+
+```bash
+kwin-pilot --session a session start
+kwin-pilot --session b session start
+kwin-pilot --session a app launch kcalc
+kwin-pilot --session a session stop
+kwin-pilot --session b session stop
+```
+
+A name has 1 to 64 letters, digits, `-`, `_` or `.`, and does not start with `.`.
+
+**Socket.** The daemon listens on `$XDG_RUNTIME_DIR/kwin-pilot/<NAME>.sock`, or below `/run/user/<UID>` when `XDG_RUNTIME_DIR` is not set. The directory must be accessible only to you (mode 0700), and both sides reject a peer that runs as another user. `<NAME>.log` next to the socket holds the daemon's error output while it runs.
+
+**Lifetime.** The daemon exits, and cleans up its session, when:
+
+- `session stop` ends the session, or `session start` fails;
+- the compositor is gone (checked every 2 seconds);
+- it receives `SIGTERM`, `SIGHUP` or `SIGINT`.
+
+There is no idle timeout: a session you do not stop keeps running. Closing the terminal or pressing Ctrl-C there does not end it. `SIGKILL` allows no cleanup and can leave processes and temporary directories behind.
+
+**Environment.** The daemon inherits the environment and working directory of the `session start` or `session connect` that created it. Later commands do not change them; use `app launch --env KEY=VALUE` for one application.
+
+## Argument Shorthands
+
+Each tool argument is a flag in kebab-case: `hold_ms` is `--hold-ms`. Required arguments can also be given by position, in the order of the usage line. Objects and lists accept JSON or a shorthand:
+
+| Argument | Shorthand | Example |
+|----------|-----------|---------|
+| Target | `X,Y`, a ref, or a ref with an offset | `100,200`, `e1.5`, `e1.5+10,-4` |
+| Rectangle | `X,Y,W,H`, or `key=value` pairs | `--region 0,0,640,480`, `--frame x=40,y=50` |
+| Locator, window selector, other objects | `key=value,...` | `--locator app=kcalc,role=button`, `caption=Notes` |
+| Element of `element act` | A ref, or locator pairs for a strict search | `e2.7`, `app=kcalc,query=Seven` |
+| List | `a,b` inside an object | `states=focused,enabled`, `delays_ms=0,100` |
+| Waypoints | One `X,Y` per flag | `--waypoints 300,400 --waypoints 500,600` |
+| Environment | One `KEY=VALUE` per flag | `--env LC_ALL=C.UTF-8 --env QT_SCALE_FACTOR=2` |
+| D-Bus arguments | `type:value`, repeatable | `--args string:org.kde.KWin` |
+| Boolean | `--flag` or `--flag=false` | `--include-cursor`, `--enable-clipboard=false` |
+
+The same click with a shorthand, a flag and JSON:
+
+```bash
+kwin-pilot pointer click 100,200
+kwin-pilot pointer click --target 100,200
+kwin-pilot pointer click '{"x": 100, "y": 200}'
+```
+
+More examples:
+
+```bash
+kwin-pilot pointer click e1.5+10,-4 --button right
+kwin-pilot pointer drag 100,200 e1.4 --waypoints 300,400
+kwin-pilot pointer scroll 400,300 -3 --unit detent
+kwin-pilot element act e2.7 Press --capture delays_ms=0,100
+kwin-pilot window place app_id=kcalc --frame x=40,y=50
+kwin-pilot dbus call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus NameHasOwner --args string:org.kde.KWin
+```
+
+- A command line for `app launch` is one argument: `kwin-pilot app launch "kwrite notes.txt"`. It is split like a shell would, but no shell runs.
+- Put `--` before a positional text that starts with a dash: `kwin-pilot keyboard type -- --help`. Negative numbers do not need it.
+
+## REPL
+
+`kwin-pilot repl` runs all tools in one process, with the session inside that process. It uses the full tool names and `key=value` pairs. Objects and lists are JSON; the shorthands above do not apply.
+
+```text
+$ kwin-pilot repl
+kwin-pilot> session_start
+kwin-pilot> app_launch command=kcalc
+kwin-pilot> element_query locator='{"app": "kcalc", "role": "button"}'
+kwin-pilot> pointer_click target='{"x": 100, "y": 200}'
+kwin-pilot> quit
+```
+
+- `help` lists the commands, and `help pointer_click` describes one.
+- An empty line repeats the previous command.
+- `quit`, `exit`, end of input or a signal stops the session and leaves.
+- When stdin is not a terminal, the REPL reads commands without printing a prompt: `printf 'session_start\nwindow_list\n' | kwin-pilot repl`.
+- `--default-live-session` shows a live-session prompt. You still run `session_connect` yourself.
+- It cannot ask for consent, so it refuses `window_close` on a live desktop.
+
+## Environment Variables
+
+Both are off unless set to exactly `1`. Set them for `kwin-pilot mcp`, `kwin-pilot repl` or the `session start` that creates the daemon; an application's `--env` does not affect them.
+
+| Variable | Effect |
+|----------|--------|
+| `KWIN_PILOT_ATSPI_DIRECT_START` | When D-Bus activation of the accessibility bus fails in a virtual session, as some SELinux policies cause, start the AT-SPI launcher and registry directly from their service files. They then run in kwin-pilot's own SELinux domain, so enable this only if you accept that |
+| `KWIN_PILOT_X11_SCREENSHOT` | Capture the X11 display named by `DISPLAY` first. For tests that run KWin nested in an X server |
+
+```bash
+KWIN_PILOT_ATSPI_DIRECT_START=1 kwin-pilot session start
+```
+
+## Differences from kwin-mcp
+
+Tool names, arguments, result fields and `kwin://` resource URIs are unchanged. These things differ:
+
+- **Names.** The program is `kwin-pilot`, with `kwin-pilot mcp` for `kwin-mcp` and `kwin-pilot repl` for `kwin-mcp-cli`. Temporary directories start with `kwin-pilot-`, and environment variables with `KWIN_PILOT_` instead of `KWIN_MCP_`.
+- **No helper programs or Python.** wl-clipboard, wtype, wayland-utils, `dbus-send`, bash, scrot, xdotool, x11-utils, libei and Python are no longer used.
+- **Unicode typing.** `keyboard_type` with `method=unicode` uses a built-in virtual-keyboard client instead of wtype. As before, it pastes through the clipboard when the compositor does not offer that protocol to it. The result still calls the direct route `wtype`.
+- **Validation errors.** Errors from argument validation name the argument and the reason, but no longer echo the rejected input (the `input_value=...` part).
+- **Accessibility bus.** Several sessions of one user no longer share one accessibility bus socket, so they do not replace each other's.
+- **Window placement.** `window_place` waits up to 0.5 s for the requested frame to be applied before it reports `applied` and `pending`.
+- **Connecting.** `session_connect` waits up to 2 s for a compositor whose Wayland socket exists but whose D-Bus name does not yet.
+- **REPL texts.** An argument out of range gives the same validation error as over MCP, and the summaries in `help` are the published tool descriptions.
+- **Colour management.** `wayland_list` always lists what `wp_color_manager_v1` supports; `wayland-info` did so only in recent versions.
+- **One-shot commands.** These are new, and so is the daemon behind them. The daemon ends when its compositor dies; the next command then reports that no session is running.
+
+## License
+
+[MIT](../../LICENSE)

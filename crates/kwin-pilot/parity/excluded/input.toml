@@ -1,0 +1,138 @@
+# test_eis_handshake.py scripts libei inside the Python process. native/input_fakes.py scripts the
+# server side of the same protocol instead, with the system's libeis.
+
+[[exclude]]
+tests = ["test_eis_handshake.py::test_negative_dispatch_value_does_not_abort_the_handshake"]
+reason = "replaces libei, whose undefined return value it guards against; the binary has no libei"
+covered = [
+    "native/test_input_eis_native.py::test_devices_arriving_one_by_one",
+    "native/test_input_eis_native.py::test_handshake_starts_only_the_devices_it_uses",
+]
+
+[[exclude]]
+tests = [
+    "test_eis_handshake.py::test_disconnect_during_handshake_is_still_reported",
+    "test_eis_handshake.py::test_failed_backend_setup_releases_context_and_disconnects",
+    "test_eis_handshake.py::test_failed_negotiation_releases_context_and_disconnects",
+]
+reason = "replaces libei and the D-Bus interface inside the Python process"
+covered = [
+    "native/test_input_eis_native.py::test_failed_handshake_is_reported_and_disconnected",
+    "src/eis.rs::a_server_that_hangs_up_fails_the_handshake",
+]
+
+[[exclude]]
+tests = [
+    "test_eis_handshake.py::test_send_after_split_replacement_uses_new_device",
+    "test_eis_handshake.py::test_missing_replacement_raises_without_null_call",
+    "test_eis_handshake.py::test_replacement_queued_by_a_send_reaches_the_next_send",
+    "test_eis_handshake.py::test_handshake_follows_replaced_device",
+]
+reason = "replaces libei inside the Python process and calls the private EISClient"
+covered = [
+    "native/test_input_eis_native.py::test_split_replacement_uses_the_new_device",
+    "native/test_input_eis_native.py::test_missing_replacement_fails_once_slowly_then_fast",
+    "native/test_input_eis_native.py::test_replacement_in_the_middle_of_a_gesture",
+    "native/test_input_eis_native.py::test_devices_replaced_during_the_handshake",
+]
+
+[[exclude]]
+tests = [
+    "test_eis_handshake.py::test_device_roles_are_tracked_independently",
+    "test_eis_handshake.py::test_pending_keyboard_does_not_delay_the_pointer",
+    "test_eis_handshake.py::test_keyboard_removal_queued_by_a_send_fails_the_next_key",
+]
+reason = "replaces libei inside the Python process and calls the private EISClient"
+covered = [
+    "native/test_input_eis_native.py::test_roles_are_tracked_independently",
+    "native/test_input_eis_native.py::test_pending_keyboard_does_not_delay_the_pointer",
+    "native/test_input_eis_native.py::test_keyboard_lost_during_a_pointer_gesture",
+]
+
+[[exclude]]
+tests = ["test_eis_handshake.py::test_device_refs_balanced_across_replacement_and_close"]
+reason = "counts libei references, which the binary does not have; what is left is that removed devices are forgotten, the unused one is never started, and the close is clean"
+covered = [
+    "native/test_input_eis_native.py::test_repeated_replacements_end_in_a_clean_stop",
+    "native/test_input_eis_native.py::test_handshake_start_events",
+]
+
+[[exclude]]
+tests = [
+    "test_eis_handshake.py::test_touch_on_removed_device_is_abandoned",
+    "test_eis_handshake.py::test_paused_device_resumes_before_sending",
+    "test_eis_handshake.py::test_unrelated_events_are_released_and_ignored",
+]
+reason = "replaces libei inside the Python process and calls the private EISClient"
+covered = [
+    "native/test_input_eis_native.py::test_touch_on_a_removed_device_is_abandoned",
+    "native/test_input_eis_native.py::test_paused_device_is_started_again_before_use",
+    "native/test_input_eis_native.py::test_unrelated_events_are_ignored",
+]
+
+[[exclude]]
+tests = [
+    "test_eis_handshake.py::test_disconnect_fails_input_fast_and_close_is_quiet",
+    "test_eis_handshake.py::test_disconnect_queued_by_a_send_fails_the_next_send",
+]
+reason = "replaces libei inside the Python process and calls the private EISClient"
+covered = [
+    "native/test_input_eis_native.py::test_disconnect_fails_every_tool_fast_and_stop_is_quiet",
+    "native/test_input_eis_native.py::test_disconnect_in_the_middle_of_a_gesture",
+]
+
+[[exclude]]
+tests = ["test_eis_handshake.py::test_touch_fallback_to_pointer_slot"]
+reason = "its libei stand-in accepts touches on a device without touch, which no EIS server does: the Python package loses its connection there, the binary reports an error and keeps it"
+covered = ["native/test_input_eis_native.py::test_no_touch_capability"]
+
+[[exclude]]
+tests = [
+    "test_clipboard.py::test_empty_selection_is_failed_to_read",
+    "test_clipboard.py::test_ownership_timeout_kills_group",
+    "test_mcp_clipboard.py::test_clipboard_write_reports_slow_wl_copy_failure",
+]
+reason = "removes or replaces wl-copy and wl-paste on PATH, which the binary does not run"
+covered = [
+    "native/test_input_native.py::test_clipboard_needs_no_helper_programs",
+    "native/test_input_native.py::test_unconfirmed_write_times_out_and_kills_its_owner",
+    "native/test_input_native.py::test_write_waits_for_a_slow_owner",
+]
+
+[[exclude]]
+tests = ["test_clipboard_helper_protocol.py::test_helper_phase_timeouts"]
+reason = "puts a fake kwin_mcp.clipboard module on PYTHONPATH and calls the private InputBackend"
+covered = ["native/test_input_native.py::test_paste_helper_phase_timeouts"]
+
+[[exclude]]
+tests = [
+    "test_held_input.py::test_unicode_paste_chord_touching_held_ctrl_refused",
+    "test_keyboard_type.py::test_unicode_wtype_or_paste_route_reported",
+]
+reason = "puts a fake wtype on PATH; the binary types on the compositor's virtual keyboard itself"
+covered = [
+    "native/test_input_native.py::test_unicode_through_a_virtual_keyboard",
+    "native/test_input_native.py::test_unicode_paste_route_and_its_chord",
+    "native/test_input_native.py::test_paste_chord_touching_a_held_ctrl_is_refused",
+]
+
+[[exclude]]
+tests = ["test_keyboard_type.py::test_unicode_password_hint_mime"]
+reason = "patches InputBackend.keyboard_key to learn when the paste chord went out"
+covered = ["native/test_input_native.py::test_pasted_text_is_marked_as_a_secret"]
+
+[[exclude]]
+tests = ["test_pointer_drag.py::test_button_and_modifiers_released_in_finally_on_error"]
+reason = "makes the drag fail through a fake xdotool or a patched EISClient"
+covered = [
+    "native/test_input_native.py::test_interrupted_drag_releases_button_then_modifier",
+    "native/test_input_eis_native.py::test_failed_drag_releases_what_it_pressed",
+    "src/input.rs::failed_gestures_release_what_they_pressed",
+]
+
+[[exclude]]
+tests = ["test_pointer_hold.py::test_release_frees_externally_stuck_button"]
+reason = "presses the button from a second process through the private EISClient"
+covered = [
+    "native/test_input_native.py::test_release_frees_a_button_another_client_left_pressed",
+]

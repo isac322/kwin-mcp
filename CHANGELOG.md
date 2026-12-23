@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Preview of `kwin-pilot`, a Rust rewrite in `crates/kwin-pilot`, to build from source; it is not released, and the Python package stays the published product. One binary provides the same 29 tools as an MCP server (`kwin-pilot mcp`), a REPL (`kwin-pilot repl`) and one-shot commands such as `kwin-pilot session start` and `kwin-pilot pointer click 100,200`, which share a session through a background daemon. It needs no Python, `wl-clipboard`, `wtype` or `wayland-utils`. See its [README](crates/kwin-pilot/README.md) for the differences.
+- Preview of `agent-kwin`, a Rust rewrite in `crates/agent-kwin`, to build from source; it is not released, and the Python package stays the published product. One binary provides the same 29 tools as an MCP server (`agent-kwin mcp`), a REPL (`agent-kwin repl`) and one-shot commands such as `agent-kwin session start` and `agent-kwin pointer click 100,200`, which share a session through a background daemon. It needs no Python, `wl-clipboard`, `wtype` or `wayland-utils`. See its [README](crates/agent-kwin/README.md) for the differences.
 - `session_start(output_count=1)` creates any positive number of virtual KWin outputs. `screen_width` and `screen_height` apply to each output; with multiple outputs, `session.screen` reports the KWin workspace union instead of one output's size.
 
 ### Fixed

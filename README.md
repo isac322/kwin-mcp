@@ -25,7 +25,7 @@ A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that e
 - [How It Works](#how-it-works)
 - [System Requirements](#system-requirements)
 - [Installation](#installation)
-- [Rust Preview: kwin-pilot](#rust-preview-kwin-pilot)
+- [Rust Preview: agent-kwin](#rust-preview-agent-kwin)
 - [Migrating from 0.11](#migrating-from-011)
 - [Limitations](#limitations)
 - [End-to-End Testing](#end-to-end-testing)
@@ -656,17 +656,17 @@ uv sync
 uv run kwin-mcp
 ```
 
-## Rust Preview: kwin-pilot
+## Rust Preview: agent-kwin
 
-`kwin-pilot` is a Rust rewrite of kwin-mcp: one native binary with the same tools, an MCP server (`kwin-pilot mcp`), a REPL (`kwin-pilot repl`) and one-shot shell commands that share a session (`kwin-pilot session start`, `kwin-pilot pointer click 100,200`). It needs no Python, `wl-clipboard`, `wtype` or `wayland-utils`.
+`agent-kwin` is a Rust rewrite of kwin-mcp: one native binary with the same tools, an MCP server (`agent-kwin mcp`), a REPL (`agent-kwin repl`) and one-shot shell commands that share a session (`agent-kwin session start`, `agent-kwin pointer click 100,200`). It needs no Python, `wl-clipboard`, `wtype` or `wayland-utils`.
 
 It is a preview and is not released. This package, `kwin-mcp`, remains the published version. To try the rewrite, build it from a checkout with Rust 1.89 or later:
 
 ```bash
-cargo install --path crates/kwin-pilot
+cargo install --path crates/agent-kwin
 ```
 
-See [crates/kwin-pilot/README.md](crates/kwin-pilot/README.md) for its requirements, configuration, CLI usage and differences from kwin-mcp.
+See [crates/agent-kwin/README.md](crates/agent-kwin/README.md) for its requirements, configuration, CLI usage and differences from kwin-mcp.
 
 ## Migrating from 0.11
 

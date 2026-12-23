@@ -1,0 +1,1407 @@
+//! Mouse, keyboard and touch gestures over the EIS client, and the state of held controls.
+
+use std::sync::{Condvar, Mutex, PoisonError};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use crate::clipboard::{self, MAX_COPY_BYTES, PasteEvent, PasteHelper, READY_BUDGET};
+use crate::eis::{EisClient, InputClient, Role};
+use crate::error::{Error, Result};
+use crate::keymap::{SHIFT_KEYCODE, chord_keycodes, key_name, modifier_keycodes, text_keys};
+use crate::models::{HeldInput, MouseButtonName, RouteKind, TypeRoute};
+use crate::progress;
+use crate::screenshot::x11_physical_point;
+use crate::session::SessionEnv;
+use crate::x11;
+
+/// `InputBackend::revalidate` reports this once the EIS connection is gone. Nothing can be
+/// released any more, and KWin 6.3.6 and 6.7.5 keep an emulated button down.
+pub const EIS_DISCONNECTED_WARNING: &str =
+    "EIS disconnected: held input is no longer tracked; KWin may keep it pressed";
+
+/// Longest uninterrupted sleep while holding a button or touch point, so a long press can report
+/// progress.
+const HOLD_SLICE: Duration = Duration::from_millis(500);
+const TYPE_REPORT_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Gives KWin time to dispatch each button transition while keeping consecutive presses inside
+/// GTK's multi-click recognition window.
+const CLICK_PRESS: Duration = Duration::from_millis(25);
+const MULTI_CLICK_GAP: Duration = Duration::from_millis(60);
+/// Gap between key events, and between the steps of a drag or a scroll.
+const STEP: Duration = Duration::from_millis(10);
+/// Time for a move or press to settle before the next button event.
+const SETTLE: Duration = Duration::from_millis(20);
+
+const SCROLL_STEP_PIXELS: f64 = 15.0;
+/// EIS expresses discrete scrolling in 120ths of a wheel detent.
+const SCROLL_DISCRETE_UNIT: i64 = 120;
+const FINGER_SPACING_PIXELS: f64 = 20.0;
+
+/// Parent waits are the helper's own worst-case budgets plus a margin for process startup and
+/// pipe latency, so a slow but successful step is never misreported. Ready also covers writing
+/// the COPY request. The transfer bound is how long the focused app gets to request the text.
+const CLIPBOARD_READY_TIMEOUT: Duration = READY_BUDGET.saturating_add(Duration::from_secs(2));
+const CLIPBOARD_ARM_TIMEOUT: Duration = Duration::from_secs(2);
+const CLIPBOARD_RESTORE_GRACE: Duration = Duration::from_millis(200);
+const CLIPBOARD_TRANSFER_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// Set once the process is exiting: every long wait inside a gesture then stops at once, and the
+/// gesture's own cleanup releases what it pressed, so the exit path can stop the session.
+static ABORT: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+/// Make every current and later gesture wait end at once (process exit only).
+pub fn abort_waits() {
+    *ABORT.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    ABORT.1.notify_all();
+}
+
+/// Sleep inside a gesture; fails once the process is exiting.
+fn wait(duration: Duration) -> Result<()> {
+    let aborted = ABORT.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let (aborted, _) = ABORT
+        .1
+        .wait_timeout_while(aborted, duration, |aborted| !*aborted)
+        .unwrap_or_else(PoisonError::into_inner);
+    if *aborted {
+        return Err(Error::Aborted(
+            "agent-kwin is shutting down; the gesture stopped and released its input".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Wait in slices, reporting progress.
+fn hold(duration: Duration, message: &str) -> Result<()> {
+    let start = Instant::now();
+    loop {
+        let remaining = duration.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            return Ok(());
+        }
+        wait(remaining.min(HOLD_SLICE))?;
+        progress::report(
+            start.elapsed().min(duration).as_secs_f64(),
+            Some(duration.as_secs_f64()),
+            Some(message),
+        );
+    }
+}
+
+/// Report step-loop progress about every 10% of `total` steps and at the end.
+fn report_step(done: i64, total: i64, message: &str) {
+    if done == total || done % (total / 10).max(1) == 0 {
+        progress::report(done as f64, Some(total as f64), Some(message));
+    }
+}
+
+/// Negative durations count as zero.
+fn millis(ms: i64) -> Duration {
+    Duration::from_millis(u64::try_from(ms).unwrap_or(0))
+}
+
+fn button_code(button: MouseButtonName) -> u32 {
+    match button {
+        MouseButtonName::Left => 0x110,
+        MouseButtonName::Right => 0x111,
+        MouseButtonName::Middle => 0x112,
+    }
+}
+
+fn button_names(buttons: &[MouseButtonName]) -> String {
+    buttons.iter().map(|button| button.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+fn key_names(keys: &[u32], separator: &str) -> String {
+    keys.iter().copied().map(key_name).collect::<Vec<_>>().join(separator)
+}
+
+fn is_are(count: usize) -> &'static str {
+    if count == 1 { "is" } else { "are" }
+}
+
+fn add_missing<T: Copy + PartialEq>(set: &mut Vec<T>, items: &[T]) {
+    for item in items {
+        if !set.contains(item) {
+            set.push(*item);
+        }
+    }
+}
+
+/// Mirror an absolute move to the X display whose root window the X11 screenshot mode captures.
+///
+/// EIS takes global logical coordinates while the X display holds each KWin output at its
+/// physical size. An unmappable point fails rather than moving the X cursor to a wrong pixel.
+fn mirror_x11_pointer(dbus_address: &str, x: i64, y: i64) -> Result<()> {
+    if std::env::var_os("AGENT_KWIN_X11_SCREENSHOT").is_none_or(|value| value != "1") {
+        return Ok(());
+    }
+    let Some(display) = std::env::var("DISPLAY").ok().filter(|display| !display.is_empty()) else {
+        return Ok(());
+    };
+    let (x, y) = x11_physical_point(dbus_address, &display, x, y)?;
+    x11::warp_pointer(&display, x, y)
+}
+
+// GUI toolkits paste on Ctrl+V and ignore it otherwise, but a terminal that does not bind the
+// sent chord forwards it to the pty as ^V (VLNEXT, or a line editor's quoted-insert), which
+// alters the next keystroke long after the call has reported failure. No follow-up key can cancel
+// that state without itself being inserted literally, so the chord must be right before anything
+// is pressed. Terminals listed here paste the clipboard on Ctrl+Shift+V by default. Terminal-like
+// classes that are not listed get no chord at all: xterm and urxvt have no default clipboard
+// paste chord, and Shift+Insert pastes the primary selection in VTE, xterm and foot, which the
+// helper does not own. Classes are compared lowercased.
+const CTRL_SHIFT_V_TERMINALS: [&str; 15] = [
+    "alacritty",
+    "com.gexperts.tilix",
+    "com.mitchellh.ghostty",
+    "foot",
+    "footclient",
+    "gnome-terminal-server",
+    "kitty",
+    "org.gnome.console",
+    "org.gnome.terminal",
+    "org.kde.konsole",
+    "org.kde.yakuake",
+    "org.wezfurlong.wezterm",
+    "st-256color",
+    "terminator",
+    "xfce4-terminal",
+];
+const UNPASTEABLE_TERMINAL_MARKERS: [&str; 2] = ["term", "rxvt"];
+
+/// The clipboard paste chord for the focused window, or `None` to skip pasting.
+///
+/// `resource_class` is KWin's resource class of the active window: empty when none is active,
+/// `None` when it could not be determined. An unknown target may be a terminal, so it gets no
+/// chord: a reported failure is recoverable, a stray ^V in someone's shell line is not.
+pub fn paste_chord(resource_class: Option<&str>) -> Option<&'static str> {
+    let class = resource_class?.to_lowercase();
+    if CTRL_SHIFT_V_TERMINALS.contains(&class.as_str()) {
+        return Some("ctrl+shift+v");
+    }
+    if UNPASTEABLE_TERMINAL_MARKERS.iter().any(|marker| class.contains(marker)) {
+        return None;
+    }
+    Some("ctrl+v")
+}
+
+/// Input injection for one KWin session. Tracks the buttons and keys the raw hold calls leave
+/// pressed.
+pub struct InputBackend {
+    dbus_address: String,
+    client: Box<dyn InputClient>,
+    /// Buttons pressed by `mouse_button_down` and not yet released, in press order. While any is
+    /// held, pointer motion is part of a drag path the client records.
+    held_buttons: Vec<MouseButtonName>,
+    /// Keys pressed by `keyboard_key_down` and not yet released, in press order.
+    held_keys: Vec<u32>,
+    /// Held controls whose EIS device KWin replaced: KWin keeps them pressed, and their release
+    /// must go through the replacement device.
+    replaced_buttons: Vec<MouseButtonName>,
+    replaced_keys: Vec<u32>,
+    disconnect_reported: bool,
+}
+
+impl InputBackend {
+    pub fn new(dbus_address: &str) -> Result<Self> {
+        Ok(Self::over(dbus_address, Box::new(EisClient::new(dbus_address)?)))
+    }
+
+    fn over(dbus_address: &str, client: Box<dyn InputClient>) -> Self {
+        Self {
+            dbus_address: dbus_address.to_owned(),
+            client,
+            held_buttons: Vec::new(),
+            held_keys: Vec::new(),
+            replaced_buttons: Vec::new(),
+            replaced_keys: Vec::new(),
+            disconnect_reported: false,
+        }
+    }
+
+    /// The buttons and keys held pressed, each in press order.
+    pub fn held(&self) -> HeldInput {
+        HeldInput {
+            buttons: self.held_buttons.iter().map(|button| button.as_str().to_owned()).collect(),
+            keys: self.held_keys.iter().copied().map(key_name).collect(),
+        }
+    }
+
+    fn forget_held(&mut self) {
+        self.held_buttons.clear();
+        self.held_keys.clear();
+        self.replaced_buttons.clear();
+        self.replaced_keys.clear();
+    }
+
+    /// Apply EIS events KWin already sent to the held state, and return one warning per event.
+    ///
+    /// A closed connection clears the held state. When KWin replaces the pointer or keyboard
+    /// device, the app never receives a release for that device's pressed controls (checked on
+    /// KWin 6.3.6 and 6.7.5): a held button stays pressed, and a held key stays down in the app
+    /// although KWin resets its modifier state. They stay held here too, until released
+    /// explicitly, by `session_stop` or at exit. This never presses or releases anything.
+    pub fn revalidate(&mut self) -> Vec<String> {
+        self.client.poll();
+        if self.client.disconnected() {
+            self.forget_held();
+            if self.disconnect_reported {
+                return Vec::new();
+            }
+            self.disconnect_reported = true;
+            return vec![EIS_DISCONNECTED_WARNING.to_owned()];
+        }
+        let lost = self.client.take_lost_roles();
+        let mut warnings = Vec::new();
+        if lost.contains(&Role::Pointer) && !self.held_buttons.is_empty() {
+            add_missing(&mut self.replaced_buttons, &self.held_buttons);
+            let names = button_names(&self.held_buttons);
+            let verb = if self.held_buttons.len() == 1 { "stays" } else { "stay" };
+            warnings
+                .push(format!("KWin replaced the EIS pointer device: held {names} {verb} pressed"));
+        }
+        if lost.contains(&Role::Keyboard) && !self.held_keys.is_empty() {
+            add_missing(&mut self.replaced_keys, &self.held_keys);
+            let names = key_names(&self.held_keys, ", ");
+            let (verb, them) = if self.held_keys.len() == 1 {
+                ("stays", "it as a modifier")
+            } else {
+                ("stay", "them as modifiers")
+            };
+            warnings.push(format!(
+                "KWin replaced the EIS keyboard device: held {names} {verb} pressed until \
+                 released, but new keys no longer see {them}"
+            ));
+        }
+        warnings
+    }
+
+    /// Release a button, through the replacement device if needed.
+    ///
+    /// Newer KWin (6.7.5) ignores a release from the new device for a control that device never
+    /// pressed. A press first is absorbed (the control is already down, so no event reaches the
+    /// app) and makes the following release count on every version.
+    fn release_button(&mut self, button: MouseButtonName) -> Result<()> {
+        if self.replaced_buttons.contains(&button) {
+            self.client.pointer_button(button_code(button), true)?;
+            sleep(STEP);
+        }
+        self.client.pointer_button(button_code(button), false)
+    }
+
+    /// Release a key, through the replacement device if needed; see [`Self::release_button`].
+    fn release_key(&mut self, keycode: u32) -> Result<()> {
+        if self.replaced_keys.contains(&keycode) {
+            self.client.keyboard_key(keycode, true)?;
+            sleep(STEP);
+        }
+        self.client.keyboard_key(keycode, false)
+    }
+
+    /// Refuse a gesture that would press or release a held control, before any event is sent.
+    pub fn check_not_held(
+        &self,
+        tool: &str,
+        buttons: &[MouseButtonName],
+        keycodes: &[u32],
+    ) -> Result<()> {
+        let mut held_buttons = self.held_buttons.clone();
+        held_buttons.retain(|button| buttons.contains(button));
+        let mut held_keys = self.held_keys.clone();
+        held_keys.retain(|key| keycodes.contains(key));
+        if held_buttons.is_empty() && held_keys.is_empty() {
+            return Ok(());
+        }
+        let mut clauses = Vec::new();
+        let mut remedies = Vec::new();
+        if !held_buttons.is_empty() {
+            let names = button_names(&held_buttons);
+            clauses.push(format!("{names} {} held by pointer_hold", is_are(held_buttons.len())));
+            remedies.extend(held_buttons.iter().map(|button| {
+                let name = button.as_str();
+                format!("pointer_hold(phase='release', button='{name}', target={{x, y}})")
+            }));
+        }
+        if !held_keys.is_empty() {
+            let names = key_names(&held_keys, ", ");
+            clauses.push(format!("{names} {} held by keyboard_hold", is_are(held_keys.len())));
+            let chord = key_names(&held_keys, "+");
+            remedies.push(format!("keyboard_hold(phase='release', keys='{chord}')"));
+        }
+        Err(Error::runtime(format!(
+            "{tool} refused: {}; release it first.\nRelease with {}, then retry.",
+            clauses.join(" and "),
+            remedies.join("; "),
+        )))
+    }
+
+    /// Refuse `pointer_move` while a button is held: the hover would become a drag.
+    pub fn check_move_allowed(&self) -> Result<()> {
+        if self.held_buttons.is_empty() {
+            return Ok(());
+        }
+        Err(Error::runtime(format!(
+            "pointer_move refused: {} {} held by pointer_hold.\nTo continue: use \
+             pointer_hold(phase='move', button, target) to move a held button.",
+            button_names(&self.held_buttons),
+            is_are(self.held_buttons.len()),
+        )))
+    }
+
+    /// Warning for a gesture that moves the pointer while a button other than `button` is held.
+    pub fn moved_while_held(&self, button: Option<MouseButtonName>) -> Option<String> {
+        let mut others = self.held_buttons.clone();
+        others.retain(|held| Some(*held) != button);
+        let verb = match others.len() {
+            0 => return None,
+            1 => "was",
+            _ => "were",
+        };
+        Some(format!("moved while {} {verb} held", button_names(&others)))
+    }
+
+    /// Release every held key, then every held button, each in reverse press order.
+    ///
+    /// Buttons are released where the pointer is. A release EIS refuses is skipped, and the
+    /// result names everything that was attempted. Waits for KWin to acknowledge the releases, so
+    /// a teardown right after cannot drop the last one.
+    pub fn release_all(&mut self) -> HeldInput {
+        let released = self.held();
+        for keycode in std::mem::take(&mut self.held_keys).into_iter().rev() {
+            let _ = self.release_key(keycode);
+            sleep(STEP);
+        }
+        for button in std::mem::take(&mut self.held_buttons).into_iter().rev() {
+            let _ = self.release_button(button);
+            sleep(STEP);
+        }
+        self.forget_held();
+        if !released.is_empty() {
+            self.client.sync();
+        }
+        released
+    }
+
+    /// Close the EIS connection.
+    pub fn close(&mut self) {
+        self.client.close();
+    }
+
+    /// Run `gesture` with `modifiers` pressed; everything pressed is released in reverse order
+    /// even when a later event fails.
+    fn with_modifiers(
+        &mut self,
+        modifiers: &[u32],
+        gesture: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        let mut pressed = 0;
+        let mut outcome = Ok(());
+        for &modifier in modifiers {
+            outcome = self.client.keyboard_key(modifier, true);
+            if outcome.is_err() {
+                break;
+            }
+            pressed += 1;
+            sleep(STEP);
+        }
+        if outcome.is_ok() {
+            outcome = gesture(self);
+        }
+        for &modifier in modifiers[..pressed].iter().rev() {
+            sleep(STEP);
+            self.client.keyboard_key(modifier, false)?;
+        }
+        outcome
+    }
+
+    // -- Pointer ----------------------------------------------------------
+
+    /// Move the pointer to absolute coordinates.
+    ///
+    /// KWin 6.3.6 drops an absolute motion that does not change the cursor position, and sends no
+    /// motion when a surface is mapped or moved under a stationary cursor. A client whose window
+    /// appeared beneath a parked cursor therefore keeps a stale surface-local position, and a
+    /// button sent after a same-position move lands at that stale spot (issue #66).
+    ///
+    /// With no button held, the move first visits an adjacent pixel, so the final move is a
+    /// position change. Output clamping, edge barriers or pointer confinement can still pin the
+    /// adjacent point back onto the target. While a button is held the move goes straight there:
+    /// a detour would become part of the drag path the client sees.
+    pub fn mouse_move(&mut self, x: i64, y: i64) -> Result<()> {
+        if self.held_buttons.is_empty() {
+            let approach_x = if x > 0 { x - 1 } else { x + 1 };
+            self.client.pointer_move_absolute(approach_x as f64, y as f64)?;
+        }
+        self.client.pointer_move_absolute(x as f64, y as f64)?;
+        mirror_x11_pointer(&self.dbus_address, x, y)
+    }
+
+    /// Click `click_count` times; `hold_ms` prolongs the last press.
+    pub fn mouse_click(
+        &mut self,
+        x: i64,
+        y: i64,
+        button: MouseButtonName,
+        click_count: i64,
+        modifiers: Option<&str>,
+        hold_ms: i64,
+    ) -> Result<()> {
+        let code = button_code(button);
+        let modifiers = modifier_keycodes(modifiers)?;
+        self.mouse_move(x, y)?;
+        sleep(SETTLE);
+        self.with_modifiers(&modifiers, |this| {
+            for click in 0..click_count {
+                if click > 0 {
+                    sleep(MULTI_CLICK_GAP);
+                }
+                this.client.pointer_button(code, true)?;
+                let held = if hold_ms > 0 && click == click_count - 1 {
+                    let message = format!("Holding {} button", button.as_str());
+                    hold(millis(hold_ms).max(CLICK_PRESS), &message)
+                } else {
+                    sleep(CLICK_PRESS);
+                    Ok(())
+                };
+                this.client.pointer_button(code, false)?;
+                held?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Scroll by `delta` (positive = down/right), split into `steps` increments. `discrete`
+    /// counts wheel detents instead of smooth steps.
+    pub fn mouse_scroll(
+        &mut self,
+        x: i64,
+        y: i64,
+        delta: i64,
+        horizontal: bool,
+        discrete: bool,
+        steps: i64,
+    ) -> Result<()> {
+        self.mouse_move(x, y)?;
+        sleep(SETTLE);
+        let increments = steps.max(1);
+        if discrete {
+            // Split whole detents across the increments. The split works on the magnitude: floor
+            // division on a negative delta would hand out more clicks than were asked for.
+            let magnitude = delta.abs();
+            for index in 0..increments {
+                let extra = i64::from(index < magnitude % increments);
+                let clicks = magnitude / increments + extra;
+                if clicks == 0 {
+                    continue;
+                }
+                let ticks = (delta.signum() * clicks * SCROLL_DISCRETE_UNIT) as i32;
+                let (dx, dy) = if horizontal { (ticks, 0) } else { (0, ticks) };
+                self.client.pointer_scroll_discrete(dx, dy)?;
+                sleep(STEP);
+            }
+        } else {
+            let step = delta as f64 * SCROLL_STEP_PIXELS / increments as f64;
+            let (dx, dy) = if horizontal { (step, 0.0) } else { (0.0, step) };
+            for _ in 0..increments {
+                self.client.pointer_scroll(dx, dy)?;
+                if increments > 1 {
+                    sleep(STEP);
+                }
+            }
+        }
+        self.client.pointer_scroll_stop()
+    }
+
+    /// Drag through `waypoints` (x, y, dwell ms), pausing `dwell_ms` before the release for drop
+    /// targets that need a hover.
+    #[expect(clippy::too_many_arguments, reason = "mirrors the pointer_drag tool")]
+    pub fn mouse_drag(
+        &mut self,
+        from_x: i64,
+        from_y: i64,
+        to_x: i64,
+        to_y: i64,
+        button: MouseButtonName,
+        modifiers: Option<&str>,
+        waypoints: &[(i64, i64, i64)],
+        dwell_ms: i64,
+    ) -> Result<()> {
+        let code = button_code(button);
+        let modifiers = modifier_keycodes(modifiers)?;
+        self.mouse_move(from_x, from_y)?;
+        sleep(Duration::from_millis(50));
+        self.with_modifiers(&modifiers, |this| {
+            this.client.pointer_button(code, true)?;
+            sleep(SETTLE);
+            let outcome = this
+                .drag_path((from_x, from_y), waypoints, (to_x, to_y))
+                .and_then(|()| hold(millis(dwell_ms), "Dwelling at the drop target"));
+            sleep(SETTLE);
+            this.client.pointer_button(code, false)?;
+            outcome
+        })?;
+        mirror_x11_pointer(&self.dbus_address, to_x, to_y)
+    }
+
+    fn drag_path(
+        &mut self,
+        from: (i64, i64),
+        waypoints: &[(i64, i64, i64)],
+        to: (i64, i64),
+    ) -> Result<()> {
+        let segments = waypoints.len() + 1;
+        let stops = waypoints.iter().copied().chain([(to.0, to.1, 0)]);
+        let (mut x, mut y) = from;
+        for (segment, (to_x, to_y, dwell_ms)) in (1_u32..).zip(stops) {
+            let (dx, dy) = ((to_x - x) as f64, (to_y - y) as f64);
+            let steps = (((dx * dx + dy * dy).sqrt() / 10.0) as i64).max(10);
+            for step in 1..=steps {
+                let fraction = step as f64 / steps as f64;
+                self.client
+                    .pointer_move_absolute(x as f64 + dx * fraction, y as f64 + dy * fraction)?;
+                wait(STEP)?;
+            }
+            if dwell_ms > 0 {
+                wait(millis(dwell_ms))?;
+            }
+            progress::report(
+                f64::from(segment),
+                Some(segments as f64),
+                Some(&format!("Drag segment {segment}/{segments}")),
+            );
+            (x, y) = (to_x, to_y);
+        }
+        Ok(())
+    }
+
+    /// Move and press a button without releasing it. For a button already held, only the pointer
+    /// moves (as a drag segment). Returns whether the button was newly pressed.
+    pub fn mouse_button_down(&mut self, x: i64, y: i64, button: MouseButtonName) -> Result<bool> {
+        self.mouse_move(x, y)?;
+        if self.held_buttons.contains(&button) {
+            return Ok(false);
+        }
+        sleep(SETTLE);
+        self.client.pointer_button(button_code(button), true)?;
+        self.held_buttons.push(button);
+        Ok(true)
+    }
+
+    /// Move with `button` held, as one drag segment.
+    pub fn mouse_hold_move(&mut self, x: i64, y: i64, button: MouseButtonName) -> Result<()> {
+        if !self.held_buttons.contains(&button) {
+            let name = button.as_str();
+            return Err(Error::runtime(format!(
+                "pointer_hold(phase='move') refused: {name} is not held.\nPress it first with \
+                 pointer_hold(phase='press', button='{name}', target={{x, y}})."
+            )));
+        }
+        self.mouse_move(x, y)
+    }
+
+    /// Move and release a button. Returns whether it was held here.
+    ///
+    /// The release is always sent, also for a button pressed elsewhere (e.g. one stuck by another
+    /// client). The button leaves the held set only once its release was sent, so after a failure
+    /// a retry or `release_all` still sends it.
+    pub fn mouse_button_up(&mut self, x: i64, y: i64, button: MouseButtonName) -> Result<bool> {
+        let was_held = self.held_buttons.contains(&button);
+        self.mouse_move(x, y)?;
+        sleep(SETTLE);
+        self.release_button(button)?;
+        self.held_buttons.retain(|held| *held != button);
+        self.replaced_buttons.retain(|replaced| *replaced != button);
+        Ok(was_held)
+    }
+
+    // -- Keyboard ---------------------------------------------------------
+
+    /// Press and release `keycode` with `modifiers` around it.
+    fn tap_key(&mut self, modifiers: &[u32], keycode: u32) -> Result<()> {
+        self.with_modifiers(modifiers, |this| {
+            this.client.keyboard_key(keycode, true)?;
+            sleep(STEP);
+            this.client.keyboard_key(keycode, false)
+        })
+    }
+
+    /// Type text key by key. Fails before typing anything when the US QWERTY key map cannot
+    /// produce a character (`keyboard_type_unicode` can).
+    pub fn keyboard_type(&mut self, text: &str) -> Result<()> {
+        let keys = text_keys(text)?;
+        let total = keys.len();
+        let report = |typed: usize| {
+            progress::report(
+                typed as f64,
+                Some(total as f64),
+                Some(&format!("Typed {typed}/{total} characters")),
+            );
+        };
+        let mut last_report = Instant::now();
+        let mut reported = 0;
+        for (typed, (keycode, needs_shift)) in (1..).zip(keys) {
+            let modifiers: &[u32] = if needs_shift { &[SHIFT_KEYCODE] } else { &[] };
+            self.tap_key(modifiers, keycode)?;
+            sleep(SETTLE);
+            if last_report.elapsed() >= TYPE_REPORT_INTERVAL {
+                last_report = Instant::now();
+                reported = typed;
+                report(typed);
+            }
+        }
+        // Always end at the total; a repeated equal value would open a new phase.
+        if reported < total {
+            report(total);
+        }
+        Ok(())
+    }
+
+    /// Press a key combination such as `ctrl+c`.
+    pub fn keyboard_key(&mut self, key: &str) -> Result<()> {
+        let keycodes = chord_keycodes(key)?;
+        match keycodes.split_last() {
+            Some((keycode, modifiers)) => self.tap_key(modifiers, *keycode),
+            None => Ok(()),
+        }
+    }
+
+    /// Press and hold the keys of a chord that are not held yet, modifiers first. Returns whether
+    /// any key was newly pressed.
+    pub fn keyboard_key_down(&mut self, key: &str) -> Result<bool> {
+        let mut changed = false;
+        for keycode in chord_keycodes(key)? {
+            if self.held_keys.contains(&keycode) {
+                continue;
+            }
+            self.client.keyboard_key(keycode, true)?;
+            self.held_keys.push(keycode);
+            changed = true;
+            sleep(STEP);
+        }
+        Ok(changed)
+    }
+
+    /// Release every key of a chord, main key first. Returns whether any was held here.
+    ///
+    /// Like [`Self::mouse_button_up`], the release is always sent, and a key leaves the held set
+    /// only once its release was sent.
+    pub fn keyboard_key_up(&mut self, key: &str) -> Result<bool> {
+        let mut keycodes = Vec::new();
+        add_missing(&mut keycodes, &chord_keycodes(key)?);
+        let was_held = keycodes.iter().any(|keycode| self.held_keys.contains(keycode));
+        for keycode in keycodes.into_iter().rev() {
+            self.release_key(keycode)?;
+            self.held_keys.retain(|held| *held != keycode);
+            self.replaced_keys.retain(|replaced| *replaced != keycode);
+            sleep(STEP);
+        }
+        Ok(was_held)
+    }
+
+    /// Insert arbitrary Unicode text through a virtual keyboard or a temporary clipboard paste.
+    ///
+    /// The paste chord is only sent after the helper owns the selection and has armed transfer
+    /// counting, so a failed or slow copy never pastes stale content. `focused_class` is resolved
+    /// only when the paste route is reached; `before_paste` then gets the chord before the
+    /// clipboard is touched, and its error propagates.
+    ///
+    /// Returns `None` without touching the clipboard or pressing any key for a target with no safe
+    /// paste chord and for text over the helper's limit; also when any step or the restoration of
+    /// the prior selection fails or times out.
+    pub fn keyboard_type_unicode(
+        &mut self,
+        text: &str,
+        env: &SessionEnv,
+        focused_class: &mut dyn FnMut() -> Option<String>,
+        before_paste: &mut dyn FnMut(&mut InputBackend, &str) -> Result<()>,
+    ) -> Result<Option<TypeRoute>> {
+        // KWin does not offer the virtual-keyboard protocol to every client, so a failure here is
+        // expected on Plasma and falls through to the clipboard route. A timeout propagates
+        // instead: part of the text may already be typed.
+        if clipboard::virtual_keyboard_type(env, text)? {
+            return Ok(Some(TypeRoute { kind: RouteKind::Wtype, chord: None }));
+        }
+        let Some(chord) = paste_chord(focused_class().as_deref()) else { return Ok(None) };
+        before_paste(self, chord)?;
+        if !self.paste_via_clipboard(text, env, chord)? {
+            return Ok(None);
+        }
+        Ok(Some(TypeRoute { kind: RouteKind::Paste, chord: Some(chord.to_owned()) }))
+    }
+
+    fn paste_via_clipboard(&mut self, text: &str, env: &SessionEnv, chord: &str) -> Result<bool> {
+        if text.len() > MAX_COPY_BYTES {
+            return Ok(false); // the helper would reject it; touch nothing
+        }
+        let Ok(mut helper) = PasteHelper::spawn(env) else { return Ok(false) };
+        let transferred = self.paste_with(&mut helper, text, chord);
+        let restored = helper.release();
+        Ok(transferred? && restored)
+    }
+
+    fn paste_with(&mut self, helper: &mut PasteHelper, text: &str, chord: &str) -> Result<bool> {
+        // Writing the request shares the ready deadline, so a helper that stops reading cannot
+        // block the call indefinitely.
+        let request = format!("COPY {}\n{text}", text.len());
+        if !request_step(helper, request.as_bytes(), CLIPBOARD_READY_TIMEOUT, PasteEvent::Ready) {
+            return Ok(false);
+        }
+        // Transfers finishing before Armed (e.g. a clipboard manager that reads every new
+        // selection) are served but never counted.
+        if !request_step(helper, b"ARM\n", CLIPBOARD_ARM_TIMEOUT, PasteEvent::Armed) {
+            return Ok(false);
+        }
+        self.keyboard_key(chord)?;
+        let transferred =
+            helper.next_event(CLIPBOARD_TRANSFER_TIMEOUT) == Some(PasteEvent::Transferred);
+        if transferred {
+            // Toolkits also read every new selection on their own, and that read can be the one
+            // counted. Keep offering the text while the paste itself may still ask for it.
+            sleep(CLIPBOARD_RESTORE_GRACE);
+        }
+        Ok(transferred)
+    }
+
+    // -- Touch ------------------------------------------------------------
+
+    /// Tap; `hold_ms` prolongs the contact.
+    pub fn touch_tap(&mut self, x: i64, y: i64, hold_ms: i64) -> Result<()> {
+        let touch = self.client.touch_down(x as f64, y as f64)?;
+        let held = if hold_ms > 0 {
+            hold(millis(hold_ms).max(STEP), "Holding touch")
+        } else {
+            sleep(STEP);
+            Ok(())
+        };
+        self.lift_touches(&[touch], held)
+    }
+
+    pub fn touch_swipe(
+        &mut self,
+        from_x: i64,
+        from_y: i64,
+        to_x: i64,
+        to_y: i64,
+        duration_ms: i64,
+    ) -> Result<()> {
+        self.swipe((from_x, from_y), (to_x, to_y), 1, duration_ms, "Swiping")
+    }
+
+    /// Swipe with several fingers, spread vertically around the path.
+    pub fn touch_multi_swipe(
+        &mut self,
+        from_x: i64,
+        from_y: i64,
+        to_x: i64,
+        to_y: i64,
+        fingers: i64,
+        duration_ms: i64,
+    ) -> Result<()> {
+        let message = format!("{fingers}-finger swipe");
+        self.swipe((from_x, from_y), (to_x, to_y), fingers, duration_ms, &message)
+    }
+
+    fn swipe(
+        &mut self,
+        from: (i64, i64),
+        to: (i64, i64),
+        fingers: i64,
+        duration_ms: i64,
+        message: &str,
+    ) -> Result<()> {
+        let (dx, dy) = ((to.0 - from.0) as f64, (to.1 - from.1) as f64);
+        self.glide(fingers, duration_ms, message, |finger, fraction| {
+            let offset = (finger as f64 - (fingers - 1) as f64 / 2.0) * FINGER_SPACING_PIXELS;
+            (from.0 as f64 + dx * fraction, from.1 as f64 + dy * fraction + offset)
+        })
+    }
+
+    /// Pinch with two fingers placed symmetrically on the x-axis.
+    pub fn touch_pinch(
+        &mut self,
+        center_x: i64,
+        center_y: i64,
+        start_distance: i64,
+        end_distance: i64,
+        duration_ms: i64,
+    ) -> Result<()> {
+        let (start, end) = (start_distance as f64 / 2.0, end_distance as f64 / 2.0);
+        self.glide(2, duration_ms, "Pinching", |finger, fraction| {
+            let half = start + (end - start) * fraction;
+            let side = if finger == 0 { -half } else { half };
+            (center_x as f64 + side, center_y as f64)
+        })
+    }
+
+    /// Put `fingers` down, move them along `position(finger, fraction)`, and lift them.
+    fn glide(
+        &mut self,
+        fingers: i64,
+        duration_ms: i64,
+        message: &str,
+        position: impl Fn(i64, f64) -> (f64, f64),
+    ) -> Result<()> {
+        let mut touches = Vec::new();
+        let outcome = self.glide_touches(&mut touches, fingers, duration_ms, message, position);
+        self.lift_touches(&touches, outcome)
+    }
+
+    fn glide_touches(
+        &mut self,
+        touches: &mut Vec<u32>,
+        fingers: i64,
+        duration_ms: i64,
+        message: &str,
+        position: impl Fn(i64, f64) -> (f64, f64),
+    ) -> Result<()> {
+        for finger in 0..fingers {
+            let (x, y) = position(finger, 0.0);
+            touches.push(self.client.touch_down(x, y)?);
+        }
+        let steps = (duration_ms / 10).max(10);
+        let step_delay = millis(duration_ms).div_f64(steps as f64).max(Duration::from_millis(1));
+        for step in 1..=steps {
+            let fraction = step as f64 / steps as f64;
+            for (finger, &touch) in (0..).zip(touches.iter()) {
+                let (x, y) = position(finger, fraction);
+                self.client.touch_move(touch, x, y)?;
+            }
+            wait(step_delay)?;
+            report_step(step, steps, message);
+        }
+        Ok(())
+    }
+
+    /// End a touch gesture. After a failure every contact is lifted as far as possible and the
+    /// original error is kept.
+    fn lift_touches(&mut self, touches: &[u32], outcome: Result<()>) -> Result<()> {
+        for &touch in touches {
+            let lifted = self.client.touch_up(touch);
+            if outcome.is_ok() {
+                lifted?;
+            }
+        }
+        outcome
+    }
+}
+
+/// Send one request to the paste helper and wait for `expected`, all within `timeout`.
+fn request_step(
+    helper: &mut PasteHelper,
+    request: &[u8],
+    timeout: Duration,
+    expected: PasteEvent,
+) -> bool {
+    let deadline = Instant::now() + timeout;
+    helper.send(request, deadline)
+        && helper.next_event(deadline.saturating_duration_since(Instant::now())) == Some(expected)
+}
+
+#[cfg(test)]
+mod tests {
+
+    use std::sync::{Arc, Mutex, MutexGuard};
+
+    use super::*;
+    use crate::keymap::text_keycodes;
+    use MouseButtonName::{Left, Middle, Right};
+
+    const BTN_LEFT: u32 = 0x110;
+    const BTN_RIGHT: u32 = 0x111;
+    const SHIFT: u32 = 42;
+    const CTRL: u32 = 29;
+    const ALT: u32 = 56;
+    const KEY_A: u32 = 30;
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Event {
+        Motion(f64, f64),
+        Button(u32, bool),
+        Scroll(f64, f64),
+        ScrollDiscrete(i32, i32),
+        ScrollStop,
+        Key(u32, bool),
+        TouchDown(u32, f64, f64),
+        TouchMove(u32, f64, f64),
+        TouchUp(u32),
+    }
+    use Event::{Button, Key, Motion, TouchDown, TouchMove, TouchUp};
+
+    type Fault = Box<dyn FnMut(&Event) -> bool + Send>;
+
+    #[derive(Default)]
+    struct FakeState {
+        events: Vec<Event>,
+        disconnected: bool,
+        lost_roles: Vec<Role>,
+        /// Fails the events it returns true for, before they are recorded.
+        fault: Option<Fault>,
+        next_touch: u32,
+        syncs: u32,
+    }
+
+    #[derive(Clone, Default)]
+    struct FakeClient(Arc<Mutex<FakeState>>);
+
+    impl FakeClient {
+        fn state(&self) -> MutexGuard<'_, FakeState> {
+            self.0.lock().unwrap()
+        }
+
+        fn take(&self) -> Vec<Event> {
+            std::mem::take(&mut self.state().events)
+        }
+
+        fn fail_on(&self, fault: impl FnMut(&Event) -> bool + Send + 'static) {
+            self.state().fault = Some(Box::new(fault));
+        }
+
+        fn record(&self, event: Event) -> Result<()> {
+            let mut state = self.state();
+            if state.disconnected {
+                return Err(Error::runtime("KWin closed the EIS connection"));
+            }
+            if state.fault.as_mut().is_some_and(|fault| fault(&event)) {
+                return Err(boom());
+            }
+            state.events.push(event);
+            Ok(())
+        }
+    }
+
+    impl InputClient for FakeClient {
+        fn poll(&mut self) {}
+        fn disconnected(&self) -> bool {
+            self.state().disconnected
+        }
+        fn take_lost_roles(&mut self) -> Vec<Role> {
+            std::mem::take(&mut self.state().lost_roles)
+        }
+        fn sync(&mut self) {
+            self.state().syncs += 1;
+        }
+        fn pointer_move_absolute(&mut self, x: f64, y: f64) -> Result<()> {
+            self.record(Motion(x, y))
+        }
+        fn pointer_button(&mut self, button: u32, pressed: bool) -> Result<()> {
+            self.record(Button(button, pressed))
+        }
+        fn pointer_scroll(&mut self, dx: f64, dy: f64) -> Result<()> {
+            self.record(Event::Scroll(dx, dy))
+        }
+        fn pointer_scroll_discrete(&mut self, dx: i32, dy: i32) -> Result<()> {
+            self.record(Event::ScrollDiscrete(dx, dy))
+        }
+        fn pointer_scroll_stop(&mut self) -> Result<()> {
+            self.record(Event::ScrollStop)
+        }
+        fn keyboard_key(&mut self, keycode: u32, pressed: bool) -> Result<()> {
+            self.record(Key(keycode, pressed))
+        }
+        fn touch_down(&mut self, x: f64, y: f64) -> Result<u32> {
+            let touch = self.state().next_touch;
+            self.record(TouchDown(touch, x, y))?;
+            self.state().next_touch += 1;
+            Ok(touch)
+        }
+        fn touch_move(&mut self, touch_id: u32, x: f64, y: f64) -> Result<()> {
+            self.record(TouchMove(touch_id, x, y))
+        }
+        fn touch_up(&mut self, touch_id: u32) -> Result<()> {
+            self.record(TouchUp(touch_id))
+        }
+        fn close(&mut self) {}
+    }
+
+    fn boom() -> Error {
+        Error::runtime("boom")
+    }
+
+    fn setup() -> (InputBackend, FakeClient) {
+        let fake = FakeClient::default();
+        (InputBackend::over("unix:path=/nonexistent", Box::new(fake.clone())), fake)
+    }
+
+    fn held(buttons: &[&str], keys: &[&str]) -> HeldInput {
+        let owned = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+        HeldInput { buttons: owned(buttons), keys: owned(keys) }
+    }
+
+    fn refusal(result: Result<()>) -> String {
+        result.unwrap_err().to_string()
+    }
+
+    // -- Held state -------------------------------------------------------
+
+    #[test]
+    fn pressing_held_controls_again_sends_no_press() {
+        let (mut backend, fake) = setup();
+        assert_eq!(backend.mouse_button_down(10, 10, Left), Ok(true));
+        assert_eq!(fake.take(), [Motion(9.0, 10.0), Motion(10.0, 10.0), Button(BTN_LEFT, true)]);
+        // The pointer still moves, straight: a drag segment without the nudge.
+        assert_eq!(backend.mouse_button_down(20, 30, Left), Ok(false));
+        assert_eq!(fake.take(), [Motion(20.0, 30.0)]);
+
+        assert_eq!(backend.keyboard_key_down("shift"), Ok(true));
+        fake.take();
+        assert_eq!(backend.keyboard_key_down("Shift"), Ok(false));
+        assert!(fake.take().is_empty());
+        assert_eq!(backend.keyboard_key_down("ctrl+shift+a"), Ok(true));
+        assert_eq!(fake.take(), [Key(CTRL, true), Key(KEY_A, true)]);
+        assert_eq!(backend.held(), held(&["left"], &["shift", "ctrl", "a"]));
+    }
+
+    #[test]
+    fn releases_are_sent_even_when_nothing_is_held() {
+        let (mut backend, fake) = setup();
+        assert_eq!(backend.mouse_button_up(0, 6, Left), Ok(false));
+        assert_eq!(fake.take(), [Motion(1.0, 6.0), Motion(0.0, 6.0), Button(BTN_LEFT, false)]);
+        assert_eq!(backend.keyboard_key_up("shift"), Ok(false));
+        assert_eq!(fake.take(), [Key(SHIFT, false)]);
+        assert!(backend.held().is_empty());
+    }
+
+    #[test]
+    fn held_controls_move_and_release() {
+        let (mut backend, fake) = setup();
+        assert_eq!(
+            refusal(backend.mouse_hold_move(30, 40, Left)),
+            "pointer_hold(phase='move') refused: left is not held.\n\
+             Press it first with pointer_hold(phase='press', button='left', target={x, y})."
+        );
+        assert!(fake.take().is_empty());
+        backend.mouse_button_down(10, 10, Left).unwrap();
+        backend.keyboard_key_down("ctrl+shift").unwrap();
+        fake.take();
+        backend.mouse_hold_move(30, 40, Left).unwrap();
+        assert_eq!(backend.mouse_button_up(40, 50, Left), Ok(true));
+        assert_eq!(backend.keyboard_key_up("ctrl+shift"), Ok(true));
+        assert_eq!(
+            fake.take(),
+            [
+                Motion(30.0, 40.0),
+                Motion(40.0, 50.0),
+                Button(BTN_LEFT, false),
+                Key(SHIFT, false),
+                Key(CTRL, false),
+            ]
+        );
+        assert!(backend.held().is_empty());
+    }
+
+    #[test]
+    fn gestures_touching_held_controls_are_refused() {
+        let (mut backend, fake) = setup();
+        backend.mouse_button_down(10, 10, Left).unwrap();
+        fake.take();
+        assert_eq!(
+            refusal(backend.check_not_held("pointer_click", &[Left], &[])),
+            "pointer_click refused: left is held by pointer_hold; release it first.\n\
+             Release with pointer_hold(phase='release', button='left', target={x, y}), then retry."
+        );
+        assert_eq!(
+            refusal(backend.check_move_allowed()),
+            "pointer_move refused: left is held by pointer_hold.\nTo continue: use \
+             pointer_hold(phase='move', button, target) to move a held button."
+        );
+        assert!(fake.take().is_empty());
+
+        backend.keyboard_key_down("ctrl+shift").unwrap();
+        let modifiers = modifier_keycodes(Some("shift+ctrl")).unwrap();
+        assert_eq!(
+            refusal(backend.check_not_held("pointer_click", &[Left], &modifiers)),
+            "pointer_click refused: left is held by pointer_hold and ctrl, shift are held by \
+             keyboard_hold; release it first.\nRelease with pointer_hold(phase='release', \
+             button='left', target={x, y}); keyboard_hold(phase='release', keys='ctrl+shift'), \
+             then retry."
+        );
+        // Only the controls a gesture touches matter.
+        assert_eq!(backend.check_not_held("pointer_click", &[Right], &[]), Ok(()));
+        assert!(backend.check_not_held("keyboard_type", &[], &text_keycodes("aA!")).is_err());
+        assert_eq!(backend.check_not_held("keyboard_type", &[], &text_keycodes("b")), Ok(()));
+    }
+
+    #[test]
+    fn other_gestures_warn_about_held_buttons() {
+        let (mut backend, fake) = setup();
+        assert_eq!(backend.check_move_allowed(), Ok(()));
+        assert_eq!(backend.moved_while_held(Some(Right)), None);
+        backend.mouse_button_down(10, 10, Left).unwrap();
+        assert_eq!(backend.moved_while_held(None).as_deref(), Some("moved while left was held"));
+        assert_eq!(backend.moved_while_held(Some(Left)), None);
+        backend.mouse_button_down(10, 10, Middle).unwrap();
+        assert_eq!(
+            backend.moved_while_held(Some(Right)).as_deref(),
+            Some("moved while left, middle were held")
+        );
+        // The gesture itself skips the approach nudge.
+        fake.take();
+        backend.mouse_click(50, 60, Right, 1, None, 0).unwrap();
+        assert_eq!(
+            fake.take(),
+            [Motion(50.0, 60.0), Button(BTN_RIGHT, true), Button(BTN_RIGHT, false)]
+        );
+    }
+
+    #[test]
+    fn a_disconnect_clears_everything_and_warns_once() {
+        let (mut backend, fake) = setup();
+        backend.mouse_button_down(10, 10, Left).unwrap();
+        backend.keyboard_key_down("shift").unwrap();
+        assert!(backend.revalidate().is_empty());
+        fake.state().disconnected = true;
+        assert_eq!(backend.revalidate(), [EIS_DISCONNECTED_WARNING]);
+        assert!(backend.held().is_empty());
+        assert!(backend.revalidate().is_empty());
+        assert!(backend.mouse_button_up(10, 10, Left).is_err());
+    }
+
+    #[test]
+    fn replaced_devices_keep_controls_held_and_release_press_first() {
+        let (mut backend, fake) = setup();
+        fake.state().lost_roles = vec![Role::Pointer, Role::Keyboard];
+        assert!(backend.revalidate().is_empty());
+
+        backend.mouse_button_down(10, 10, Left).unwrap();
+        backend.keyboard_key_down("ctrl+shift").unwrap();
+        fake.take();
+        fake.state().lost_roles = vec![Role::Keyboard];
+        assert_eq!(
+            backend.revalidate(),
+            ["KWin replaced the EIS keyboard device: held ctrl, shift stay pressed until \
+              released, but new keys no longer see them as modifiers"]
+        );
+        fake.state().lost_roles = vec![Role::Pointer, Role::Touch];
+        assert_eq!(
+            backend.revalidate(),
+            ["KWin replaced the EIS pointer device: held left stays pressed"]
+        );
+        assert!(backend.revalidate().is_empty());
+        assert!(fake.take().is_empty());
+        assert_eq!(backend.held(), held(&["left"], &["ctrl", "shift"]));
+
+        assert_eq!(backend.keyboard_key_up("ctrl+shift"), Ok(true));
+        assert_eq!(
+            fake.take(),
+            [Key(SHIFT, true), Key(SHIFT, false), Key(CTRL, true), Key(CTRL, false)]
+        );
+        // A key pressed after the replacement releases plainly.
+        backend.keyboard_key_down("shift").unwrap();
+        backend.keyboard_key_up("shift").unwrap();
+        assert_eq!(fake.take(), [Key(SHIFT, true), Key(SHIFT, false)]);
+        assert_eq!(backend.mouse_button_up(40, 40, Left), Ok(true));
+        assert_eq!(
+            fake.take(),
+            [Motion(40.0, 40.0), Button(BTN_LEFT, true), Button(BTN_LEFT, false)]
+        );
+    }
+
+    #[test]
+    fn a_failed_release_stays_held_until_release_all() {
+        let (mut backend, fake) = setup();
+        backend.mouse_button_down(10, 10, Left).unwrap();
+        backend.keyboard_key_down("ctrl+shift").unwrap();
+        fake.fail_on(|event| matches!(event, Key(..) | Button(..)));
+        assert_eq!(backend.keyboard_key_up("shift"), Err(boom()));
+        assert_eq!(backend.mouse_button_up(40, 40, Left), Err(boom()));
+        assert_eq!(backend.held(), held(&["left"], &["ctrl", "shift"]));
+
+        fake.state().fault = None;
+        fake.take();
+        assert_eq!(backend.release_all(), held(&["left"], &["ctrl", "shift"]));
+        assert_eq!(fake.take(), [Key(SHIFT, false), Key(CTRL, false), Button(BTN_LEFT, false)]);
+        assert!(backend.held().is_empty());
+        assert_eq!(fake.state().syncs, 1);
+        assert!(backend.release_all().is_empty());
+        assert_eq!(fake.state().syncs, 1);
+    }
+
+    #[test]
+    fn release_all_ignores_a_closed_connection() {
+        let (mut backend, fake) = setup();
+        backend.mouse_button_down(10, 10, Left).unwrap();
+        backend.keyboard_key_down("shift").unwrap();
+        fake.state().disconnected = true;
+        assert_eq!(backend.release_all(), held(&["left"], &["shift"]));
+        assert!(backend.held().is_empty());
+    }
+
+    // -- Gesture sequences ------------------------------------------------
+
+    #[test]
+    fn click_wraps_presses_in_modifiers() {
+        let (mut backend, fake) = setup();
+        backend.mouse_click(300, 200, Left, 2, Some("ctrl+shift"), 0).unwrap();
+        assert_eq!(
+            fake.take(),
+            [
+                Motion(299.0, 200.0),
+                Motion(300.0, 200.0),
+                Key(CTRL, true),
+                Key(SHIFT, true),
+                Button(BTN_LEFT, true),
+                Button(BTN_LEFT, false),
+                Button(BTN_LEFT, true),
+                Button(BTN_LEFT, false),
+                Key(SHIFT, false),
+                Key(CTRL, false),
+            ]
+        );
+        assert_eq!(
+            backend.mouse_click(1, 1, Left, 1, Some("ctrl+a"), 0),
+            Err(Error::invalid("Unknown modifier: 'a'"))
+        );
+        assert!(fake.take().is_empty());
+    }
+
+    #[test]
+    fn scroll_units_and_steps() {
+        use Event::{Scroll, ScrollDiscrete, ScrollStop};
+        let cases: [(i64, bool, bool, i64, &[Event]); 5] = [
+            (3, false, false, 1, &[Scroll(0.0, 45.0)]),
+            (3, true, false, 1, &[Scroll(45.0, 0.0)]),
+            (3, false, false, 3, &[Scroll(0.0, 15.0), Scroll(0.0, 15.0), Scroll(0.0, 15.0)]),
+            (-3, false, true, 2, &[ScrollDiscrete(0, -240), ScrollDiscrete(0, -120)]),
+            (1, true, true, 3, &[ScrollDiscrete(120, 0)]),
+        ];
+        for (delta, horizontal, discrete, steps, expected) in cases {
+            let (mut backend, fake) = setup();
+            backend.mouse_scroll(300, 200, delta, horizontal, discrete, steps).unwrap();
+            let events = fake.take();
+            assert_eq!(events[..2], [Motion(299.0, 200.0), Motion(300.0, 200.0)]);
+            assert_eq!(events[2..events.len() - 1], *expected, "{delta} {steps}");
+            assert_eq!(events.last(), Some(&ScrollStop));
+        }
+    }
+
+    #[test]
+    fn drag_visits_waypoints_in_steps_of_ten_pixels() {
+        let (mut backend, fake) = setup();
+        backend.mouse_drag(100, 300, 100, 100, Left, None, &[(150, 300, 5)], 0).unwrap();
+        let events = fake.take();
+        assert_eq!(
+            events[..3],
+            [Motion(99.0, 300.0), Motion(100.0, 300.0), Button(BTN_LEFT, true)]
+        );
+        // 50 px take the minimum of 10 steps, the diagonal of 206 px takes 20.
+        assert_eq!(events.len(), 3 + 10 + 20 + 1);
+        assert_eq!(events[3], Motion(105.0, 300.0));
+        assert_eq!(events[12], Motion(150.0, 300.0));
+        assert_eq!(events[32..], [Motion(100.0, 100.0), Button(BTN_LEFT, false)]);
+    }
+
+    #[test]
+    fn typing_wraps_shifted_characters_and_reports_the_total() {
+        let (mut backend, fake) = setup();
+        let reports = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&reports);
+        progress::scope(
+            Box::new(move |value, total, _| sink.lock().unwrap().push((value, total))),
+            || backend.keyboard_type("Ab\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            fake.take(),
+            [
+                Key(SHIFT, true),
+                Key(KEY_A, true),
+                Key(KEY_A, false),
+                Key(SHIFT, false),
+                Key(48, true),
+                Key(48, false),
+                Key(28, true),
+                Key(28, false),
+            ]
+        );
+        assert_eq!(reports.lock().unwrap().last(), Some(&(3.0, Some(3.0))));
+        assert!(backend.keyboard_type("a한").is_err());
+        assert!(fake.take().is_empty());
+    }
+
+    #[test]
+    fn touch_gestures_place_and_move_every_finger() {
+        let (mut backend, fake) = setup();
+        backend.touch_tap(5, 6, 0).unwrap();
+        assert_eq!(fake.take(), [TouchDown(0, 5.0, 6.0), TouchUp(0)]);
+
+        backend.touch_pinch(500, 320, 100, 300, 100).unwrap();
+        let events = fake.take();
+        assert_eq!(events.len(), 2 + 20 + 2);
+        assert_eq!(
+            events[..4],
+            [
+                TouchDown(1, 450.0, 320.0),
+                TouchDown(2, 550.0, 320.0),
+                TouchMove(1, 440.0, 320.0),
+                TouchMove(2, 560.0, 320.0),
+            ]
+        );
+        assert_eq!(
+            events[20..],
+            [TouchMove(1, 350.0, 320.0), TouchMove(2, 650.0, 320.0), TouchUp(1), TouchUp(2)]
+        );
+
+        backend.touch_multi_swipe(300, 100, 300, 200, 2, 100).unwrap();
+        let events = fake.take();
+        assert_eq!(events[..2], [TouchDown(3, 300.0, 90.0), TouchDown(4, 300.0, 110.0)]);
+        assert_eq!(
+            events[20..],
+            [TouchMove(3, 300.0, 190.0), TouchMove(4, 300.0, 210.0), TouchUp(3), TouchUp(4)]
+        );
+    }
+
+    // -- Release on failure -----------------------------------------------
+
+    #[test]
+    fn failed_gestures_release_what_they_pressed() {
+        let (mut backend, fake) = setup();
+        // The fault hits the first motion of the second segment: 2 approach motions, then 10.
+        let mut motions = 0;
+        fake.fail_on(move |event| {
+            motions += i32::from(matches!(event, Motion(..)));
+            motions == 13 && matches!(event, Motion(..))
+        });
+        let drag = backend.mouse_drag(10, 10, 60, 10, Left, Some("ctrl"), &[(20, 10, 0)], 0);
+        assert_eq!(drag, Err(boom()));
+        let mut events = fake.take();
+        events.retain(|event| !matches!(event, Motion(..)));
+        assert_eq!(
+            events,
+            [Key(CTRL, true), Button(BTN_LEFT, true), Button(BTN_LEFT, false), Key(CTRL, false)]
+        );
+
+        fake.fail_on(|event| *event == Key(KEY_A, true));
+        assert_eq!(backend.keyboard_key("alt+a"), Err(boom()));
+        assert_eq!(fake.take(), [Key(ALT, true), Key(ALT, false)]);
+        assert_eq!(backend.keyboard_type("A"), Err(boom()));
+        assert_eq!(fake.take(), [Key(SHIFT, true), Key(SHIFT, false)]);
+
+        fake.fail_on(|event| matches!(event, TouchMove(..)));
+        assert_eq!(backend.touch_swipe(10, 10, 100, 10, 100), Err(boom()));
+        assert_eq!(backend.touch_pinch(50, 50, 20, 80, 100), Err(boom()));
+        assert_eq!(backend.touch_multi_swipe(10, 10, 100, 10, 3, 100), Err(boom()));
+        let events = fake.take();
+        let lifted = events.iter().filter(|event| matches!(event, TouchUp(_))).count();
+        assert_eq!(lifted, 1 + 2 + 3);
+        assert!(backend.held().is_empty());
+    }
+
+    // -- Paste chord ------------------------------------------------------
+
+    #[test]
+    fn paste_chord_depends_on_the_focused_class() {
+        for (class, expected) in [
+            (Some("org.kde.kate"), Some("ctrl+v")),
+            (Some(""), Some("ctrl+v")),
+            (Some("org.kde.konsole"), Some("ctrl+shift+v")),
+            (Some("Alacritty"), Some("ctrl+shift+v")),
+            (Some("XTerm"), None),
+            (Some("rxvt-unicode"), None),
+            (Some("my-terminal-app"), None),
+            (None, None),
+        ] {
+            assert_eq!(paste_chord(class), expected, "{class:?}");
+        }
+    }
+}

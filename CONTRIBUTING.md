@@ -225,17 +225,17 @@ validating coverage, so an older success cannot hide a newer failed, missing, or
 
 See `docker/README.md` for backend details and test-by-test coverage.
 
-## Rust Rewrite (`crates/kwin-pilot`)
+## Rust Rewrite (`crates/agent-kwin`)
 
-`crates/kwin-pilot` is an unreleased Rust rewrite of `src/kwin_mcp/` with the same tools. The
+`crates/agent-kwin` is an unreleased Rust rewrite of `src/kwin_mcp/` with the same tools. The
 Python package stays the published product, so a change to a tool's name, arguments or results must
-be made in both. See the [crate README](crates/kwin-pilot/README.md) for requirements and usage.
+be made in both. See the [crate README](crates/agent-kwin/README.md) for requirements and usage.
 
 Building needs Rust 1.89 or later and a C linker. Run these from the crate directory; the unit
 tests need no KWin, but some start a private `dbus-daemon`:
 
 ```bash
-cd crates/kwin-pilot
+cd crates/agent-kwin
 cargo build --release
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
@@ -246,10 +246,10 @@ For a manual check, start a session with the binary you built. Its daemon keeps 
 code after a rebuild, so stop the session and start a new one:
 
 ```bash
-target/release/kwin-pilot session start
-target/release/kwin-pilot app launch kcalc
-target/release/kwin-pilot element query --locator app=kcalc --wait timeout_ms=15000
-target/release/kwin-pilot session stop
+target/release/agent-kwin session start
+target/release/agent-kwin app launch kcalc
+target/release/agent-kwin element query --locator app=kcalc --wait timeout_ms=15000
+target/release/agent-kwin session stop
 ```
 
 The E2E suite runs against the binary too, together with tests of its own. Run it from the
@@ -257,21 +257,21 @@ repository root, and only in a container: `faults.py` counts and kills processes
 
 ```bash
 docker build -f docker/e2e.Dockerfile -t kwin-mcp-e2e .
-docker build -f docker/pilot.Dockerfile --build-arg E2E_IMAGE=kwin-mcp-e2e -t kwin-pilot-e2e .
+docker build -f docker/agent-kwin.Dockerfile --build-arg E2E_IMAGE=kwin-mcp-e2e -t agent-kwin-e2e .
 
 # The E2E suite; add pytest arguments after the script to select tests
-docker run --rm kwin-pilot-e2e /app/crates/kwin-pilot/parity/run-e2e.sh -m "not slow"
+docker run --rm agent-kwin-e2e /app/crates/agent-kwin/parity/run-e2e.sh -m "not slow"
 
 # Broken compositors, killed processes, missing programs, parallel sessions
-docker run --rm kwin-pilot-e2e /opt/kwin-mcp-venv/bin/python \
-  /app/crates/kwin-pilot/parity/faults.py /opt/pilot/kwin-pilot
+docker run --rm agent-kwin-e2e /opt/kwin-mcp-venv/bin/python \
+  /app/crates/agent-kwin/parity/faults.py /opt/agent-kwin/agent-kwin
 
 # The same calls to both servers, with a diff of every reply
-docker run --rm kwin-pilot-e2e /opt/kwin-mcp-venv/bin/python \
-  /app/crates/kwin-pilot/parity/differential.py kwin-mcp "/opt/pilot/kwin-pilot mcp"
+docker run --rm agent-kwin-e2e /opt/kwin-mcp-venv/bin/python \
+  /app/crates/agent-kwin/parity/differential.py kwin-mcp "/opt/agent-kwin/agent-kwin mcp"
 ```
 
-A new E2E test that patches Python internals needs an entry in `crates/kwin-pilot/parity/excluded/`
+A new E2E test that patches Python internals needs an entry in `crates/agent-kwin/parity/excluded/`
 that names the test covering the binary. `.github/workflows/e2e.yml` runs all of this on every
 distribution; `.github/workflows/rust.yml` runs the format, lint and unit checks.
 
@@ -294,7 +294,7 @@ src/kwin_mcp/
 ├── progress.py        # Per-call progress and screenshot-image scope (MCP-free; no-op in the CLI)
 └── input.py           # Input injection via KWin EIS D-Bus + libei, and the held-input state
 
-crates/kwin-pilot/      # Unreleased Rust rewrite of src/kwin_mcp/ (one binary: MCP server, REPL, one-shot CLI)
+crates/agent-kwin/      # Unreleased Rust rewrite of src/kwin_mcp/ (one binary: MCP server, REPL, one-shot CLI)
 ├── Cargo.toml, Cargo.lock
 ├── README.md           # Requirements, configuration, CLI usage, differences from kwin-mcp
 ├── parity/             # Runs the E2E suite, native tests, fault checks and a reply diff against the binary
@@ -305,7 +305,7 @@ crates/kwin-pilot/      # Unreleased Rust rewrite of src/kwin_mcp/ (one binary: 
     ├── models.rs       # Shared input types and result models, with their text rendering
     ├── engine.rs       # The automation engine: one method per tool, independent of MCP and the CLI
     ├── mcp.rs          # MCP server over stdio: flags, consent, resources, exit cleanup
-    ├── cli.rs          # One-shot commands (kwin-pilot <group> <verb>) and argument shorthands
+    ├── cli.rs          # One-shot commands (agent-kwin <group> <verb>) and argument shorthands
     ├── daemon.rs       # Background process that keeps a session between one-shot commands
     ├── repl.rs         # Interactive prompt and pipe mode
     ├── session.rs      # Virtual and live KWin sessions
@@ -324,7 +324,7 @@ docker/
 ├── e2e-arch.Dockerfile     # Arch Linux (archlinux:base) variant of the same E2E image
 ├── e2e-fedora.Dockerfile   # Fedora 44 variant of the E2E image
 ├── e2e-opensuse.Dockerfile # openSUSE Tumbleweed variant of the E2E image
-├── pilot.Dockerfile        # Adds the kwin-pilot binary and its E2E suite to any E2E image
+├── agent-kwin.Dockerfile   # Adds the agent-kwin binary and its E2E suite to any E2E image
 ├── e2e-entrypoint.sh       # Records environment evidence, then executes the test command
 ├── e2e-environment.py      # Writes allowlisted environment.json provenance
 └── README.md               # Container backends, coverage, test-file inventory, and limitations

@@ -52,22 +52,22 @@ jobs:
                 --junitxml=/artifacts/junit.xml \
             2>&1 | tee "$E2E_ARTIFACT_DIR/pytest.log"
 
-      - name: Run slow end-to-end tests against kwin-pilot
+      - name: Run slow end-to-end tests against agent-kwin
         if: ${{ !cancelled() }}
         shell: bash
         run: |
           set -o pipefail
-          docker build --file docker/pilot.Dockerfile \
-            --build-arg E2E_IMAGE=kwin-mcp-e2e --tag kwin-pilot-e2e .
+          docker build --file docker/agent-kwin.Dockerfile \
+            --build-arg E2E_IMAGE=kwin-mcp-e2e --tag agent-kwin-e2e .
           timeout --signal=INT --kill-after=1m 40m \
             docker run --rm \
               --env KWIN_MCP_E2E_STRICT_SKIPS=1 \
               --env KWIN_MCP_E2E_REQUIRE=layer-shell \
               --volume "$PWD/$E2E_ARTIFACT_DIR:/artifacts" \
-              kwin-pilot-e2e \
-              /app/crates/kwin-pilot/parity/run-e2e.sh -v -m slow \
-                --junitxml=/artifacts/junit-kwin-pilot.xml \
-              2>&1 | tee "$E2E_ARTIFACT_DIR/pytest-kwin-pilot.log"
+              agent-kwin-e2e \
+              /app/crates/agent-kwin/parity/run-e2e.sh -v -m slow \
+                --junitxml=/artifacts/junit-agent-kwin.xml \
+              2>&1 | tee "$E2E_ARTIFACT_DIR/pytest-agent-kwin.log"
 
       - name: Collect container diagnostics
         if: failure()

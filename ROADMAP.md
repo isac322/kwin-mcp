@@ -164,11 +164,11 @@ Triple isolation ensures no impact on the host desktop:
 - [x] Run the manual per-client schema smoke test (Claude Code, Codex, Gemini CLI and the other supported MCP clients) before tagging v1.0.0
 - **Goal**: A stable, orthogonal tool API for AI agents; later incompatible tool changes need 2.0.0
 
-### M15: Rust Rewrite (`kwin-pilot`)
-- [x] Port the 29 tools to `crates/kwin-pilot` with the same names, arguments and results
+### M15: Rust Rewrite (`agent-kwin`)
+- [x] Port the 29 tools to `crates/agent-kwin` with the same names, arguments and results
 - [x] Replace the helper programs and Python bindings with native D-Bus, Wayland, EIS, AT-SPI2 and X11 clients
-- [x] One binary with an MCP server (`kwin-pilot mcp`), a REPL (`kwin-pilot repl`) and one-shot commands that share a session through a per-session daemon
-- [x] Parity harness that runs the Python E2E suite against the binary and compares both servers' replies (`crates/kwin-pilot/parity`)
+- [x] One binary with an MCP server (`agent-kwin mcp`), a REPL (`agent-kwin repl`) and one-shot commands that share a session through a per-session daemon
+- [x] Parity harness that runs the Python E2E suite against the binary and compares both servers' replies (`crates/agent-kwin/parity`)
 - [x] The E2E suite runs against the binary in CI on every distribution and architecture
 - [ ] Manual test by the owner on a real desktop
 - [ ] Release under the new name

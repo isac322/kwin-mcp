@@ -379,9 +379,9 @@ jobs:
           --label "${{ matrix.row.label }}"
           --shards 5
 
-  # The Rust rewrite (crates/kwin-pilot) runs the same suite on the same images.
-  pilot-binary:
-    name: Build kwin-pilot (${{ matrix.arch }})
+  # The Rust rewrite (crates/agent-kwin) runs the same suite on the same images.
+  agent-kwin-binary:
+    name: Build agent-kwin (${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
@@ -397,21 +397,21 @@ jobs:
 
       - name: Build the release binary
         run: |
-          docker build --file docker/pilot.Dockerfile --target pilot-builder \
-            --output type=local,dest=pilot-binary .
+          docker build --file docker/agent-kwin.Dockerfile --target agent-kwin-builder \
+            --output type=local,dest=agent-kwin-binary .
 
       - name: Upload the release binary
         uses: actions/upload-artifact@v7
         with:
-          name: kwin-pilot-${{ matrix.arch }}
-          path: pilot-binary/kwin-pilot
+          name: agent-kwin-${{ matrix.arch }}
+          path: agent-kwin-binary/agent-kwin
           if-no-files-found: error
           overwrite: true
           retention-days: 7
 
-  pilot-shard:
-    name: kwin-pilot E2E (${{ matrix.row.label }}, ${{ matrix.shard }}/5)
-    needs: [build-image, pilot-binary]
+  agent-kwin-shard:
+    name: agent-kwin E2E (${{ matrix.row.label }}, ${{ matrix.shard }}/5)
+    needs: [build-image, agent-kwin-binary]
     if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
@@ -421,8 +421,8 @@ jobs:
     runs-on: ${{ matrix.row.runner }}
     timeout-minutes: 40
     env:
-      E2E_ARTIFACT_DIR: artifacts/pilot/${{ matrix.row.label }}-s${{ matrix.shard }}
-      E2E_CONTAINER_NAME: kwin-pilot-e2e-${{ matrix.row.label }}-s${{ matrix.shard }}
+      E2E_ARTIFACT_DIR: artifacts/agent-kwin/${{ matrix.row.label }}-s${{ matrix.shard }}
+      E2E_CONTAINER_NAME: agent-kwin-e2e-${{ matrix.row.label }}-s${{ matrix.shard }}
     steps:
       - uses: actions/checkout@v7
 
@@ -437,14 +437,14 @@ jobs:
       - name: Download the release binary
         uses: actions/download-artifact@v8
         with:
-          name: kwin-pilot-${{ contains(matrix.row.label, 'arm64') && 'arm64' || 'amd64' }}
-          path: pilot-binary
+          name: agent-kwin-${{ contains(matrix.row.label, 'arm64') && 'arm64' || 'amd64' }}
+          path: agent-kwin-binary
 
       - name: Add the binary and its test suite to the image
         run: |
-          docker build --file docker/pilot.Dockerfile \
-            --build-context pilot-builder=pilot-binary \
-            --build-arg E2E_IMAGE=kwin-mcp-e2e --tag kwin-pilot-e2e .
+          docker build --file docker/agent-kwin.Dockerfile \
+            --build-context agent-kwin-builder=agent-kwin-binary \
+            --build-arg E2E_IMAGE=kwin-mcp-e2e --tag agent-kwin-e2e .
 
       - *udmabuf
 
@@ -464,10 +464,10 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          docker run --rm --env KWIN_MCP_ARTIFACT_DIR= --env KWIN_PILOT_CHECK_EXCLUDED=1 \
-            kwin-pilot-e2e /app/crates/kwin-pilot/parity/run-e2e.sh --collect-only -q | tail -n 3
+          docker run --rm --env KWIN_MCP_ARTIFACT_DIR= --env AGENT_KWIN_CHECK_EXCLUDED=1 \
+            agent-kwin-e2e /app/crates/agent-kwin/parity/run-e2e.sh --collect-only -q | tail -n 3
 
-      - name: Run the end-to-end tests against kwin-pilot
+      - name: Run the end-to-end tests against agent-kwin
         shell: bash
         run: |
           set -o pipefail
@@ -477,8 +477,8 @@ jobs:
               --name "$E2E_CONTAINER_NAME" \
               --env KWIN_MCP_E2E_STRICT_SKIPS=1 \
               --env KWIN_MCP_E2E_REQUIRE=layer-shell \
-              kwin-pilot-e2e \
-              /app/crates/kwin-pilot/parity/run-e2e.sh -v \
+              agent-kwin-e2e \
+              /app/crates/agent-kwin/parity/run-e2e.sh -v \
                 -m "not slow" \
                 --kwin-shard="${{ matrix.shard }}/5" \
                 --junitxml=/artifacts/junit.xml \
@@ -491,9 +491,9 @@ jobs:
           set -o pipefail
           mapfile -t docker_args < "${{ runner.temp }}/docker-args"
           timeout --signal=INT --kill-after=1m 10m \
-            docker run --rm "${docker_args[@]}" kwin-pilot-e2e \
+            docker run --rm "${docker_args[@]}" agent-kwin-e2e \
               /opt/kwin-mcp-venv/bin/python \
-              /app/crates/kwin-pilot/parity/faults.py /opt/pilot/kwin-pilot \
+              /app/crates/agent-kwin/parity/faults.py /opt/agent-kwin/agent-kwin \
               2>&1 | tee "$E2E_ARTIFACT_DIR/faults.log"
 
       - name: Compare every reply with kwin-mcp
@@ -503,10 +503,10 @@ jobs:
           set -o pipefail
           mapfile -t docker_args < "${{ runner.temp }}/docker-args"
           timeout --signal=INT --kill-after=1m 10m \
-            docker run --rm "${docker_args[@]}" kwin-pilot-e2e \
+            docker run --rm "${docker_args[@]}" agent-kwin-e2e \
               /opt/kwin-mcp-venv/bin/python \
-              /app/crates/kwin-pilot/parity/differential.py \
-              kwin-mcp "/opt/pilot/kwin-pilot mcp" \
+              /app/crates/agent-kwin/parity/differential.py \
+              kwin-mcp "/opt/agent-kwin/agent-kwin mcp" \
               2>&1 | tee "$E2E_ARTIFACT_DIR/differential.log"
 
       - name: Remove the test container
@@ -517,18 +517,18 @@ jobs:
         if: always()
         run: sudo chmod -R a+rX "$E2E_ARTIFACT_DIR"
 
-      - name: Upload the kwin-pilot artifacts
+      - name: Upload the agent-kwin artifacts
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: kwin-pilot-e2e-${{ matrix.row.label }}-s${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          name: agent-kwin-e2e-${{ matrix.row.label }}-s${{ matrix.shard }}-attempt-${{ github.run_attempt }}
           path: ${{ env.E2E_ARTIFACT_DIR }}
           if-no-files-found: warn
 
   # One stable check name for all rows and shards.
-  pilot:
-    name: kwin-pilot E2E
-    needs: [build-image, pilot-binary, pilot-shard]
+  agent-kwin:
+    name: agent-kwin E2E
+    needs: [build-image, agent-kwin-binary, agent-kwin-shard]
     if: always()
     runs-on: ubuntu-26.04
     steps:

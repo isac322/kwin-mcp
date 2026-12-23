@@ -179,6 +179,22 @@ jobs:
             echo "KWIN_MCP_NEEDS_UDMABUF=0" >> "$GITHUB_ENV"
           fi
 
+      # Ubuntu's AppArmor also confines programs inside an unconfined container: it denies
+      # user namespaces to unprivileged programs, and its fusermount3 profile applies by path
+      # and allows mounts only below a few directories.
+      - name: Let the tests mount
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          if [[ -f /etc/apparmor.d/fusermount3 ]]; then
+            sudo -n apparmor_parser --remove /etc/apparmor.d/fusermount3
+          fi
+          sudo -n modprobe fuse || true
+          test -c /dev/fuse
+          docker run --rm --cap-add=SYS_ADMIN --security-opt=apparmor=unconfined \
+            --entrypoint unshare kwin-mcp-e2e --user --map-root-user --mount true
+
       # The actual E2E container gets only the software allocator device when
       # KWin requires it, plus its existing host group, and what the setuid
       # fusermount3 needs to mount: /dev/fuse, SYS_ADMIN and no AppArmor profile,

@@ -181,7 +181,9 @@ async def test_installed_server_observes_virtual_session_and_apps(
                 {"locator": {"app": "kwrite"}, "wait": {"timeout_ms": APP_TIMEOUT_MS}},
             )
             assert kwrite_elements["wait"]["satisfied"] is True, kwrite_elements_text[:500]
-            assert kwrite_elements_text.startswith("Found "), kwrite_elements_text[:500]
+            # KWrite's tree is deeper than a listing goes, which a note says first.
+            note, header, *_ = kwrite_elements_text.splitlines()
+            assert note.startswith("Note: ") and header.startswith("Found "), (note, header)
 
             kcalc_window = await _wait_for_window(client, "kcalc")
             kwrite_window = await _wait_for_window(client, "kwrite")

@@ -404,12 +404,44 @@ class ElementWaitResult(BaseModel):
         )
 
 
+class UnansweredApp(BaseModel):
+    """An application that did not answer: its elements may be missing, not gone."""
+
+    app: str | None
+    pid: int | None
+    name_source: Literal["current", "last_known", "unknown"]
+    in_scope: bool
+
+    def render(self) -> str:
+        name = "an application of unknown name" if self.app is None else bare_field(self.app)
+        pid = "" if self.pid is None else f" (pid {self.pid})"
+        if self.in_scope:
+            return f"INCOMPLETE: {name}{pid} did not answer; its elements may be missing, not gone."
+        return f"Note: {name}{pid} did not answer; locator.app excludes it."
+
+
+class DepthLimit(BaseModel):
+    """The walk stopped at max_depth above elements it did not search."""
+
+    max_depth: int
+    unsearched_subtrees: int
+
+    def render(self) -> str:
+        return (
+            f"Note: elements below max_depth={self.max_depth} were not searched "
+            f"({self.unsearched_subtrees} subtrees); pass a larger max_depth to include them."
+        )
+
+
 class ElementList(BaseModel):
-    """Elements matching the locator, in pre-order."""
+    """Elements matching the locator, in pre-order, and what the last poll could not read."""
 
     locator: Locator = Field(default_factory=Locator)
     elements: list[UIElement]
     wait: ElementWaitResult | None = None
+    warnings: list[str] = Field(default_factory=list)
+    unanswered: list[UnansweredApp] = Field(default_factory=list)
+    depth_limit: DepthLimit | None = None
 
     def _listing(self) -> str:
         if self.locator.is_empty():
@@ -427,9 +459,14 @@ class ElementList(BaseModel):
         """Tree header for an empty locator, ``Found N`` header otherwise.
 
         A wait that timed out puts its ``NOT SATISFIED:`` line first; a
-        satisfied wait reports its elapsed time last.
+        satisfied wait reports its elapsed time last. The notes come between that
+        first line and the listing.
         """
-        parts = [self._listing()]
+        parts = [app.render() for app in self.unanswered]
+        parts += [f"Warning: {warning}" for warning in self.warnings]
+        if self.depth_limit is not None:
+            parts.append(self.depth_limit.render())
+        parts.append(self._listing())
         if self.wait is not None:
             if self.wait.satisfied:
                 parts.append(self.wait.render())

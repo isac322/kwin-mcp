@@ -5,7 +5,7 @@
 //! element returned carries a ref `e<generation>.<n>` that names it in an LRU ref table; a new
 //! connection to the accessibility bus starts a new generation.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::fmt;
@@ -13,7 +13,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use futures_util::future::join_all;
@@ -29,7 +29,10 @@ use zbus::{
 use crate::bus::{Bus, BusError};
 use crate::error::{Error, Result};
 use crate::kwin::{KWin, KWinWindow};
-use crate::models::{ElementAddress, Locator, MatchMode, Rect, UIElement, WaitUntil};
+use crate::models::{
+    DepthLimit, ElementAddress, Locator, MatchMode, NameSource, Rect, UIElement, UnansweredApp,
+    WaitUntil,
+};
 use crate::progress;
 use crate::pyfmt::{bare_field, bare_list, fmt_g, prose_field, quoted_field, repr_list, repr_str};
 use crate::schema::close_match;
@@ -270,6 +273,8 @@ const MIN_POLL_INTERVAL: Duration = Duration::from_millis(20);
 /// KWin's window list changed during the walk.
 const WINDOWS_CHANGED_SETTLE: Duration = Duration::from_secs(1);
 
+/// Roles a warning about an unmatched role lists.
+const MAX_WARNED_ROLES: usize = 8;
 /// Entries of the ref table; the least recently used ref is evicted beyond it.
 const REF_TABLE_CAPACITY: usize = 4096;
 
@@ -305,6 +310,15 @@ pub struct Invoked {
     pub error: Option<String>,
 }
 
+/// What one walk read, and what it could not read.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Reading {
+    pub elements: Vec<UIElement>,
+    pub warnings: Vec<String>,
+    pub unanswered: Vec<UnansweredApp>,
+    pub depth_limit: Option<DepthLimit>,
+}
+
 /// Snapshots every KWin window of the session bus at an address; `None` when KWin did not answer.
 type WindowSource = Arc<dyn Fn(&str) -> Option<Vec<KWinWindow>> + Send + Sync>;
 
@@ -315,6 +329,7 @@ pub struct Accessibility {
     refs: RefTable,
     worker: Option<Worker>,
     windows: WindowSource,
+    startup_time: Duration,
 }
 
 impl Default for Accessibility {
@@ -329,7 +344,13 @@ impl Accessibility {
     }
 
     fn with_windows(windows: WindowSource) -> Self {
-        Self { generation: 0, refs: RefTable::new(0, REF_TABLE_CAPACITY), worker: None, windows }
+        Self {
+            generation: 0,
+            refs: RefTable::new(0, REF_TABLE_CAPACITY),
+            worker: None,
+            windows,
+            startup_time: STARTUP_TIME,
+        }
     }
 
     /// Every element matching `locator` down to `max_depth`, in pre-order, with refs.
@@ -338,7 +359,7 @@ impl Accessibility {
         env: &SessionEnv,
         locator: &Locator,
         max_depth: i64,
-    ) -> Result<Vec<UIElement>> {
+    ) -> Result<Reading> {
         let criteria = Criteria::new(locator)?;
         self.run(
             env,
@@ -347,14 +368,14 @@ impl Accessibility {
             REQUEST_TIMEOUT,
             &mut || {},
             async |worker: &Worker, refs: &mut RefTable| {
-                Ok(refs.mint_all(worker.walk(&criteria, max_depth).await))
+                Ok(worker.walk(&criteria, max_depth).await.reading(refs, locator))
             },
         )
     }
 
     /// Poll the `locator` walk until its matches are present (one or more) or absent (none).
     ///
-    /// Returns the matches of the last poll, whether the wait was satisfied, and the elapsed
+    /// Returns the reading of the last poll, whether the wait was satisfied, and the elapsed
     /// milliseconds; a timeout is data, not an error. `timeout_ms <= 0` polls exactly once.
     /// Progress is reported on the calling thread.
     pub fn wait(
@@ -365,7 +386,7 @@ impl Accessibility {
         until: WaitUntil,
         timeout_ms: i64,
         poll_interval_ms: i64,
-    ) -> Result<(Vec<UIElement>, bool, i64)> {
+    ) -> Result<(Reading, bool, i64)> {
         let criteria = Criteria::new(locator)?;
         let wait_time = millis(timeout_ms);
         let interval = millis(poll_interval_ms).max(MIN_POLL_INTERVAL);
@@ -389,9 +410,9 @@ impl Accessibility {
             wait_time + REQUEST_TIMEOUT,
             &mut heartbeat,
             async |worker: &Worker, refs: &mut RefTable| {
-                let (found, satisfied, elapsed) =
+                let (walk, satisfied, elapsed) =
                     worker.wait(&criteria, max_depth, until, wait_time, interval).await;
-                Ok((refs.mint_all(found), satisfied, elapsed))
+                Ok((walk.reading(refs, locator), satisfied, elapsed))
             },
         )
     }
@@ -556,7 +577,7 @@ impl Accessibility {
             None => {
                 self.generation += 1;
                 self.refs = RefTable::new(self.generation, REF_TABLE_CAPACITY);
-                Worker::connect(session_bus, a11y_bus, self.windows.clone())?
+                Worker::connect(session_bus, a11y_bus, self.windows.clone(), self.startup_time)?
             }
         };
         let worker: &Worker = self.worker.insert(worker);
@@ -660,6 +681,11 @@ impl Criteria {
         })
     }
 
+    /// Whether to search an application; one whose name was never read may be the one meant.
+    fn in_scope(&self, app: Option<&str>) -> bool {
+        app.is_none_or(|name| self.matches_app(name))
+    }
+
     /// Application-name substring, case-insensitive.
     fn matches_app(&self, name: &str) -> bool {
         name.to_lowercase().contains(&self.app)
@@ -667,9 +693,14 @@ impl Criteria {
 
     /// Role is exact; query is substring text or an exact/spoken accessible name.
     fn matches_text(&self, name: &str, role: &str, description: &str) -> bool {
-        if !self.role.is_empty() && role.to_lowercase() != self.role {
-            return false;
-        }
+        self.matches_role(role) && self.matches_query(name, role, description)
+    }
+
+    fn matches_role(&self, role: &str) -> bool {
+        self.role.is_empty() || role.to_lowercase() == self.role
+    }
+
+    fn matches_query(&self, name: &str, role: &str, description: &str) -> bool {
         if self.query.is_empty() {
             return true;
         }
@@ -807,6 +838,19 @@ struct App {
     /// When it last answered, in milliseconds after `first_seen`.
     last_reply_ms: AtomicU64,
     permits: Semaphore,
+    /// Path of its application node, once the registry listed it.
+    root: OnceLock<Arc<str>>,
+    /// The last name read from it. The bus never reuses a unique name, so it is no other
+    /// application's.
+    name: Mutex<Option<String>>,
+    // The rest describes the current poll only.
+    /// `name` was read in this poll.
+    named: AtomicBool,
+    /// Elements of it are in scope.
+    searched: AtomicBool,
+    /// A call got no reply in time. Further calls fail at once: waiting for each would add up to
+    /// more than a request may take.
+    silent: AtomicBool,
 }
 
 impl App {
@@ -819,7 +863,16 @@ impl App {
             first_seen: Instant::now(),
             last_reply_ms: AtomicU64::new(0),
             permits: Semaphore::new(APP_CONCURRENCY),
+            root: OnceLock::new(),
+            name: Mutex::default(),
+            named: AtomicBool::new(false),
+            searched: AtomicBool::new(false),
+            silent: AtomicBool::new(false),
         }
+    }
+
+    fn is_silent(&self) -> bool {
+        self.silent.load(Ordering::Relaxed)
     }
 }
 
@@ -925,6 +978,21 @@ impl Objects {
         }
     }
 
+    fn begin_poll(&self) {
+        for app in lock(&self.apps).values() {
+            for flag in [&app.named, &app.searched, &app.silent] {
+                flag.store(false, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// The applications on the bus that `keep` selects, in the order they were met.
+    fn select(&self, keep: impl Fn(&Arc<App>) -> bool) -> Vec<Arc<App>> {
+        let mut apps: Vec<_> = lock(&self.apps).values().filter(|app| keep(app)).cloned().collect();
+        apps.sort_by_key(|app| app.first_seen);
+        apps
+    }
+
     fn forget_unused(&self) {
         for app in lock(&self.apps).values() {
             lock(&app.objects).retain(|_, dead| dead.strong_count() > 0);
@@ -961,11 +1029,20 @@ async fn track_removals(
 
 /// A failed call, displayed like the `GLib.Error` libatspi reports.
 #[derive(Debug)]
-struct CallError(String);
+enum CallError {
+    /// No reply within our own limit: a busy application, about which nothing is known. The bus
+    /// daemon's `NoReply` error is not this: it means the application exited during the call.
+    Silent,
+    Failed(String),
+}
 
 impl fmt::Display for CallError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "atspi_error: {} (1)", self.0)
+        let text = match self {
+            Self::Silent => NO_REPLY,
+            Self::Failed(text) => text,
+        };
+        write!(f, "atspi_error: {text} (1)")
     }
 }
 
@@ -978,6 +1055,10 @@ struct Worker {
     /// Requests to [`track_removals`].
     removals: mpsc::UnboundedSender<oneshot::Sender<()>>,
     windows: WindowSource,
+    /// How long an application may take to answer after it was first met.
+    startup_time: Duration,
+    /// End of the wait in progress: a starting application must not hold it up for longer.
+    wait_deadline: Cell<Option<Instant>>,
 }
 
 impl Worker {
@@ -985,6 +1066,7 @@ impl Worker {
         session_bus: &str,
         a11y_bus: String,
         windows: WindowSource,
+        startup_time: Duration,
     ) -> std::result::Result<Self, BusError> {
         if a11y_bus.is_empty() {
             // An empty address would select the session bus of the environment.
@@ -1006,7 +1088,16 @@ impl Worker {
             }
             Ok(())
         })?;
-        Ok(Self { bus, session_bus: session_bus.to_owned(), a11y_bus, objects, removals, windows })
+        Ok(Self {
+            bus,
+            session_bus: session_bus.to_owned(),
+            a11y_bus,
+            objects,
+            removals,
+            windows,
+            startup_time,
+            wait_deadline: Cell::new(None),
+        })
     }
 
     fn node(&self, bus_name: &str, path: &str) -> Node {
@@ -1025,20 +1116,30 @@ impl Worker {
         }
     }
 
-    /// The name of an application, empty when it does not answer.
+    /// The name of an application, empty when it cannot be read. One that does not answer goes
+    /// by its last known name; `None` when there is none.
     ///
     /// The first time this also makes the application announce the objects it destroys. ATK
     /// stays silent, and keeps answering for destroyed objects, until a client asks for its bus
     /// address; libatspi does so whenever it meets an application. The answer itself is of no
     /// use here, and not every toolkit has one.
-    async fn app_name(&self, application: &Node) -> String {
+    async fn app_name(&self, application: &Node) -> Option<String> {
         let announce = application.app.announces.get_or_init(|| async {
             let root = self.node(&application.app.bus_name, ROOT_PATH);
             let _: Result<String, CallError> =
                 self.call(&root, APPLICATION, "GetApplicationBusAddress", &()).await;
         });
         let (_, name) = tokio::join!(announce, self.name(application));
-        name.unwrap_or_default()
+        let app = &application.app;
+        match name {
+            Ok(name) => {
+                app.named.store(true, Ordering::Relaxed);
+                *lock(&app.name) = Some(name.clone());
+                Some(name)
+            }
+            Err(CallError::Silent) => lock(&app.name).clone(),
+            Err(CallError::Failed(_)) => Some(String::new()),
+        }
     }
 
     /// Call one method of `node`.
@@ -1054,7 +1155,14 @@ impl Worker {
     ) -> Result<T, CallError> {
         let app = &*node.app;
         let _permit = app.permits.acquire().await;
-        let limit = CALL_TIMEOUT.max(STARTUP_TIME.saturating_sub(app.first_seen.elapsed()));
+        if app.is_silent() {
+            return Err(CallError::Silent);
+        }
+        let mut startup = self.startup_time.saturating_sub(app.first_seen.elapsed());
+        if let Some(deadline) = self.wait_deadline.get() {
+            startup = startup.min(deadline.saturating_duration_since(Instant::now()));
+        }
+        let limit = CALL_TIMEOUT.max(startup);
         let mut call = pin!(self.bus.connection().call_method(
             Some(app.bus_name.as_str()),
             &*node.path,
@@ -1070,21 +1178,22 @@ impl Worker {
             let last_reply = Duration::from_millis(app.last_reply_ms.load(Ordering::Relaxed));
             let extended = app.first_seen + last_reply + limit;
             if extended <= deadline {
-                return Err(CallError(NO_REPLY.to_owned()));
+                app.silent.store(true, Ordering::Relaxed);
+                return Err(CallError::Silent);
             }
             deadline = extended;
         };
         let answered = u64::try_from(app.first_seen.elapsed().as_millis()).unwrap_or(u64::MAX);
         app.last_reply_ms.store(answered, Ordering::Relaxed);
         let reply = reply.map_err(|error| {
-            CallError(match error {
+            CallError::Failed(match error {
                 zbus::Error::MethodError(_, message, _) => message.unwrap_or_default(),
                 zbus::Error::FDO(error) => error.description().unwrap_or_default().to_owned(),
                 other => other.to_string(),
             })
         })?;
         let body = reply.body();
-        body.deserialize().map_err(|error| CallError(error.to_string()))
+        body.deserialize().map_err(|error| CallError::Failed(error.to_string()))
     }
 
     async fn property<T>(&self, node: &Node, interface: &str, name: &str) -> Result<T, CallError>
@@ -1094,7 +1203,7 @@ impl Worker {
     {
         let value: OwnedVariant =
             self.call(node, "org.freedesktop.DBus.Properties", "Get", &(interface, name)).await?;
-        T::try_from(value).map_err(|error| CallError(error.to_string()))
+        T::try_from(value).map_err(|error| CallError::Failed(error.to_string()))
     }
 
     async fn name(&self, node: &Node) -> Result<String, CallError> {
@@ -1265,11 +1374,85 @@ struct Found {
     entry: RefEntry,
 }
 
+/// What a walk notes besides its matches.
+#[derive(Default)]
+struct Survey {
+    /// Roles of the elements that match every other field of a locator, with their number.
+    other_roles: BTreeMap<String, usize>,
+    /// Nodes at the depth limit that have children.
+    unsearched: i64,
+}
+
+/// The outcome of one walk.
+struct Walk {
+    found: Vec<Found>,
+    survey: Survey,
+    max_depth: i64,
+    unanswered: Vec<UnansweredApp>,
+    registry_silent: bool,
+}
+
+impl Walk {
+    /// Whether everything in scope answered, so that an element not found is not there.
+    fn is_complete(&self) -> bool {
+        !self.registry_silent && !self.unanswered.iter().any(|app| app.in_scope)
+    }
+
+    fn reading(self, refs: &mut RefTable, locator: &Locator) -> Reading {
+        let Survey { other_roles, unsearched } = self.survey;
+        let mut warnings = Vec::new();
+        if self.registry_silent {
+            warnings.push(
+                "The accessibility registry did not answer; applications may be missing, not gone."
+                    .to_owned(),
+            );
+        }
+        if self.found.is_empty() && !other_roles.is_empty() {
+            warnings.push(role_warning(locator, other_roles));
+        }
+        Reading {
+            elements: refs.mint_all(self.found),
+            warnings,
+            unanswered: self.unanswered,
+            depth_limit: (unsearched > 0).then_some(DepthLimit {
+                max_depth: self.max_depth,
+                unsearched_subtrees: unsearched,
+            }),
+        }
+    }
+}
+
+/// Says which roles the elements have that only the role of `locator` excluded.
+fn role_warning(locator: &Locator, roles: BTreeMap<String, usize>) -> String {
+    let role = repr_str(locator.role.as_deref().unwrap_or_default());
+    let others = Locator { role: None, ..locator.clone() };
+    let mut roles: Vec<_> = roles.into_iter().collect();
+    roles.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    let more = roles.len().saturating_sub(MAX_WARNED_ROLES);
+    let listed: Vec<_> = roles
+        .iter()
+        .take(MAX_WARNED_ROLES)
+        .map(|(role, count)| format!("{} ({count})", bare_field(role)))
+        .collect();
+    let listed = listed.join(", ");
+    let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+    if others.is_empty() {
+        format!("No searched element has role {role}; the roles present are {listed}{more}.")
+    } else {
+        format!(
+            "No searched element that matches {} has role {role}; those that match have \
+             {listed}{more}.",
+            others.describe()
+        )
+    }
+}
+
 /// The application a subtree belongs to and what is searched in it.
 struct Scope<'a> {
     application: &'a Node,
     app: &'a str,
     criteria: &'a Criteria,
+    survey: &'a RefCell<Survey>,
 }
 
 struct AppWalk<'w> {
@@ -1282,16 +1465,19 @@ impl Worker {
     ///
     /// Elements deeper than `max_depth` are not visited (`<= 0`: application nodes only).
     /// Non-matching elements are hidden but their children are still searched. A node that cannot
-    /// be read is skipped with its subtree; applications without children are included.
-    async fn walk(&self, criteria: &Criteria, max_depth: i64) -> Vec<Found> {
+    /// be read is skipped with its subtree; applications without children are included. An
+    /// application that stops answering ends its part of the walk.
+    async fn walk(&self, criteria: &Criteria, max_depth: i64) -> Walk {
+        self.objects.begin_poll();
+        let max_depth = max_depth.max(0);
+        let survey = RefCell::default();
         let before = self.kwin_windows().await;
-        let desktop = self.node(REGISTRY, ROOT_PATH);
-        let count = self.child_count(&desktop).await.unwrap_or(-1);
-        let apps = self.children(&desktop, count).await;
-        let walks = apps
+        let walks = self
+            .applications()
+            .await
             .into_iter()
             .filter_map(|app| app.ok().flatten())
-            .map(|app| self.walk_app(app, criteria, max_depth, before.as_deref()));
+            .map(|app| self.walk_app(app, criteria, max_depth, before.as_deref(), &survey));
         let mut walks: Vec<AppWalk> = join_all(walks).await.into_iter().flatten().collect();
 
         if let Some(before) = &before {
@@ -1310,7 +1496,66 @@ impl Worker {
             }
             all.append(&mut found);
         }
-        all
+        Walk {
+            found: all,
+            survey: survey.into_inner(),
+            max_depth,
+            unanswered: self.unanswered().await,
+            registry_silent: self.node(REGISTRY, ROOT_PATH).app.is_silent(),
+        }
+    }
+
+    /// The children of the desktop, then the applications it no longer lists although they are
+    /// still on the bus: the registry drops one that has not answered it for a while, and does
+    /// not list it again once it recovers.
+    async fn applications(&self) -> Vec<Result<Option<Node>, CallError>> {
+        let desktop = self.node(REGISTRY, ROOT_PATH);
+        let mut apps: Vec<_> = match self.child_count(&desktop).await {
+            Ok(count) => self
+                .children(&desktop, count)
+                .await
+                .into_iter()
+                .map(|app| app.map_err(unreadable("desktop child")))
+                .collect(),
+            Err(error) => vec![Err(unreadable("desktop child count")(error))],
+        };
+        let listed: Vec<Node> = apps.iter().filter_map(|app| app.as_ref().ok()?.clone()).collect();
+        for Node { app, path, .. } in &listed {
+            let _ = app.root.set(path.clone());
+        }
+        // An application that exited is not on the bus any more.
+        self.apply_removals().await;
+        let dropped = self.objects.select(|app| {
+            app.root.get().is_some() && !listed.iter().any(|node| Arc::ptr_eq(&node.app, app))
+        });
+        for app in dropped {
+            if let Some(root) = app.root.get() {
+                apps.push(Ok(Some(self.node(&app.bus_name, root))));
+            }
+        }
+        apps
+    }
+
+    /// The applications that did not answer in this poll.
+    async fn unanswered(&self) -> Vec<UnansweredApp> {
+        let silent = self.objects.select(|app| {
+            app.is_silent() && ![REGISTRY, "org.freedesktop.DBus"].contains(&&*app.bus_name)
+        });
+        let mut unanswered = Vec::with_capacity(silent.len());
+        for app in silent {
+            let name = lock(&app.name).clone();
+            unanswered.push(UnansweredApp {
+                name_source: match name {
+                    Some(_) if app.named.load(Ordering::Relaxed) => NameSource::Current,
+                    Some(_) => NameSource::LastKnown,
+                    None => NameSource::Unknown,
+                },
+                app: name,
+                pid: self.pid(&self.node(&app.bus_name, ROOT_PATH)).await,
+                in_scope: app.searched.load(Ordering::Relaxed),
+            });
+        }
+        unanswered
     }
 
     async fn walk_app<'w>(
@@ -1319,16 +1564,21 @@ impl Worker {
         criteria: &Criteria,
         max_depth: i64,
         kwin: Option<&'w [KWinWindow]>,
+        survey: &RefCell<Survey>,
     ) -> Option<AppWalk<'w>> {
         let app = self.app_name(&application).await;
-        if !criteria.matches_app(&app) {
+        if !criteria.in_scope(app.as_deref()) {
             return None;
         }
+        application.app.searched.store(true, Ordering::Relaxed);
+        let app = app.unwrap_or_default();
         let basics = self.basics(&application).await?;
-        let scope = &Scope { application: &application, app: &app, criteria };
+        let has_children = basics.child_count > 0;
+        let scope = &Scope { application: &application, app: &app, criteria, survey };
         let mut found = Vec::new();
         found.extend(self.found(scope, None, &application, 0, basics).await);
         if max_depth < 1 {
+            survey.borrow_mut().unsearched += i64::from(has_children);
             return Some(AppWalk { windows: AppWindows::default(), found });
         }
         let windows = self.app_windows(&application, kwin).await;
@@ -1350,8 +1600,15 @@ impl Worker {
         node: Node,
         depth: i64,
     ) -> (Option<Found>, Vec<Node>) {
+        // An embedded part, such as web content, can be of another process than its parent.
+        node.app.searched.store(true, Ordering::Relaxed);
         let Some(basics) = self.basics(&node).await else { return (None, Vec::new()) };
-        let count = if depth < max_depth { basics.child_count } else { 0 };
+        let count = if depth < max_depth {
+            basics.child_count
+        } else {
+            scope.survey.borrow_mut().unsearched += i64::from(basics.child_count > 0);
+            0
+        };
         let (children, found) = tokio::join!(
             self.children(&node, count),
             self.found(scope, Some(toplevel), &node, depth, basics),
@@ -1360,8 +1617,16 @@ impl Worker {
     }
 
     /// `None` when the element cannot be read. Like libatspi, only an unreadable role says so:
-    /// failing properties read as empty and an unreadable state set as `defunct`.
+    /// failing properties read as empty and an unreadable state set as `defunct`. A property
+    /// that got no reply says nothing, so neither does the element.
     async fn basics(&self, node: &Node) -> Option<Basics> {
+        fn answered<T>(read: Result<T, CallError>, failed: T) -> Option<T> {
+            match read {
+                Ok(value) => Some(value),
+                Err(CallError::Failed(_)) => Some(failed),
+                Err(CallError::Silent) => None,
+            }
+        }
         let (role, name, description, states, child_count) = tokio::join!(
             self.role(node),
             self.name(node),
@@ -1371,10 +1636,10 @@ impl Worker {
         );
         Some(Basics {
             role: role.ok()?,
-            name: name.unwrap_or_default(),
-            description: description.unwrap_or_default(),
-            states: states.unwrap_or_else(|_| vec!["defunct".to_owned()]),
-            child_count: child_count.unwrap_or(-1),
+            name: answered(name, String::new())?,
+            description: answered(description, String::new())?,
+            states: answered(states, vec!["defunct".to_owned()])?,
+            child_count: answered(child_count, -1)?,
         })
     }
 
@@ -1388,9 +1653,13 @@ impl Worker {
         basics: Basics,
     ) -> Option<Found> {
         let Basics { role, name, description, states, .. } = &basics;
-        if !scope.criteria.matches_text(name, role, description)
+        if !scope.criteria.matches_query(name, role, description)
             || !scope.criteria.matches_states(states)
         {
+            return None;
+        }
+        if !scope.criteria.matches_role(role) {
+            *scope.survey.borrow_mut().other_roles.entry(role.clone()).or_default() += 1;
             return None;
         }
         let entry = RefEntry {
@@ -1457,7 +1726,7 @@ impl Worker {
         Found { element, extents, toplevel: None, entry }
     }
 
-    /// Poll the walk; returns the last matches, whether the wait was satisfied and the elapsed ms.
+    /// Poll the walk; returns the last one, whether the wait was satisfied and the elapsed ms.
     ///
     /// Present matches whose window mapping failed only because KWin's window list changed during
     /// the walk are re-polled for up to [`WINDOWS_CHANGED_SETTLE`], bounded by the timeout, and
@@ -1469,17 +1738,21 @@ impl Worker {
         until: WaitUntil,
         limit: Duration,
         interval: Duration,
-    ) -> (Vec<Found>, bool, i64) {
+    ) -> (Walk, bool, i64) {
         let start = Instant::now();
         let deadline = start + limit;
+        self.wait_deadline.set(Some(deadline));
         let mut settle_deadline = None;
         loop {
-            let found = self.walk(criteria, max_depth).await;
+            let walk = self.walk(criteria, max_depth).await;
             let now = Instant::now();
-            let satisfied = found.is_empty() == (until == WaitUntil::Absent);
+            let satisfied = match until {
+                WaitUntil::Present => !walk.found.is_empty(),
+                WaitUntil::Absent => walk.found.is_empty() && walk.is_complete(),
+            };
             let changed =
                 |found: &Found| found.element.unavailable.as_deref() == Some("windows-changed");
-            if satisfied && found.iter().any(changed) && until == WaitUntil::Present {
+            if satisfied && walk.found.iter().any(changed) && until == WaitUntil::Present {
                 // Typically a window that is still opening: re-poll briefly so the caller gets
                 // coordinates, then return what is there.
                 let settle =
@@ -1491,7 +1764,8 @@ impl Worker {
             }
             if satisfied || now >= deadline {
                 let elapsed = ((now - start).as_secs_f64() * 1000.0).round_ties_even();
-                return (found, satisfied, elapsed as i64);
+                self.wait_deadline.set(None);
+                return (walk, satisfied, elapsed as i64);
             }
             sleep(interval.min(deadline - now)).await;
         }
@@ -1504,12 +1778,25 @@ fn gone(reference: &str) -> String {
     format!("Stale ref {reference} (element no longer exists); re-run element_query.")
 }
 
+/// Why the element `reference` names could not be read.
+fn lost(reference: &str, node: &Node) -> String {
+    if node.app.is_silent() && !node.is_dead() {
+        format!(
+            "Ref {reference} did not answer: its application is busy, and the element may still \
+             exist.\nRetry with the same ref when the application is idle."
+        )
+    } else {
+        gone(reference)
+    }
+}
+
 impl Worker {
     /// Re-read every ref's element with its live rect and window mapping, or say why it is stale.
     ///
     /// A changed name is tolerated, a changed role is not. Every application involved is mapped
     /// once against one KWin window snapshot, with the same stability check as a walk.
     async fn resolve(&self, table: &mut RefTable, refs: &[String]) -> Vec<Result<Found, String>> {
+        self.objects.begin_poll();
         let before = self.kwin_windows().await;
         let entries: Vec<_> = refs.iter().map(|reference| table.resolve(reference)).collect();
         let reads = refs.iter().zip(entries).map(async |(reference, entry)| {
@@ -1519,7 +1806,7 @@ impl Worker {
             let basics = basics
                 .filter(|basics| !basics.states.iter().any(|state| state == "defunct"))
                 .filter(|_| !entry.node.is_dead())
-                .ok_or_else(|| gone(reference))?;
+                .ok_or_else(|| lost(reference, &entry.node))?;
             if basics.role != entry.role {
                 return Err(format!(
                     "Stale ref {reference} (role changed from {} to {}); \
@@ -1561,7 +1848,20 @@ impl Worker {
             // Without one the top-level is no longer one of its application's children.
             found.place(mapping.unwrap_or(&Mapping::failed("window-set-mismatch")));
         }
+        // What went silent later has unread details, or a position that is not known.
         results
+            .into_iter()
+            .zip(refs)
+            .map(|(result, reference)| {
+                let found = result?;
+                for node in [&found.entry.node, &found.entry.application] {
+                    if node.app.is_silent() {
+                        return Err(lost(reference, node));
+                    }
+                }
+                Ok(found)
+            })
+            .collect()
     }
 }
 
@@ -1594,16 +1894,24 @@ struct Incomplete {
     reason: String,
     /// Whose subtree could not be read completely; empty when unknown.
     application: String,
+    /// `application` is the name `app=` compares, not that of the process.
+    named: bool,
+    /// It did not answer, as opposed to answering with an error.
+    silent: bool,
 }
 
 impl Incomplete {
     /// Refusal text naming the incompletely read application and how to get around it.
     fn message(&self, app_filter: &str) -> String {
-        let Self { reason, application } = self;
+        let Self { reason, application, named, silent } = self;
         if application.is_empty() {
-            return format!("Incomplete discovery: {reason}");
+            let remedy = if *silent { ".\nRetry when it is idle." } else { "" };
+            return format!("Incomplete discovery: {reason}{remedy}");
         }
-        let remedy = if app_filter.is_empty() {
+        let remedy = if *silent && !(app_filter.is_empty() && *named) {
+            // It is in scope, or may be: only its answer can tell.
+            "Retry when it is idle.".to_owned()
+        } else if app_filter.is_empty() && *named {
             format!("Set app={} to scope the search.", repr_str(application))
         } else {
             // Already scoped: only a ref, which skips the search, gets past it.
@@ -1616,8 +1924,15 @@ impl Incomplete {
     }
 }
 
-fn unreadable(what: &'static str) -> impl FnOnce(CallError) -> String {
-    move |error| format!("could not read {what}: {}", prose_field(&error.to_string()))
+/// Names what an error reply kept from being read.
+fn unreadable(what: &'static str) -> impl FnOnce(CallError) -> CallError {
+    move |error| match error {
+        CallError::Silent => CallError::Silent,
+        CallError::Failed(_) => {
+            let error = error.to_string();
+            CallError::Failed(format!("could not read {what}: {}", prose_field(&error)))
+        }
+    }
 }
 
 fn exposed_text(actions: &[String]) -> String {
@@ -1635,11 +1950,11 @@ impl Worker {
         let resolved = self.resolve(refs, &[reference.to_owned()]).await.pop();
         let found = resolved.unwrap_or_else(|| Err(gone(reference)))?;
         let node = &found.entry.node;
-        let interfaces = self.interfaces(node).await.map_err(|_| gone(reference))?;
+        let interfaces = self.interfaces(node).await.map_err(|_| lost(reference, node))?;
         let mut names = Vec::new();
         if interfaces.iter().any(|name| name == ACTION) {
-            for name in self.action_names(node).await.map_err(|_| gone(reference))? {
-                names.push(name.map_err(|_| gone(reference))?);
+            for name in self.action_names(node).await.map_err(|_| lost(reference, node))? {
+                names.push(name.map_err(|_| lost(reference, node))?);
             }
         }
         // The last check before the action is sent.
@@ -1731,17 +2046,20 @@ impl Worker {
         criteria: &Criteria,
         actions: &[String],
     ) -> Result<(Vec<Candidate>, Vec<String>), Incomplete> {
-        let incomplete = |reason| Incomplete { reason, application: String::new() };
+        self.objects.begin_poll();
         let priorities: Vec<String> = actions.iter().map(|action| action.to_lowercase()).collect();
-        let desktop = self.node(REGISTRY, ROOT_PATH);
-        let count = self
-            .child_count(&desktop)
-            .await
-            .map_err(|error| incomplete(unreadable("desktop child count")(error)))?;
-        let apps = self.children(&desktop, count).await.into_iter().map(async |app| match app {
+        let apps = self.applications().await.into_iter().map(async |app| match app {
             Ok(Some(app)) => self.strict_app(&app, criteria, &priorities).await,
             Ok(None) => Ok(Vec::new()),
-            Err(error) => Err(incomplete(unreadable("desktop child")(error))),
+            Err(error) => {
+                let (reason, silent) = match error {
+                    CallError::Silent => {
+                        ("the accessibility registry did not answer".to_owned(), true)
+                    }
+                    CallError::Failed(reason) => (reason, false),
+                };
+                Err(Incomplete { reason, application: String::new(), named: false, silent })
+            }
         });
         let mut candidates = Vec::new();
         let mut exposed: Vec<String> = Vec::new();
@@ -1766,13 +2084,13 @@ impl Worker {
         criteria: &Criteria,
         priorities: &[String],
     ) -> Result<Vec<StrictNode>, Incomplete> {
-        // As in libatspi, an application that does not answer has an empty name: an app filter
-        // excludes it, and without one reading its root node fails the search.
         let app = self.app_name(application).await;
-        if !criteria.matches_app(&app) {
+        if !criteria.in_scope(app.as_deref()) {
             return Ok(Vec::new());
         }
-        let scope = &Scope { application, app: &app, criteria };
+        let app = app.unwrap_or_default();
+        let survey = RefCell::default();
+        let scope = &Scope { application, app: &app, criteria, survey: &survey };
         let (root, toplevels) =
             self.strict_visit(scope, priorities, None, application.clone(), 0).await;
         let subtrees = toplevels.iter().map(|toplevel| {
@@ -1781,16 +2099,18 @@ impl Worker {
             })
         });
         let subtrees = join_all(subtrees).await;
-        let nodes: Result<Vec<StrictNode>, String> =
+        let nodes: Result<Vec<StrictNode>, CallError> =
             std::iter::once(root).chain(subtrees.into_iter().flatten()).collect();
         match nodes {
             Ok(nodes) => Ok(nodes),
-            Err(reason) => {
-                // Name an application that stopped answering by its process, so the remedy can
-                // still say which app= to scope to.
-                let application =
-                    if app.is_empty() { self.process_name(application).await } else { app };
-                Err(Incomplete { reason, application })
+            Err(error) => {
+                let (reason, silent) = match error {
+                    CallError::Silent => ("the application did not answer".to_owned(), true),
+                    CallError::Failed(reason) => (reason, false),
+                };
+                let named = !app.is_empty();
+                let application = if named { app } else { self.process_name(application).await };
+                Err(Incomplete { reason, application, named, silent })
             }
         }
     }
@@ -1802,10 +2122,10 @@ impl Worker {
         toplevel: Option<&Node>,
         node: Node,
         depth: i64,
-    ) -> (Result<StrictNode, String>, Vec<Node>) {
+    ) -> (Result<StrictNode, CallError>, Vec<Node>) {
         match self.strict_node(scope, priorities, toplevel, node, depth).await {
             Ok((node, children)) => (Ok(node), children),
-            Err(reason) => (Err(reason), Vec::new()),
+            Err(error) => (Err(error), Vec::new()),
         }
     }
 
@@ -1816,11 +2136,11 @@ impl Worker {
         toplevel: Option<&Node>,
         node: Node,
         depth: i64,
-    ) -> Result<(StrictNode, Vec<Node>), String> {
+    ) -> Result<(StrictNode, Vec<Node>), CallError> {
         if depth > ACTION_SEARCH_MAX_DEPTH {
-            return Err(format!(
+            return Err(CallError::Failed(format!(
                 "accessibility subtree deeper than {ACTION_SEARCH_MAX_DEPTH} levels"
-            ));
+            )));
         }
         let (role, name, description, count) = tokio::join!(
             self.role(&node),
@@ -1940,7 +2260,14 @@ impl Worker {
             let extents = if has_extents { self.extents(node).await } else { None };
             Some(Toplevel { name: name.unwrap_or_default(), extents })
         });
-        let (pids, mappings) = map_toplevels(Path::new(PROC), pid, &join_all(reads).await, kwin);
+        let (pids, mut mappings) =
+            map_toplevels(Path::new(PROC), pid, &join_all(reads).await, kwin);
+        if app.app.is_silent() {
+            // An unread name would match any caption, and so perhaps the wrong window.
+            for mapping in &mut mappings {
+                *mapping = Mapping::failed(NOT_ANSWERING);
+            }
+        }
         AppWindows { toplevels, mappings, pids }
     }
 }
@@ -1986,6 +2313,7 @@ impl Found {
         element.window_id = mapping.window.map(|window| window.id.clone());
         let has_state = |nick: &str| element.states.iter().any(|state| state == nick);
         let placed = match (self.extents, mapping.window, mapping.offset) {
+            (None, ..) if self.entry.node.app.is_silent() => Err(NOT_ANSWERING),
             (None, ..) => Err("no-extents"),
             (Some([_, _, width, height]), ..) if width <= 0 || height <= 0 => Err("empty-extents"),
             (Some(extents), Some(window), Some(offset)) => {
@@ -2084,6 +2412,7 @@ fn map_toplevels<'w>(
 }
 
 const NO_KWIN_WINDOW: &str = "no-kwin-window";
+const NOT_ANSWERING: &str = "not-answering";
 const AMBIGUOUS: &str = "ambiguous";
 
 /// Match one AT-SPI top-level to exactly one KWin window.
@@ -2270,6 +2599,30 @@ mod tests {
         unannounced: Vec<usize>,
         /// The method that destroys its element while it is answered.
         destroy_on: Option<&'static str>,
+        /// How many more calls the first application answers.
+        answers_left: Option<usize>,
+        /// Leave the first application out of the registry's list.
+        delisted: bool,
+        registry_silent: bool,
+    }
+
+    impl Desktop {
+        /// Whether `call` gets a reply.
+        fn answers(&mut self, call: &Message) -> bool {
+            let header = call.header();
+            match header.destination().map(|name| name.as_str()) {
+                Some(REGISTRY) => !self.registry_silent,
+                Some(name) if name == APP_NAMES[0] => match &mut self.answers_left {
+                    None => true,
+                    Some(0) => false,
+                    Some(left) => {
+                        *left -= 1;
+                        true
+                    }
+                },
+                _ => true,
+            }
+        }
     }
 
     fn find(nodes: &[FakeNode], id: usize) -> Option<&FakeNode> {
@@ -2302,10 +2655,11 @@ mod tests {
         let key = if member == "Get" { body.deserialize::<(String, String)>()?.1 } else { member };
         let reply = Message::method_return(&header);
         if app == REGISTRY {
+            let hidden = usize::from(desktop.delisted);
             return match key.as_str() {
-                "ChildCount" => reply.build(&Variant::from(desktop.apps.len() as i32)),
+                "ChildCount" => reply.build(&Variant::from((desktop.apps.len() - hidden) as i32)),
                 _ => {
-                    let index = body.deserialize::<i32>()? as usize;
+                    let index = body.deserialize::<i32>()? as usize + hidden;
                     reply.build(&(reference(APP_NAMES[index], desktop.apps.get(index)),))
                 }
             };
@@ -2379,6 +2733,9 @@ mod tests {
                 if message.message_type() == Type::MethodCall {
                     let (reply, removed) = {
                         let mut desktop = desktop.lock().expect("no panic");
+                        if !desktop.answers(&message) {
+                            continue;
+                        }
                         let reply = answer(&mut desktop, &message)?;
                         let removed = std::mem::take(&mut desktop.unannounced);
                         (reply, if desktop.announces { removed } else { Vec::new() })
@@ -2414,7 +2771,10 @@ mod tests {
             ready.recv_timeout(TIMEOUT).expect("the fake desktop starts");
             let address = bus.address.clone().into();
             let env = SessionEnv::new(BTreeMap::from([("AT_SPI_BUS_ADDRESS".into(), address)]));
-            Self { bus, desktop, env, a11y: Accessibility::with_windows(windows) }
+            let mut a11y = Accessibility::with_windows(windows);
+            // Every application counts as started, so a silent one costs one call timeout.
+            a11y.startup_time = Duration::ZERO;
+            Self { bus, desktop, env, a11y }
         }
 
         fn desktop(&self) -> MutexGuard<'_, Desktop> {
@@ -2436,8 +2796,21 @@ mod tests {
             id
         }
 
+        fn read(&mut self, fields: Value, max_depth: i64) -> Reading {
+            self.a11y.query(&self.env, &locator(fields), max_depth).expect("query")
+        }
+
         fn query(&mut self, fields: Value) -> Vec<UIElement> {
-            self.a11y.query(&self.env, &locator(fields), 100).expect("query")
+            self.read(fields, 100).elements
+        }
+
+        /// One poll of an absent wait.
+        fn absent(&mut self, fields: Value) -> (Reading, bool) {
+            let (reading, satisfied, _) = self
+                .a11y
+                .wait(&self.env, &locator(fields), 64, WaitUntil::Absent, 0, 10)
+                .expect("wait");
+            (reading, satisfied)
         }
 
         fn wait(
@@ -2446,7 +2819,9 @@ mod tests {
             until: WaitUntil,
             ms: i64,
         ) -> (Vec<UIElement>, bool, i64) {
-            self.a11y.wait(&self.env, &locator(fields), 15, until, ms, 10).expect("wait")
+            let (reading, satisfied, elapsed) =
+                self.a11y.wait(&self.env, &locator(fields), 15, until, ms, 10).expect("wait");
+            (reading.elements, satisfied, elapsed)
         }
 
         fn resolve(&mut self, reference: &str) -> Result<UIElement> {
@@ -2651,8 +3026,8 @@ mod tests {
         assert_eq!(fixture.query(json!({"role": "BUTTON"})).len(), 2);
 
         for (max_depth, count) in [(-3, 3), (0, 3), (1, 5), (2, 7)] {
-            let found = fixture.a11y.query(&fixture.env, &Locator::default(), max_depth);
-            assert_eq!(found.expect("query").len(), count, "max_depth {max_depth}");
+            let found = fixture.read(json!({}), max_depth);
+            assert_eq!(found.elements.len(), count, "max_depth {max_depth}");
         }
     }
 
@@ -2692,6 +3067,178 @@ mod tests {
         }
         fixture.desktop().apps[0].children[0].children.clear();
         assert!(fixture.wait(json!({"query": "Eight"}), WaitUntil::Absent, 0).1);
+    }
+
+    #[test]
+    fn a_walk_counts_the_subtrees_below_its_depth() {
+        let pad = |children| node("", "panel", children);
+        let tree = kcalc(vec![pad(vec![button("Seven", &[])]), pad(Vec::new())]);
+        let mut fixture = Fixture::new(vec![tree]);
+        for (max_depth, unsearched) in [(-3, 1), (0, 1), (1, 1), (2, 1), (3, 0)] {
+            let limit = fixture.read(json!({"query": "none"}), max_depth).depth_limit;
+            let expected = (unsearched > 0).then_some(DepthLimit {
+                max_depth: max_depth.max(0),
+                unsearched_subtrees: unsearched,
+            });
+            assert_eq!(limit, expected, "max_depth {max_depth}");
+        }
+    }
+
+    #[test]
+    fn an_unmatched_role_names_the_roles_there_are() {
+        let mut fixture = Fixture::new(vec![kcalc(vec![
+            button("Seven", &[]),
+            node("Seven", "label", Vec::new()),
+            button("Seventy", &[]),
+        ])]);
+        let (reading, satisfied) =
+            fixture.absent(json!({"app": "kcalc", "query": "seven", "role": "push button"}));
+        assert!(satisfied);
+        assert_eq!(
+            reading.warnings,
+            ["No searched element that matches query='seven', app='kcalc' has role \
+              'push button'; those that match have button (2), label (1)."]
+        );
+        assert_eq!(
+            fixture.read(json!({"role": "x"}), 15).warnings,
+            ["No searched element has role 'x'; the roles present are button (2), \
+              application (1), frame (1), label (1)."]
+        );
+        // Nothing to say when the role matched, or when the other fields match nothing either.
+        for fields in [json!({"role": "button"}), json!({"query": "none", "role": "x"})] {
+            assert!(fixture.read(fields.clone(), 15).warnings.is_empty(), "{fields}");
+        }
+
+        let roles = ROLES[..12].iter().map(|role| node("", role, Vec::new())).collect();
+        let (reading, _) = Fixture::new(vec![kcalc(roles)]).absent(json!({"role": "x"}));
+        assert!(reading.warnings[0].ends_with(" and 6 more."), "{:?}", reading.warnings);
+    }
+
+    // -- Applications that do not answer ------------------------------------------------------
+
+    /// Stops answering at every possible point; no result may then read as an absence.
+    #[test]
+    fn a_silent_application_is_never_taken_for_a_missing_element() {
+        std::thread::scope(|scope| {
+            for answers in 0..32 {
+                scope.spawn(move || {
+                    let mut fixture = Fixture::with_windows(
+                        vec![placed_kcalc()],
+                        Arc::new(|_: &str| Some(vec![kcalc_window()])),
+                    );
+                    let seven = json!({"query": "Seven", "app": "kcalc"});
+                    let known = fixture.query(seven.clone()).remove(0);
+                    let context = format!("after {answers} answers");
+                    fixture.desktop().answers_left = Some(answers);
+
+                    let (reading, satisfied) = fixture.absent(seven.clone());
+                    assert!(!satisfied, "{context}");
+                    assert!(
+                        !reading.elements.is_empty() || !reading.unanswered.is_empty(),
+                        "{context}"
+                    );
+                    for element in &reading.elements {
+                        assert!(
+                            element.rect == known.rect
+                                || element.unavailable.as_deref() == Some(NOT_ANSWERING),
+                            "{context}: {element:?}"
+                        );
+                    }
+
+                    for address in [seven, json!(known.r#ref)] {
+                        fixture.desktop().answers_left = Some(answers);
+                        match fixture.act(address, &["Press"]) {
+                            Ok(invoked) => assert_eq!(invoked.action, "Press"),
+                            Err(error) => {
+                                let error = error.to_string();
+                                assert!(error.contains("did not answer"), "{context}: {error}");
+                            }
+                        }
+                    }
+                    fixture.desktop().answers_left = None;
+                    assert_eq!(fixture.resolve(&known.r#ref).expect("recovers").rect, known.rect);
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn a_silent_application_is_scoped_by_its_last_known_name() {
+        let apps = || {
+            vec![
+                kcalc(vec![button("Seven", &["Press"])]),
+                node("kwrite", "application", vec![button("Open", &["Press"])]),
+            ]
+        };
+        let silent = |name_source, in_scope| {
+            let app = (name_source != NameSource::Unknown).then(|| "kcalc".to_owned());
+            let pid = Some(i64::from(std::process::id()));
+            [UnansweredApp { app, pid, name_source, in_scope }]
+        };
+        let elsewhere = json!({"app": "kwrite", "query": "none"});
+        let open = json!({"app": "kwrite", "query": "Open"});
+
+        // Never named, it may be the application meant.
+        let mut fixture = Fixture::new(apps());
+        fixture.desktop().answers_left = Some(0);
+        let (reading, satisfied) = fixture.absent(elsewhere.clone());
+        assert_eq!(
+            (satisfied, &*reading.unanswered),
+            (false, &silent(NameSource::Unknown, true)[..])
+        );
+        let refusal = fixture.refusal(open.clone(), &["Press"]);
+        assert!(
+            refusal.ends_with("the application did not answer.\nRetry when it is idle."),
+            "{refusal}"
+        );
+
+        // Once named, it is out of the way of a search in another application.
+        fixture.desktop().answers_left = None;
+        fixture.query(json!({}));
+        fixture.desktop().answers_left = Some(0);
+        let (reading, satisfied) = fixture.absent(elsewhere);
+        assert_eq!(
+            (satisfied, &*reading.unanswered),
+            (true, &silent(NameSource::LastKnown, false)[..])
+        );
+        assert!(fixture.act(open, &["Press"]).is_ok());
+        let (reading, satisfied) = fixture.absent(json!({"app": "kcalc", "query": "none"}));
+        assert_eq!(
+            (satisfied, &*reading.unanswered),
+            (false, &silent(NameSource::LastKnown, true)[..])
+        );
+        assert_eq!(
+            fixture.refusal(json!({"query": "Open"}), &["Press"]),
+            "Incomplete discovery in application 'kcalc': the application did not answer.\n\
+             Set app='kcalc' to scope the search."
+        );
+        // The rest of the desktop is still listed.
+        assert!(fixture.query(json!({})).iter().all(|element| element.app == "kwrite"));
+    }
+
+    #[test]
+    fn an_application_the_registry_dropped_is_still_searched() {
+        let mut fixture = Fixture::new(vec![kcalc(vec![button("Seven", &["Press"])])]);
+        let seven = json!({"query": "Seven"});
+        fixture.query(seven.clone());
+        fixture.desktop().delisted = true;
+        assert!(!fixture.absent(seven.clone()).1);
+        assert!(fixture.act(seven.clone(), &["Press"]).is_ok());
+        fixture.desktop().answers_left = Some(0);
+        assert!(!fixture.absent(seven).1);
+    }
+
+    #[test]
+    fn a_silent_registry_is_not_an_empty_desktop() {
+        let mut fixture = Fixture::new(vec![kcalc(vec![button("Seven", &["Press"])])]);
+        fixture.desktop().registry_silent = true;
+        let (reading, satisfied) = fixture.absent(json!({"query": "Seven"}));
+        assert!(!satisfied && reading.unanswered.is_empty());
+        assert!(reading.warnings[0].contains("registry did not answer"), "{:?}", reading.warnings);
+        assert_eq!(
+            fixture.refusal(json!({"query": "Seven"}), &["Press"]),
+            "Incomplete discovery: the accessibility registry did not answer.\nRetry when it is idle."
+        );
     }
 
     #[test]

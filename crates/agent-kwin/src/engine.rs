@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with};
 
-use crate::a11y::Accessibility;
+use crate::a11y::{Accessibility, Reading};
 use crate::clipboard;
 use crate::dbus_call;
 use crate::error::{Error, Result};
@@ -33,7 +33,7 @@ use crate::models::{
     PointerDragResult, PointerHoldPhase, PointerHoldResult, PointerMoveResult, PointerScrollResult,
     Rect, Retention, ScreenSize, ScrollAxis, ScrollUnit, SessionInfo, SessionInfoResult,
     SessionKind, SessionStopResult, Target, ToolResult, TouchPinchResult, TouchSwipeResult,
-    TouchTapResult, TypeMethod, UIElement, WaylandGlobals, Window, WindowCloseResult,
+    TouchTapResult, TypeMethod, UIElement, Wait, WaylandGlobals, Window, WindowCloseResult,
     WindowFocusResult, WindowList, WindowPlaceResult, WindowSelector,
 };
 use crate::process::registry;
@@ -609,25 +609,23 @@ impl Engine {
     fn element_query(&mut self, params: ElementQueryParams) -> Result<ElementList> {
         let ElementQueryParams { locator, max_depth, wait } = params;
         let env = self.require_session()?.env();
-        let Some(wait) = wait else {
-            let elements = self.a11y.query(&env, &locator, max_depth)?;
-            return Ok(ElementList { locator, elements, wait: None });
+        let max_depth = max_depth.unwrap_or_else(|| locator.default_max_depth());
+        let (reading, wait) = match wait {
+            None => (self.a11y.query(&env, &locator, max_depth)?, None),
+            Some(Wait { until, timeout_ms, poll_interval_ms }) => {
+                let (reading, satisfied, elapsed_ms) = self.a11y.wait(
+                    &env,
+                    &locator,
+                    max_depth,
+                    until,
+                    timeout_ms,
+                    poll_interval_ms,
+                )?;
+                (reading, Some(ElementWaitResult { until, timeout_ms, satisfied, elapsed_ms }))
+            }
         };
-        let (elements, satisfied, elapsed_ms) = self.a11y.wait(
-            &env,
-            &locator,
-            max_depth,
-            wait.until,
-            wait.timeout_ms,
-            wait.poll_interval_ms,
-        )?;
-        let wait = ElementWaitResult {
-            until: wait.until,
-            timeout_ms: wait.timeout_ms,
-            satisfied,
-            elapsed_ms,
-        };
-        Ok(ElementList { locator, elements, wait: Some(wait) })
+        let Reading { elements, warnings, unanswered, depth_limit } = reading;
+        Ok(ElementList { locator, elements, wait, warnings, unanswered, depth_limit })
     }
 
     /// Invoke a named AT-SPI action on exactly one element.

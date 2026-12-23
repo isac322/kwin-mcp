@@ -280,8 +280,8 @@
     {
      "name": "max_depth",
      "required": false,
-     "default": 15,
-     "description": "Depth limit: 0 (or less) = application nodes only, 1 = top-level windows."
+     "default": null,
+     "description": "Depth limit: 0 (or less) = application nodes only, 1 = top-level windows. Omitted: 64 with query, role or states, else 15."
     },
     {
      "name": "wait",
@@ -293,7 +293,10 @@
    "output": [
     "locator",
     "elements",
-    "wait"
+    "wait",
+    "warnings",
+    "unanswered",
+    "depth_limit"
    ]
   },
   {

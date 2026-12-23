@@ -943,8 +943,7 @@
             }
           },
           "max_depth": {
-            "default": 15,
-            "description": "Depth limit: 0 (or less) = application nodes only, 1 = top-level windows.",
+            "description": "Depth limit: 0 (or less) = application nodes only, 1 = top-level windows. Omitted: 64 with query, role or states, else 15.",
             "type": "integer"
           },
           "wait": {
@@ -975,7 +974,7 @@
         "additionalProperties": false
       },
       "outputSchema": {
-        "description": "Elements matching the locator, in pre-order.",
+        "description": "Elements matching the locator, in pre-order, and what the last poll could not read.",
         "properties": {
           "locator": {
             "additionalProperties": false,
@@ -1203,6 +1202,84 @@
                   "timeout_ms",
                   "satisfied",
                   "elapsed_ms"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "warnings": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "unanswered": {
+            "default": [],
+            "items": {
+              "description": "An application that did not answer: its elements may be missing, not gone. in_scope is false when locator.app excludes it.",
+              "properties": {
+                "app": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "pid": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "name_source": {
+                  "enum": [
+                    "current",
+                    "last_known",
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
+                "in_scope": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "app",
+                "pid",
+                "name_source",
+                "in_scope"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "depth_limit": {
+            "anyOf": [
+              {
+                "description": "The walk stopped at max_depth above elements it did not search.",
+                "properties": {
+                  "max_depth": {
+                    "type": "integer"
+                  },
+                  "unsearched_subtrees": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "max_depth",
+                  "unsearched_subtrees"
                 ],
                 "type": "object"
               },

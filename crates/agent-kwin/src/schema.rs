@@ -105,7 +105,7 @@ params! {
     }
     ElementQueryParams {
         locator: Locator,
-        max_depth: i64,
+        max_depth: Option<i64>,
         wait: Option<Wait>,
     }
     ElementActParams {

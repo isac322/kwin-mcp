@@ -27,7 +27,7 @@ from hostile_text import (
 )
 from kwin_oracle import KWinOracle
 
-from driver.models import Locator, PartialRect, RefAddr, StrictAddr, WindowSelector
+from driver.models import Locator, PartialRect, RefAddr, StrictAddr, Wait, WindowSelector
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -86,6 +86,20 @@ def test_action_results_and_refusals_keep_app_strings_in_their_fields(
     with FakeApp(bus, APP, [unreadable]):
         assert_contained(refusal(everything, "Press"), 2)
         assert_contained(refusal(StrictAddr(strict=Locator(role="button")), "Press"), 2)
+
+
+@pytest.mark.qa("QA-ELEM-043")
+def test_notes_on_an_incomplete_result_keep_app_strings_in_their_fields(
+    engine: AutomationEngine, start_session: Callable[..., SessionInfo]
+) -> None:
+    once = Wait(until="absent", timeout_ms=0)
+    with FakeApp(start_session().dbus_address, APP, [Node(NAME, role=ROLE)]) as app:
+        renamed = engine.element_query(Locator(app="hostile", query="Cancel", role="x"), wait=once)
+        assert_contained(renamed.render(), 3)
+        app.set_delay(5.0)  # longer than any answer is waited for
+        silent = engine.element_query(HOSTILE, wait=once)
+    assert [unanswered.app for unanswered in silent.unanswered] == [APP]
+    assert_contained(silent.render(), 3)
 
 
 def test_window_strings_stay_in_their_fields(

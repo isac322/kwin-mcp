@@ -233,6 +233,13 @@ impl Locator {
             && self.states.as_ref().is_none_or(Vec::is_empty)
     }
 
+    /// The depth an element_query searches when none is given. A search for particular elements
+    /// must not miss what element_act would find; a listing of everything there would be huge.
+    pub fn default_max_depth(&self) -> i64 {
+        let everything = Self { app: None, ..self.clone() }.is_empty();
+        if everything { 15 } else { 64 }
+    }
+
     /// Describes the criteria, e.g. `query='7', states=['focused']`, or `(all)`.
     pub fn describe(&self) -> String {
         let mut criteria = Vec::new();
@@ -571,16 +578,86 @@ impl ElementWaitResult {
     }
 }
 
-/// Elements matching the locator, in pre-order.
+/// Where the name of an application that did not answer comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NameSource {
+    Current,
+    LastKnown,
+    Unknown,
+}
+
+/// An application that did not answer: its elements may be missing, not gone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnansweredApp {
+    pub app: Option<String>,
+    pub pid: Option<i64>,
+    pub name_source: NameSource,
+    /// False when locator.app excludes it.
+    pub in_scope: bool,
+}
+
+impl UnansweredApp {
+    fn render(&self) -> String {
+        let name = match &self.app {
+            Some(app) => bare_field(app),
+            None => "an application of unknown name".into(),
+        };
+        let pid = self.pid.map(|pid| format!(" (pid {pid})")).unwrap_or_default();
+        if self.in_scope {
+            format!(
+                "INCOMPLETE: {name}{pid} did not answer; its elements may be missing, not gone."
+            )
+        } else {
+            format!("Note: {name}{pid} did not answer; locator.app excludes it.")
+        }
+    }
+}
+
+/// The walk stopped at max_depth above elements it did not search.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DepthLimit {
+    pub max_depth: i64,
+    pub unsearched_subtrees: i64,
+}
+
+impl DepthLimit {
+    fn render(&self) -> String {
+        let Self { max_depth, unsearched_subtrees } = self;
+        format!(
+            "Note: elements below max_depth={max_depth} were not searched \
+             ({unsearched_subtrees} subtrees); pass a larger max_depth to include them."
+        )
+    }
+}
+
+/// Elements matching the locator, in pre-order, and what the last poll could not read.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ElementList {
     #[serde(default)]
     pub locator: Locator,
     pub elements: Vec<UIElement>,
     pub wait: Option<ElementWaitResult>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub unanswered: Vec<UnansweredApp>,
+    #[serde(default)]
+    pub depth_limit: Option<DepthLimit>,
 }
 
 impl ElementList {
+    /// What limits the result, before anything that could be read as an absence.
+    fn push_notes(&self, out: &mut String) {
+        let mut lines: Vec<String> = self.unanswered.iter().map(UnansweredApp::render).collect();
+        push_warnings(&mut lines, &self.warnings);
+        lines.extend(self.depth_limit.as_ref().map(DepthLimit::render));
+        for line in lines {
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+
     fn push_listing(&self, out: &mut String) {
         let count = self.elements.len();
         match (self.locator.is_empty(), count) {
@@ -600,13 +677,14 @@ impl ElementList {
     /// Tree header for an empty locator, `Found N` header otherwise.
     ///
     /// A wait that timed out puts its `NOT SATISFIED:` line first; a satisfied wait reports its
-    /// elapsed time last.
+    /// elapsed time last. The notes come between that first line and the listing.
     pub fn render(&self) -> String {
         let mut out = String::new();
         if let Some(wait) = self.wait.as_ref().filter(|wait| !wait.satisfied) {
             out.push_str(&wait.render());
             out.push('\n');
         }
+        self.push_notes(&mut out);
         self.push_listing(&mut out);
         if let Some(wait) = self.wait.as_ref().filter(|wait| wait.satisfied) {
             out.push('\n');
@@ -1876,8 +1954,10 @@ mod tests {
         ] {
             let list = |elements: Value| -> String {
                 let locator: Locator = from_value(locator.clone()).unwrap();
-                let elements = from_value(elements).unwrap();
-                ToolResult::ElementList(ElementList { locator, elements, wait: None }).render()
+                from_value::<ElementList>(json!({"locator": locator, "elements": elements}))
+                    .map(ToolResult::ElementList)
+                    .unwrap()
+                    .render()
             };
             assert_eq!(list(json!([])), format!("No elements found matching {fields}"));
             assert_eq!(
@@ -1890,9 +1970,10 @@ mod tests {
             );
         }
         // Empty values select everything, so they keep the tree header.
-        let locator = from_value(json!({"query": "", "states": []})).unwrap();
-        let elements = from_value(json!([element])).unwrap();
-        let tree = ToolResult::ElementList(ElementList { locator, elements, wait: None }).render();
+        let locator = json!({"query": "", "states": []});
+        let tree = from_value::<ElementList>(json!({"locator": locator, "elements": [element]}))
+            .unwrap()
+            .render();
         assert!(tree.starts_with("# Accessibility Tree (1 elements)\n\n"), "{tree}");
     }
 
@@ -2127,7 +2208,8 @@ c",
 "value_max": null}, {"ref": "e1.7", "role": "push button", "name": "7", "description": "",
 "states": ["enabled", "visible"], "depth": 4, "app": "kcalc", "window_id": null,
 "child_count": 0, "rect": null, "unavailable": "windows-changed", "actions": ["Press",
-"SetFocus"], "text": "", "value": null, "value_max": null}], "wait": null}"#,
+"SetFocus"], "text": "", "value": null, "value_max": null}], "wait": null, "warnings": [], "unanswered": [],
+"depth_limit": null}"#,
             r#"# Accessibility Tree (7 elements)
 
 - [application] "kcalc" @ unavailable (not-a-window) [ref=e1.1, children=1]
@@ -2142,9 +2224,26 @@ c",
             ToolResult::ElementList,
             r#"{"locator": {"app": null, "query": "OK", "match": "substring", "role": null, "states": null},
 "elements": [], "wait": {"until": "present", "timeout_ms": 200, "satisfied": false,
-"elapsed_ms": 230}}"#,
+"elapsed_ms": 230}, "warnings": [], "unanswered": [],
+"depth_limit": null}"#,
             "NOT SATISFIED: Timeout after 200 ms (until=present, elapsed 230 ms)
 No elements found matching query='OK'",
+        );
+        // Whatever limits the result precedes the lines that read as an absence.
+        golden(
+            ToolResult::ElementList,
+            r#"{"locator": {"app": "a", "query": null, "match": "substring", "role": "x",
+"states": null}, "elements": [], "wait": {"until": "absent", "timeout_ms": 0, "satisfied": true,
+"elapsed_ms": 9}, "warnings": ["w"], "unanswered": [{"app": "b\n", "pid": 7,
+"name_source": "last_known", "in_scope": false}, {"app": null, "pid": null,
+"name_source": "unknown", "in_scope": true}], "depth_limit": {"max_depth": 15,
+"unsearched_subtrees": 2}}"#,
+            r#"Note: "b\n" (pid 7) did not answer; locator.app excludes it.
+INCOMPLETE: an application of unknown name did not answer; its elements may be missing, not gone.
+Warning: w
+Note: elements below max_depth=15 were not searched (2 subtrees); pass a larger max_depth to include them.
+No elements found matching role='x', app='a'
+Wait satisfied (until=absent) after 9 ms"#,
         );
         golden(
             ToolResult::ElementList,
@@ -2153,7 +2252,8 @@ No elements found matching query='OK'",
 "description": "", "states": ["focused"], "depth": 3, "app": "kcalc", "window_id": "{w1}",
 "child_count": 0, "rect": {"x": 10, "y": 20, "width": 30, "height": 40}, "unavailable": null,
 "actions": ["Press"], "text": "", "value": null, "value_max": null}],
-"wait": {"until": "absent", "timeout_ms": 0, "satisfied": false, "elapsed_ms": 40}}"#,
+"wait": {"until": "absent", "timeout_ms": 0, "satisfied": false, "elapsed_ms": 40}, "warnings": [], "unanswered": [],
+"depth_limit": null}"#,
             r#"NOT SATISFIED: Timeout after 0 ms (until=absent, elapsed 40 ms)
 Found 1 elements matching query='7', states=['focused']:
 
@@ -2166,7 +2266,8 @@ Found 1 elements matching query='7', states=['focused']:
 "states": ["enabled", "visible"], "depth": 1, "app": "kcalc", "window_id": "{w1}",
 "child_count": 0, "rect": {"x": 10, "y": 20, "width": 30, "height": 40}, "unavailable": null,
 "actions": [], "text": "", "value": null, "value_max": null}], "wait": {"until": "present",
-"timeout_ms": 5000, "satisfied": true, "elapsed_ms": 120}}"#,
+"timeout_ms": 5000, "satisfied": true, "elapsed_ms": 120}, "warnings": [], "unanswered": [],
+"depth_limit": null}"#,
             r#"Found 1 elements matching query='7':
 
   - [frame] "7" (enabled, visible) @ screen (10, 20, 30x40) [ref=e1.6, app='kcalc', window={w1}]
@@ -2175,19 +2276,22 @@ Wait satisfied (until=present) after 120 ms"#,
         golden(
             ToolResult::ElementList,
             r#"{"locator": {"app": null, "query": null, "match": "substring", "role": null, "states": null},
-"elements": [], "wait": null}"#,
+"elements": [], "wait": null, "warnings": [], "unanswered": [],
+"depth_limit": null}"#,
             "(no accessible applications found)",
         );
         golden(
             ToolResult::ElementList,
             r#"{"locator": {"app": null, "query": "", "match": "substring", "role": null, "states": []},
-"elements": [], "wait": null}"#,
+"elements": [], "wait": null, "warnings": [], "unanswered": [],
+"depth_limit": null}"#,
             "(no accessible applications found)",
         );
         golden(
             ToolResult::ElementList,
             r#"{"locator": {"app": "kcalc", "query": "it's", "match": "spoken", "role": "push button",
-"states": ["a", "b's"]}, "elements": [], "wait": null}"#,
+"states": ["a", "b's"]}, "elements": [], "wait": null, "warnings": [], "unanswered": [],
+"depth_limit": null}"#,
             r#"No elements found matching query='it's', match='spoken', role='push button', states=['a', "b's"], app='kcalc'"#,
         );
         golden(
@@ -2196,7 +2300,8 @@ Wait satisfied (until=present) after 120 ms"#,
 "elements": [{"ref": "e1.3", "role": "push button", "name": "quote \"q\" \\ é",
 "description": "", "states": [], "depth": 2, "app": "kcalc", "window_id": null,
 "child_count": 0, "rect": null, "unavailable": "ambiguous", "actions": [], "text": "",
-"value": null, "value_max": null}], "wait": null}"#,
+"value": null, "value_max": null}], "wait": null, "warnings": [], "unanswered": [],
+"depth_limit": null}"#,
             r#"Found 1 elements matching query='x':
 
     - [push button] "quote \"q\" \\ é" @ unavailable (ambiguous) [ref=e1.3, app='kcalc']"#,
@@ -2219,7 +2324,8 @@ Wait satisfied (until=present) after 120 ms"#,
 {"ref": "e3.5", "role": "push button", "name": "", "description": "d", "states": ["enabled",
 "visible"], "depth": 2, "app": "kwrite", "window_id": "{w1}", "child_count": 0,
 "rect": {"x": 10, "y": 20, "width": 30, "height": 40}, "unavailable": null,
-"actions": ["Press"], "text": "", "value": null, "value_max": null}], "wait": null}"#,
+"actions": ["Press"], "text": "", "value": null, "value_max": null}], "wait": null, "warnings": [], "unanswered": [],
+"depth_limit": null}"#,
             r#"# Accessibility Tree (5 elements)
 
 - [application] "kcalc" @ unavailable (not-a-window) [ref=e3.1, children=2]

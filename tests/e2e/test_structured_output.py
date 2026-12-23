@@ -438,7 +438,10 @@ async def test_typed_tools_return_schema_valid_structured_content_matching_text(
             tree_text = record.calls[-1].text
             elements = tree["elements"]
             assert elements, tree_text[:500]
-            assert tree_text.startswith(f"Found {len(elements)} elements matching app='kwrite':\n")
+            assert tree["depth_limit"]["max_depth"] == 15, tree["depth_limit"]
+            note, header, *_ = tree_text.splitlines()
+            assert note.startswith("Note: elements below max_depth=15 were not searched"), note
+            assert header == f"Found {len(elements)} elements matching app='kwrite':"
             assert elements[0]["depth"] == 0, elements[0]
             assert elements[0]["role"] == "application", elements[0]
             assert "kwrite" in elements[0]["name"].lower(), elements[0]
@@ -457,6 +460,9 @@ async def test_typed_tools_return_schema_valid_structured_content_matching_text(
                 },
                 "elements": [],
                 "wait": None,
+                "warnings": [],
+                "unanswered": [],
+                "depth_limit": None,
             }, empty
             assert record.calls[-1].text == f"No elements found matching app='{MISSING_NAME}'"
 

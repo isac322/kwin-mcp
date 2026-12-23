@@ -51,7 +51,15 @@ from session_harness import live_kwin
 from window_zoo import APP_ID as ZOO_APP
 from window_zoo import DEEP_BUTTON, DEEP_LABELS, MAIN_CAPTION, ZooProcess, zoo_env
 
-from driver.models import ElementPoint, Locator, RefAddr, StrictAddr, Wait, WindowSelector
+from driver.models import (
+    ElementPoint,
+    Locator,
+    RefAddr,
+    StrictAddr,
+    UnansweredApp,
+    Wait,
+    WindowSelector,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -69,6 +77,8 @@ GTK_ENV = {
     "NO_AT_BRIDGE": "0",
     "XDG_SESSION_TYPE": "wayland",
 }
+# An app the server met less than 15 s ago gets that long to answer.
+ATSPI_APP_STARTUP_S = 16.0
 LONG_DOCUMENT_LINES = 200
 TEXT_LIMIT = 200
 ELLIPSIS = "\u2026"
@@ -96,6 +106,7 @@ UNAVAILABLE_REASONS = frozenset(
         "inactive-desktop",
         "desktop-unavailable",
         "unmapped",
+        "not-answering",
     }
 )
 _REF = re.compile(r"e(\d+)\.(\d+)")
@@ -363,6 +374,21 @@ def _wait_for(engine: AutomationEngine, locator: Locator, max_depth: int = 15) -
     return found
 
 
+def _app_pid(engine: AutomationEngine) -> int:
+    (app,) = engine.session_info().apps
+    return app.pid
+
+
+@contextlib.contextmanager
+def _stopped(pid: int) -> Generator[None]:
+    """Keep an app from answering, like one whose main thread is busy."""
+    os.kill(pid, signal.SIGSTOP)
+    try:
+        yield
+    finally:
+        os.kill(pid, signal.SIGCONT)
+
+
 def _cpu_seconds(pid: int) -> float:
     fields = Path(f"/proc/{pid}/stat").read_text(encoding="ascii").rsplit(")", 1)[1].split()
     return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
@@ -435,7 +461,10 @@ def test_element_query_tree_without_app_filter_reports_all_launched_apps(
     app_names = {e.name.lower() for e in tree.elements if e.depth == 0}
     assert any("kcalc" in name for name in app_names), tree.render()[:500]
     assert any("kwrite" in name for name in app_names), tree.render()[:500]
-    assert tree.render().startswith(f"# Accessibility Tree ({len(tree.elements)} elements)\n")
+    # KWrite's tree is deeper than a listing goes.
+    note, header, *_ = tree.render().splitlines()
+    assert "max_depth=15 were not searched" in note, note
+    assert header == f"# Accessibility Tree ({len(tree.elements)} elements)"
 
 
 def test_element_query_tree_reports_nonexistent_app(
@@ -711,13 +740,129 @@ def test_max_depth_zero_returns_application_nodes_only(
 
         label_14, label_16 = DEEP_LABELS.values()
         assert (depth_of[label_14], depth_of[label_16]) == (14, 16)
-        default = engine.element_query(Locator(app=ZOO_APP, query="Deep Label"))
-        assert [e.name for e in default.elements] == [label_14], default.render()
-        deeper = engine.element_query(Locator(app=ZOO_APP, query="Deep Label"), max_depth=20)
-        assert [e.name for e in deeper.elements] == [label_14, label_16], deeper.render()
-        assert not engine.element_query(Locator(app=ZOO_APP, query=DEEP_BUTTON)).elements
-        deepest = engine.element_query(Locator(app=ZOO_APP, query=DEEP_BUTTON), max_depth=64)
-        assert [e.depth for e in deepest.elements] == [depth_of[DEEP_BUTTON]] == [40]
+        deep_labels = Locator(app=ZOO_APP, query="Deep Label")
+        default = engine.element_query(deep_labels)
+        assert [e.name for e in default.elements] == [label_14, label_16], default.render()
+        assert default.depth_limit is None, default.depth_limit
+        cut = engine.element_query(deep_labels, max_depth=15)
+        assert [e.name for e in cut.elements] == [label_14], cut.render()
+        assert cut.depth_limit is not None
+        assert (cut.depth_limit.max_depth, cut.depth_limit.unsearched_subtrees) == (15, 1)
+        for locator in [
+            Locator(app=ZOO_APP, query=DEEP_BUTTON),
+            Locator(app=ZOO_APP, role="button", states=["visible"]),
+        ]:
+            deepest = engine.element_query(locator)
+            assert [e.depth for e in _named(deepest, DEEP_BUTTON)] == [depth_of[DEEP_BUTTON]]
+        assert depth_of[DEEP_BUTTON] == 40
+
+        # A listing of everything stays at 15 and says that it was cut.
+        listing = engine.element_query(Locator(app=ZOO_APP))
+        assert max(e.depth for e in listing.elements) == 15
+        assert listing.depth_limit == cut.depth_limit
+        assert "max_depth=15 were not searched" in listing.render().splitlines()[0]
+
+
+def test_absent_wait_searches_as_deep_as_an_action(
+    engine: AutomationEngine, start_session: Callable[..., SessionInfo]
+) -> None:
+    info = start_session()
+    with ZooProcess(wayland_display=info.wayland_socket, dbus_address=info.dbus_address) as zoo:
+        zoo.expect(f"window: {MAIN_CAPTION}")
+        locator = Locator(app=ZOO_APP, query=DEEP_BUTTON)
+        _wait_for(engine, locator, max_depth=64)
+        absent = Wait(until="absent", timeout_ms=0)
+        still = engine.element_query(locator, wait=absent)
+        assert still.wait is not None and not still.wait.satisfied, still.render()
+
+        # A depth that hides it is the caller's choice, stated before the verdict.
+        lines = engine.element_query(locator, max_depth=15, wait=absent).render().splitlines()
+        assert "max_depth=15 were not searched" in lines[0], lines
+        assert lines[-1].startswith("Wait satisfied (until=absent)"), lines
+
+
+@pytest.mark.timeout(180)
+def test_a_busy_app_is_unanswered_not_gone(kcalc_session: AutomationEngine) -> None:
+    engine = kcalc_session
+    seven = Locator(app="kcalc", query="Seven", role="button")
+    (button,) = _wait_for(engine, seven).elements
+    pid = _app_pid(engine)
+    time.sleep(ATSPI_APP_STARTUP_S)
+    silent = UnansweredApp(app="kcalc", pid=pid, name_source="last_known", in_scope=True)
+    incomplete = f"INCOMPLETE: kcalc (pid {pid}) did not answer"
+    absent = Wait(until="absent", timeout_ms=2000)
+
+    with _stopped(pid):
+        waited = engine.element_query(seven, wait=absent)
+        assert waited.wait is not None and not waited.wait.satisfied, waited.render()
+        assert (waited.elements, waited.unanswered) == ([], [silent])
+        first, second, *_ = waited.render().splitlines()
+        assert first.startswith("NOT SATISFIED") and second.startswith(incomplete)
+
+        # Everything that did answer is still listed.
+        tree = engine.element_query()
+        assert tree.unanswered == [silent]
+        assert tree.render().startswith(incomplete)
+        assert "kwin" in {e.app for e in tree.elements}
+
+        # The hung app does not hold up work on another one.
+        other = engine.element_query(Locator(app="kwin", query="no-such-thing"), wait=absent)
+        assert other.wait is not None and other.wait.satisfied, other.render()
+        assert other.unanswered == [silent.model_copy(update={"in_scope": False})]
+
+        for address in (StrictAddr(strict=seven), RefAddr(ref=button.ref)):
+            with pytest.raises(RuntimeError, match="did not answer") as refused:
+                engine.element_act(address, "Press")
+            assert "Retry" in str(refused.value).splitlines()[-1]
+        with pytest.raises(RuntimeError, match="did not answer"):
+            engine.pointer_click(ElementPoint(ref=button.ref))
+
+    assert engine.element_act(RefAddr(ref=button.ref), "Press").dispatch == "confirmed"
+    assert engine.element_query(seven).unanswered == []
+
+    # An app that exited is gone.
+    os.kill(pid, signal.SIGKILL)
+    gone = engine.element_query(seven, wait=absent)
+    assert gone.wait is not None and gone.wait.satisfied, gone.render()
+    assert gone.unanswered == []
+    with pytest.raises(RuntimeError, match="no longer exists"):
+        engine.element_act(RefAddr(ref=button.ref), "Press")
+
+
+@pytest.mark.timeout(240)
+def test_an_app_the_registry_dropped_is_found_again(kcalc_session: AutomationEngine) -> None:
+    """The registry of at-spi2-core 2.60 drops an app after 40 s of silence, for good."""
+    engine = kcalc_session
+    seven = Locator(app="kcalc", query="Seven", role="button")
+    _wait_for(engine, seven)
+    with _stopped(_app_pid(engine)):
+        time.sleep(48)
+        waited = engine.element_query(seven, wait=Wait(until="absent", timeout_ms=0))
+        assert waited.wait is not None and not waited.wait.satisfied, waited.render()
+        assert [app.app for app in waited.unanswered] == ["kcalc"]
+    assert _named(engine.element_query(seven), "Seven")
+    assert engine.element_act(StrictAddr(strict=seven), "Press").dispatch == "confirmed"
+
+
+def test_a_silent_new_app_does_not_outlast_the_wait(
+    engine: AutomationEngine,
+    start_session: Callable[..., SessionInfo],
+    launch: Callable[..., AppLaunchResult],
+) -> None:
+    info = start_session()
+    pid = launch("kcalc").pid
+    AtspiOracle(info.dbus_address).wait_for(
+        lambda nodes: any(n.name == "Seven" for n in nodes), app="kcalc"
+    )
+    with _stopped(pid):
+        started = time.monotonic()
+        waited = engine.element_query(Locator(app="kcalc"), wait=Wait(timeout_ms=1000))
+        elapsed = time.monotonic() - started
+    assert waited.wait is not None and not waited.wait.satisfied
+    # Never named, it may be the app meant.
+    unknown = UnansweredApp(app=None, pid=pid, name_source="unknown", in_scope=True)
+    assert waited.unanswered == [unknown]
+    assert elapsed < 6, elapsed
 
 
 @pytest.mark.qa("QA-ELEM-003")
@@ -916,7 +1061,8 @@ def test_childless_apps_appear_with_child_count_zero(
 
     roots = [e for e in found.elements if e.depth == 0]
     assert [(e.name, e.child_count) for e in roots] == [(n.name, n.child_count) for n in apps]
-    text_lines = found.render().splitlines()[2:]
+    # After the depth note, the header and an empty line.
+    text_lines = found.render().splitlines()[3:]
     index = next(i for i, e in enumerate(found.elements) if e.name == CHILDLESS)
     childless = found.elements[index]
     assert childless.child_count == 0 and childless.role == "application"
@@ -1165,6 +1311,15 @@ def test_invalid_state_diagnostics_preserve_valid_absence(kcalc_session: Automat
         nonmatching = engine.element_query(locator, wait=Wait(until="absent", timeout_ms=0))
         assert nonmatching.wait is not None and nonmatching.wait.satisfied
         assert nonmatching.elements == []
+        lines = nonmatching.render().splitlines()
+        if locator.role == "button":
+            assert nonmatching.warnings == []
+        else:
+            # The element is on screen: say what its role is before calling it absent.
+            (warning,) = nonmatching.warnings
+            assert "has role 'push button'; those that match have button (1)." in warning
+            assert lines[0] == f"Warning: {warning}"
+        assert lines[-1].startswith("Wait satisfied (until=absent)")
     missing = engine.element_query(
         Locator(app="kcalc", query="no-such-control-zz", role="button", states=["visible"]),
         wait=Wait(until="absent", timeout_ms=0),

@@ -597,7 +597,7 @@ extra_tests = []
 slow = false
 
 [items."QA-ELEM-002"]
-title = "max_depth: default 15; <=0 = app nodes only; 1 = top-levels; configurable find depth"
+title = "max_depth: default 64 with query/role/states, else 15; <=0 = app nodes only; 1 = top-levels"
 priority = "P1"
 auto = "e2e"
 check = "pytest"

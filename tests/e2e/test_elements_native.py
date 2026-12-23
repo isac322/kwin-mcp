@@ -212,10 +212,11 @@ def test_strict_search_refuses_when_anything_in_scope_is_unreadable(
 def test_unreadable_application_name_refuses(fake_session: tuple[AutomationEngine, str]) -> None:
     engine, bus = fake_session
     with FakeApp(bus, "kcalc", [button("Seven")], fault="name") as app:
-        # Named by its process, because it has no other name.
+        # Named by its process, because it has no other name. app= does not compare that one.
         assert _refusal(engine, StrictAddr(strict=Locator(query="Seven"))) == (
             "Incomplete discovery in application 'python': could not read element name: "
-            "atspi_error: injected name read failure (1).\nSet app='python' to scope the search."
+            "atspi_error: injected name read failure (1).\n"
+            "Find the element with element_query, then act on its ref."
         )
         assert _refusal(engine, SEVEN).startswith("No element matching query='Seven', app='kcalc'")
         assert app.presses == []
@@ -420,13 +421,16 @@ def test_query_that_does_not_end_is_retried_on_a_new_connection(proxied: Proxied
 def test_query_that_never_ends_fails_at_its_deadline(proxied: Proxied) -> None:
     proxied.ref("Seven")
     proxied.app.set_delay(SLOW_S)
-    deadline = 1.0 + REQUEST_TIMEOUT_S
+    # Long enough for the retry to outlast the answers to the calls of the first attempt.
+    timeout_s = 8.0
+    deadline = timeout_s + REQUEST_TIMEOUT_S
     started = time.monotonic()
     with pytest.raises(RuntimeError) as failure:
-        proxied.engine.element_query(Locator(app="kcalc"), wait=Wait(timeout_ms=1000))
+        wait = Wait(timeout_ms=round(timeout_s * 1000))
+        proxied.engine.element_query(Locator(app="kcalc"), wait=wait)
     elapsed = time.monotonic() - started
     assert str(failure.value) == (
-        "AT-SPI2 query timed out after 31s (op=wait). "
+        "AT-SPI2 query timed out after 38s (op=wait). "
         "Retried once but still failed — the AT-SPI2 bus may be unstable."
     )
     _, retried_at = proxied.proxy.connected_at

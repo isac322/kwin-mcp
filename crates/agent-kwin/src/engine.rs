@@ -38,7 +38,7 @@ use crate::models::{
 };
 use crate::process::registry;
 use crate::progress;
-use crate::pyfmt::{repr_str, text_echo};
+use crate::pyfmt::{bare_field, quoted_field, repr_str, text_echo};
 use crate::schema::{
     AppLaunchParams, AppLogParams, Call, ClipboardWriteParams, DbusCallParams, ElementActParams,
     ElementQueryParams, Gate, KeyboardHoldParams, KeyboardPressParams, KeyboardTypeParams,
@@ -1532,7 +1532,11 @@ fn check_desktop_reply(
                 let related = reply.related.as_deref().unwrap_or_default();
                 let listed: Vec<String> = related
                     .iter()
-                    .map(|window| format!("{} {} \"{}\"", window.id, window.app, window.caption))
+                    .map(|window| {
+                        let (app, caption) =
+                            (bare_field(&window.app), quoted_field(&window.caption));
+                        format!("{} {app} {caption}", window.id)
+                    })
                     .collect();
                 format!(
                     "Refused: KWin would also move {} related window(s) of {id} \

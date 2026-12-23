@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 ROOT_PATH = "/org/a11y/atspi/accessible/root"
 # AtspiRole and AtspiStateType values.
 ROLES = {"panel": 39, "button": 43, "application": 75}
+EXTENDED_ROLE = 70
 ENABLED_VISIBLE = (1 << 8) | (1 << 30)
 # The method or property whose reply each fault replaces with a D-Bus error.
 FAULTS = {
@@ -41,13 +42,18 @@ FAULTS = {
 
 @dataclass
 class Node:
-    """One element. ``fault`` is a key of ``FAULTS``; ``do_action`` is true, false or error."""
+    """One element. ``fault`` is a key of ``FAULTS``; ``do_action`` is true, false or error.
+
+    ``role`` is a role name of the application's own; ``error`` is the text of either failure.
+    """
 
     name: str
     children: list[Node] = field(default_factory=list)
     actions: list[str] = field(default_factory=list)
     fault: str = ""
     do_action: str = "true"
+    role: str = ""
+    error: str = ""
 
     def to_json(self) -> dict[str, Any]:
         return {**vars(self), "children": [child.to_json() for child in self.children]}
@@ -254,7 +260,7 @@ def _serve(root: dict[str, Any]) -> None:
     def role(node: dict[str, Any]) -> str:
         if node["path"] == ROOT_PATH:
             return "application"
-        return "button" if node["actions"] else "panel"
+        return node["role"] or ("button" if node["actions"] else "panel")
 
     def properties(node: dict[str, Any]) -> dict[str, object]:
         return {
@@ -273,7 +279,7 @@ def _serve(root: dict[str, Any]) -> None:
             case "Set":
                 return "", None
             case "GetRole":
-                return "u", ROLES[role(node)]
+                return "u", ROLES.get(role(node), EXTENDED_ROLE)
             case "GetRoleName":
                 return "s", role(node)
             case "GetState":
@@ -288,7 +294,7 @@ def _serve(root: dict[str, Any]) -> None:
             case "DoAction":
                 print(f"act {node['name']}", flush=True)
                 if node["do_action"] == "error":
-                    raise RuntimeError("injected action failure")
+                    raise RuntimeError(node["error"] or "injected action failure")
                 return "b", node["do_action"] == "true"
         raise KeyError(member)
 
@@ -301,7 +307,7 @@ def _serve(root: dict[str, Any]) -> None:
         try:
             wanted = arguments[1] if member == "Get" else member
             if node["fault"] and FAULTS[node["fault"]] == wanted:
-                raise RuntimeError(f"injected {node['fault']} read failure")
+                raise RuntimeError(node["error"] or f"injected {node['fault']} read failure")
             signature, value = answer(node, member, arguments)
             reply = dbus.lowlevel.MethodReturnMessage(message)
             if signature:

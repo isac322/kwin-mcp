@@ -20,7 +20,7 @@ use zbus::{Connection, MessageStream};
 use crate::bus::{Bus, BusError};
 use crate::error::{Error, Result};
 use crate::models::{Desktop, Rect, Window, WindowKind, WindowSelector};
-use crate::pyfmt::{repr_list, repr_str};
+use crate::pyfmt::{bare_field, quoted_field, repr_list, repr_str};
 
 const SINK_NAME: &str = "io.github.agent_kwin.Geometry";
 const SINK_PATH: &str = "/geometry";
@@ -953,7 +953,7 @@ pub fn select_one(windows: Vec<Window>, selector: &WindowSelector) -> Result<Win
             .iter()
             .map(|window| {
                 let Window { id, app_id, caption, kind, .. } = window;
-                format!("{id} {app_id} \"{caption}\" ({})", kind.as_str())
+                format!("{id} {} {} ({})", bare_field(app_id), quoted_field(caption), kind.as_str())
             })
             .collect();
         return Err(Error::Invalid(format!(

@@ -17,7 +17,7 @@ use crate::bus::{Bus, BusError};
 use crate::dbus_args::{Parsed, parse_arg, validate_object_path};
 use crate::error::{Error, Result};
 use crate::models::{DbusArg, DbusReply};
-use crate::pyfmt::repr_str;
+use crate::pyfmt::{prose_field, repr_str};
 
 const SERVICE_GRACE: Duration = Duration::from_secs(2);
 const SERVICE_POLL: Duration = Duration::from_millis(50);
@@ -171,7 +171,8 @@ impl From<BusError> for Failure {
 impl From<Failure> for Error {
     fn from(Failure { name, message }: Failure) -> Self {
         // dbus-python showed "<name>: " as the detail of an error without a message.
-        let detail = if message.is_empty() { format!("{name}: ") } else { message };
+        let detail =
+            if message.is_empty() { format!("{name}: ").into() } else { prose_field(&message) };
         Self::Runtime(format!("D-Bus error: {name}: {detail}"))
     }
 }

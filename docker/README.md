@@ -195,6 +195,7 @@ For each click-option case, including the held click, the input-option matrix ch
 | `test_input_native.py` | Clipboard helper processes, typing routes and their timeouts, and pointer release after interrupted gestures. |
 | `test_capture_native.py` | Capture failures, Spectacle layouts (#67), layout changes during a burst, and burst timing, with a proxy bus in front of KWin. |
 | `test_elements_native.py`, `test_elements_windows_native.py` | Accessibility queries and actions on unreadable, failing or lost applications and buses (`elements_fakes.py`); window queries on a stopped compositor; a compositor that cannot be reached. |
+| `test_hostile_text.py` | App-chosen names, roles, actions, app ids, captions, desktop names and errors that imitate result lines (`hostile_text.py`) stay in their fields. |
 | `test_atspi_start_native.py` | Service-file lookup and the opt-in direct AT-SPI start: size limit, symlinks, FIFOs, denied roots, both services checked before either starts, and no `PATH` search or shell fallback. |
 | `test_session_native.py`, `test_session_exit_native.py`, `test_session_switch_native.py` | Session starts that fail, exits during starts, launches and waits, and an accessibility switch that stalls or refuses. |
 | `test_session_cleanup.py` | Homes with locked directories are removed by `session_stop`, EOF, `SIGTERM` and the session daemon; leftovers are named in `warnings` and tried again at exit; files behind a mount in the home survive (needs `--cap-add SYS_ADMIN --security-opt apparmor=unconfined`, skipped otherwise). |

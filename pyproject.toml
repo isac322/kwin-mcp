@@ -133,6 +133,7 @@ python-version = "3.12"
 include = [
     "tests/e2e/elements_fakes.py",
     "tests/e2e/gui_probe.py",
+    "tests/e2e/hostile_text.py",
     "tests/e2e/input_fakes.py",
     "tests/e2e/interaction_probe.py",
     "tests/e2e/test_capture_native.py",

@@ -31,7 +31,7 @@ use crate::error::{Error, Result};
 use crate::kwin::{KWin, KWinWindow};
 use crate::models::{ElementAddress, Locator, MatchMode, Rect, UIElement, WaitUntil};
 use crate::progress;
-use crate::pyfmt::{fmt_g, repr_list, repr_str};
+use crate::pyfmt::{bare_field, bare_list, fmt_g, prose_field, quoted_field, repr_list, repr_str};
 use crate::schema::close_match;
 use crate::session::SessionEnv;
 use crate::spoken_name::{
@@ -1522,9 +1522,10 @@ impl Worker {
                 .ok_or_else(|| gone(reference))?;
             if basics.role != entry.role {
                 return Err(format!(
-                    "Stale ref {reference} (role changed from '{}' to '{}'); \
+                    "Stale ref {reference} (role changed from {} to {}); \
                      re-run element_query.",
-                    entry.role, basics.role
+                    repr_str(&entry.role),
+                    repr_str(&basics.role)
                 ));
             }
             let mut found = self.read_details(entry, basics).await;
@@ -1603,21 +1604,24 @@ impl Incomplete {
             return format!("Incomplete discovery: {reason}");
         }
         let remedy = if app_filter.is_empty() {
-            format!("Set app='{application}' to scope the search.")
+            format!("Set app={} to scope the search.", repr_str(application))
         } else {
             // Already scoped: only a ref, which skips the search, gets past it.
             "Find the element with element_query, then act on its ref.".to_owned()
         };
-        format!("Incomplete discovery in application '{application}': {reason}.\n{remedy}")
+        format!(
+            "Incomplete discovery in application {}: {reason}.\n{remedy}",
+            repr_str(application)
+        )
     }
 }
 
 fn unreadable(what: &'static str) -> impl FnOnce(CallError) -> String {
-    move |error| format!("could not read {what}: {error}")
+    move |error| format!("could not read {what}: {}", prose_field(&error.to_string()))
 }
 
 fn exposed_text(actions: &[String]) -> String {
-    if actions.is_empty() { "(none)".to_owned() } else { actions.join(", ") }
+    if actions.is_empty() { "(none)".to_owned() } else { bare_list(actions) }
 }
 
 impl Worker {
@@ -1661,10 +1665,10 @@ impl Worker {
             _ => format!("none of AT-SPI actions {}", repr_list(actions)),
         };
         Err(format!(
-            "Element {reference} [{}] \"{}\" has {missing}; it exposes: {}.\n\
+            "Element {reference} [{}] {} has {missing}; it exposes: {}.\n\
              Use one of those action names.",
-            found.element.role,
-            found.element.name,
+            bare_field(&found.element.role),
+            quoted_field(&found.element.name),
             exposed_text(&names)
         ))
     }
@@ -1703,8 +1707,9 @@ impl Worker {
         let listed: Vec<String> = candidates
             .into_iter()
             .map(|Candidate { entry, name, .. }| {
-                let (role, app) = (entry.role.clone(), entry.app.clone());
-                format!("[{role}] \"{name}\" in {app} ({})", refs.mint(entry))
+                let (role, name) = (bare_field(&entry.role).into_owned(), quoted_field(&name));
+                let app = bare_field(&entry.app).into_owned();
+                format!("[{role}] {name} in {app} ({})", refs.mint(entry))
             })
             .collect();
         let expose = match actions {
@@ -1732,11 +1737,11 @@ impl Worker {
         let count = self
             .child_count(&desktop)
             .await
-            .map_err(|error| incomplete(format!("could not read desktop child count: {error}")))?;
+            .map_err(|error| incomplete(unreadable("desktop child count")(error)))?;
         let apps = self.children(&desktop, count).await.into_iter().map(async |app| match app {
             Ok(Some(app)) => self.strict_app(&app, criteria, &priorities).await,
             Ok(None) => Ok(Vec::new()),
-            Err(error) => Err(incomplete(format!("could not read desktop child: {error}"))),
+            Err(error) => Err(incomplete(unreadable("desktop child")(error))),
         });
         let mut candidates = Vec::new();
         let mut exposed: Vec<String> = Vec::new();

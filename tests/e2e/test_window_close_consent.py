@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 import anyio
 import pytest
+from hostile_text import APP_ID, assert_contained, outside_quotes, window_command
 from kwin_oracle import KWinOracle
 from kwin_rules import WindowRule, install_rules
 from mcp_harness import (
@@ -396,6 +397,21 @@ async def test_live_window_close_asks_and_honors_each_answer(era: str) -> None:
         assert len(user.requests) == asked + 1, user.requests
         _assert_form_request(_wire(user.requests[-1]), window_id, KCALC_APP_ID)
         await _await_window_gone(oracle, window_id)
+
+
+@pytest.mark.anyio
+async def test_live_question_keeps_the_app_id_in_its_field() -> None:
+    """An app cannot reword the question the user answers."""
+    user = ScriptedUser()
+    user.answer = "decline"
+    async with _live_client(ERAS[0], user) as (client, _, oracle):
+        await _call(client, "app_launch", {"command": window_command()})
+        window = await _await_single_window(oracle, APP_ID)
+        await _call(client, "window_close", _close_args(window.id))
+        [request] = user.requests
+        question = _wire(request)["message"]
+        assert_contained(question, 1)
+        assert outside_quotes(question) == _prompt_message(window.id, "<quoted>")
 
 
 @pytest.mark.anyio

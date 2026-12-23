@@ -12,7 +12,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{Error, Result};
-use crate::pyfmt::{fmt_g, is_space, json_dumps, repr_list, repr_number, repr_str};
+use crate::pyfmt::{
+    bare_field, bare_list, fmt_g, is_space, json_dumps, prose_field, quoted_field, repr_list,
+    repr_number, repr_str,
+};
 use crate::spoken_name::normalize_spoken_name;
 
 // ── Enumerations ─────────────────────────────────────────────────────────
@@ -469,7 +472,11 @@ impl UIElement {
     }
 
     fn push_body(&self, out: &mut String) {
-        out.push_str(&format!("- [{}] \"{}\"", self.role, self.display_name()));
+        out.push_str(&format!(
+            "- [{}] {}",
+            bare_field(&self.role),
+            quoted_field(self.display_name())
+        ));
         if !self.states.is_empty() {
             out.push_str(&format!(" ({})", self.states.join(", ")));
         }
@@ -487,7 +494,7 @@ impl UIElement {
             out.push_str(&format!(" value={}/{}", fmt_g(value), fmt_g(max)));
         }
         if !self.actions.is_empty() {
-            out.push_str(&format!(" [actions: {}]", self.actions.join(", ")));
+            out.push_str(&format!(" [actions: {}]", bare_list(&self.actions)));
         }
     }
 
@@ -632,9 +639,9 @@ impl Window {
     pub fn render(&self) -> String {
         [
             format!(
-                "- {} \"{}\"{}",
-                self.app_id,
-                self.caption,
+                "- {} {}{}",
+                bare_field(&self.app_id),
+                quoted_field(&self.caption),
                 if self.active { " [active]" } else { "" }
             ),
             format!("    id:     {}", self.id),
@@ -715,7 +722,7 @@ impl DesktopList {
         let mut lines = vec![format!("Virtual desktops ({}):", self.desktops.len())];
         for Desktop { id, name, current } in &self.desktops {
             let marker = if *current { " [current]" } else { "" };
-            lines.push(format!("- \"{name}\"{marker}\n    id: {id}"));
+            lines.push(format!("- {}{marker}\n    id: {id}", quoted_field(name)));
         }
         lines.join("\n")
     }
@@ -724,7 +731,10 @@ impl DesktopList {
 fn vanished_line(observation_error: Option<&str>) -> String {
     match observation_error {
         Some(error) => {
-            format!("observation failed: {error} (the window may already have moved)")
+            format!(
+                "observation failed: {} (the window may already have moved)",
+                prose_field(error)
+            )
         }
         None => "observed: window no longer exists (it closed or its client exited)".to_owned(),
     }
@@ -746,7 +756,14 @@ impl WindowFocusResult {
     pub fn render(&self) -> String {
         let mut lines = match &self.window {
             Some(window) => {
-                vec![format!("Focused: {} {}", window.app_id, window.caption), window.render()]
+                vec![
+                    format!(
+                        "Focused: {} {}",
+                        bare_field(&window.app_id),
+                        prose_field(&window.caption)
+                    ),
+                    window.render(),
+                ]
             }
             None => vec![
                 format!("Focused: {}", self.window_id),
@@ -820,8 +837,10 @@ impl WindowPlaceResult {
     fn push_frame_lines(&self, lines: &mut Vec<String>, frame: &PartialRect) {
         let before = &self.before;
         lines.push(format!(
-            "Geometry update requested: {} \"{}\" ({})",
-            before.app_id, before.caption, self.window_id
+            "Geometry update requested: {} {} ({})",
+            bare_field(&before.app_id),
+            quoted_field(&before.caption),
+            self.window_id
         ));
         lines.push(format!("before:    {}", rect_text(&before.frame)));
         lines.push(format!(
@@ -887,7 +906,11 @@ pub struct WindowCloseResult {
 impl WindowCloseResult {
     fn outcome(&self) -> String {
         let id = &self.window_id;
-        let name = format!("{} \"{}\"", or_none(&self.app_id), or_none(&self.caption));
+        let name = format!(
+            "{} {}",
+            bare_field(or_none(&self.app_id)),
+            quoted_field(or_none(&self.caption))
+        );
         if self.requested {
             return format!(
                 "Close requested: {name} ({id}). The app may keep the window open, \
@@ -1271,17 +1294,20 @@ impl ElementActResult {
             Some(element) => (element.role.as_str(), element.name.as_str(), element.app.as_str()),
             None => ("", "", ""),
         };
-        let action = &self.action;
+        let (role, name, app) = (bare_field(role), quoted_field(name), bare_field(app));
         match self.dispatch {
             Dispatch::SentUnconfirmed => format!(
-                "Sent AT-SPI action {} to [{role}] \"{name}\" in {app}, \
+                "Sent AT-SPI action {} to [{role}] {name} in {app}, \
                  but the application did not confirm ({}); \
                  the action may have run — check the UI before retrying.",
-                repr_str(action),
-                or_none(&self.dispatch_error)
+                repr_str(&self.action),
+                prose_field(or_none(&self.dispatch_error))
             ),
             Dispatch::Confirmed => {
-                format!("Invoked AT-SPI action: {action} on [{role}] \"{name}\" in {app}")
+                format!(
+                    "Invoked AT-SPI action: {} on [{role}] {name} in {app}",
+                    bare_field(&self.action)
+                )
             }
         }
     }
@@ -1563,6 +1589,8 @@ pub struct DbusReply {
 
 impl DbusReply {
     /// A single primitive bare, containers and multi-value replies as JSON.
+    ///
+    /// The signature comes first: after a string reply, the service could have written that line.
     pub fn render(&self) -> String {
         let body = match &self.reply {
             Value::Null => "(no reply)".to_owned(),
@@ -1574,7 +1602,7 @@ impl DbusReply {
         if self.signature.is_empty() {
             body
         } else {
-            format!("{body}\n(reply signature '{}')", self.signature)
+            format!("(reply signature '{}')\n{body}", self.signature)
         }
     }
 }
@@ -2103,8 +2131,8 @@ c",
             r#"# Accessibility Tree (7 elements)
 
 - [application] "kcalc" @ unavailable (not-a-window) [ref=e1.1, children=1]
-  - [frame] "KCalc — "x"" (active, enabled) @ screen (100, 50, 400x500) [ref=e1.2, window={w1}]
-    - [push button] "quote "q" \ é" @ unavailable (ambiguous) [ref=e1.3, window=none]
+  - [frame] "KCalc — \"x\"" (active, enabled) @ screen (100, 50, 400x500) [ref=e1.2, window={w1}]
+    - [push button] "quote \"q\" \\ é" @ unavailable (ambiguous) [ref=e1.3, window=none]
     - [scroll bar] "7" (enabled, visible) @ screen (-5, 0, 30x40) value=12.5/100 [ref=e1.4, window={w1}]
       - [text] "7" (enabled, visible) @ unavailable (no-extents) text="line1\nline2 'x' aaaaa…" [actions: SetFocus] [ref=e1.5]
       - [push button] "7" (enabled, visible) @ screen (10, 20, 30x40) [actions: Press] [ref=e1.6]
@@ -2171,7 +2199,7 @@ Wait satisfied (until=present) after 120 ms"#,
 "value": null, "value_max": null}], "wait": null}"#,
             r#"Found 1 elements matching query='x':
 
-    - [push button] "quote "q" \ é" @ unavailable (ambiguous) [ref=e1.3, app='kcalc']"#,
+    - [push button] "quote \"q\" \\ é" @ unavailable (ambiguous) [ref=e1.3, app='kcalc']"#,
         );
         golden(
             ToolResult::ElementList,
@@ -2435,7 +2463,7 @@ Still held: left, shift",
 "moveable": false, "resizeable": false, "closeable": true, "desktops": [],
 "on_all_desktops": true}]}"#,
             r#"Windows (2):
-- org.kde.kcalc "KCalc — "x"" [active]
+- org.kde.kcalc "KCalc — \"x\"" [active]
     id:     {3f2c-a1}
     frame:  (-5, 0, 400x500)
     client: (0, 30, 390x465)
@@ -2464,8 +2492,8 @@ Still held: left, shift",
 "width": 400, "height": 500}, "client": {"x": 0, "y": 30, "width": 390, "height": 465},
 "moveable": true, "resizeable": true, "closeable": true, "desktops": ["d1"],
 "on_all_desktops": false}, "observation_error": null, "frames": [], "warnings": []}"#,
-            r#"Focused: org.kde.kcalc KCalc — "x"
-- org.kde.kcalc "KCalc — "x"" [active]
+            r#"Focused: org.kde.kcalc "KCalc — \"x\""
+- org.kde.kcalc "KCalc — \"x\"" [active]
     id:     {3f2c-a1}
     frame:  (-5, 0, 400x500)
     client: (0, 30, 390x465)
@@ -2498,13 +2526,13 @@ observation failed: KWin query timed out after 30s (the window may already have 
 "width": 400, "height": 500}, "desktops": ["d1"], "on_all_desktops": false, "moveable": true,
 "resizeable": true}, "applied": {"frame": false, "desktop": null}, "pending": ["width"],
 "current_desktop_before": null, "current_desktop_after": null, "frames": [], "warnings": []}"#,
-            r#"Geometry update requested: org.kde.kcalc "KCalc — "x"" ({3f2c-a1})
+            r#"Geometry update requested: org.kde.kcalc "KCalc — \"x\"" ({3f2c-a1})
 before:    (0, 0, 400x500)
 requested: x=-5, y=None, width=300, height=None
 observed:  (-5, 0, 400x500)
 not yet applied: width (the client may still be applying the change; verify with window_list)
 moveable: True, resizeable: True
-- org.kde.kcalc "KCalc — "x"" [active]
+- org.kde.kcalc "KCalc — \"x\"" [active]
     id:     {3f2c-a1}
     frame:  (-5, 0, 400x500)
     client: (0, 30, 390x465)
@@ -2528,7 +2556,7 @@ before:   [] (all desktops)
 observed: ['d1']
 current desktop: d1 -> d1
 moveable: True, resizeable: True
-- org.kde.kcalc "KCalc — "x"" [active]
+- org.kde.kcalc "KCalc — \"x\"" [active]
     id:     {3f2c-a1}
     frame:  (-5, 0, 400x500)
     client: (0, 30, 390x465)
@@ -2544,7 +2572,7 @@ moveable: True, resizeable: True
 "width": 400, "height": 500}, "desktops": ["d1"], "on_all_desktops": false, "moveable": true,
 "resizeable": true}, "applied": {"frame": false, "desktop": null}, "pending": [],
 "current_desktop_before": null, "current_desktop_after": null, "frames": [], "warnings": []}"#,
-            r#"Geometry update requested: org.kde.kcalc "KCalc — "x"" ({3f2c-a1})
+            r#"Geometry update requested: org.kde.kcalc "KCalc — \"x\"" ({3f2c-a1})
 before:    (0, 0, 400x500)
 requested: x=5, y=None, width=None, height=None
 observed: window no longer exists (it closed or its client exited)
@@ -2563,7 +2591,7 @@ moveable: True, resizeable: True"#,
             r#"Window desktop not confirmed: {3f2c-a1} -> d2
 before:   ['d1']
 current desktop: d1 -> None
-Geometry update requested: org.kde.kcalc "KCalc — "x"" ({3f2c-a1})
+Geometry update requested: org.kde.kcalc "KCalc — \"x\"" ({3f2c-a1})
 before:    (0, 0, 400x500)
 requested: x=None, y=7, width=None, height=None
 observation failed: KWin query timed out after 30s (the window may already have moved)
@@ -2651,7 +2679,7 @@ Warning: frame capture failed after the action: no ScreenShot2"#,
 "client": {"x": 0, "y": 30, "width": 390, "height": 465}, "moveable": true, "resizeable": true,
 "closeable": true, "desktops": ["d1"], "on_all_desktops": false}]}"#,
             r#"Active window:
-- org.kde.kcalc "KCalc — "x"" [active]
+- org.kde.kcalc "KCalc — \"x\"" [active]
     id:     {3f2c-a1}
     frame:  (-5, 0, 400x500)
     client: (0, 30, 390x465)
@@ -2687,7 +2715,7 @@ Warning: frame capture failed after the action: no ScreenShot2"#,
             r#"Virtual desktops (2):
 - "Desktop 1" [current]
     id: d-1
-- "Work "2""
+- "Work \"2\""
     id: d-2"#,
         );
     }
@@ -2723,33 +2751,33 @@ Image: 1280x800 px; scale 1; resource kwin://screenshots/screenshot_20261012_120
         golden(
             ToolResult::DbusReply,
             r#"{"reply": "{a1b2}", "signature": "s"}"#,
-            "{a1b2}
-(reply signature 's')",
+            "(reply signature 's')
+{a1b2}",
         );
         golden(ToolResult::DbusReply, r#"{"reply": null, "signature": ""}"#, "(no reply)");
         golden(
             ToolResult::DbusReply,
             r#"{"reply": true, "signature": "b"}"#,
-            "true
-(reply signature 'b')",
+            "(reply signature 'b')
+true",
         );
         golden(
             ToolResult::DbusReply,
             r#"{"reply": 1.5, "signature": "d"}"#,
-            "1.5
-(reply signature 'd')",
+            "(reply signature 'd')
+1.5",
         );
         golden(
             ToolResult::DbusReply,
             r#"{"reply": [1, "x"], "signature": "is"}"#,
-            r#"[1, "x"]
-(reply signature 'is')"#,
+            r#"(reply signature 'is')
+[1, "x"]"#,
         );
         golden(
             ToolResult::DbusReply,
             r#"{"reply": {"a": [1, 2]}, "signature": "a{sv}"}"#,
-            r#"{"a": [1, 2]}
-(reply signature 'a{sv}')"#,
+            r#"(reply signature 'a{sv}')
+{"a": [1, 2]}"#,
         );
         golden(
             ToolResult::WaylandGlobals,
@@ -2786,20 +2814,20 @@ Image: 640x400 px; scale 0.333333; resource kwin://screenshots/screenshot_202610
         golden(
             ToolResult::DbusReply,
             r#"{"reply": 1e+16, "signature": "d"}"#,
-            "1e+16
-(reply signature 'd')",
+            "(reply signature 'd')
+1e+16",
         );
         golden(
             ToolResult::DbusReply,
             r#"{"reply": -7, "signature": "i"}"#,
-            "-7
-(reply signature 'i')",
+            "(reply signature 'i')
+-7",
         );
         golden(
             ToolResult::DbusReply,
             r#"{"reply": ["é\"\n😀", 1e-07, null, true, {}, {"k": [], "l": 2.0}], "signature": "av"}"#,
-            r#"["\u00e9\"\u007f\n\ud83d\ude00", 1e-07, null, true, {}, {"k": [], "l": 2.0}]
-(reply signature 'av')"#,
+            r#"(reply signature 'av')
+["\u00e9\"\u007f\n\ud83d\ude00", 1e-07, null, true, {}, {"k": [], "l": 2.0}]"#,
         );
     }
 }

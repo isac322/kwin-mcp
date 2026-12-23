@@ -1023,7 +1023,10 @@ auto = "e2e-mcp"
 check = "pytest"
 file = "tests/e2e/test_structured_output.py"
 test = "test_injection_shaped_text_is_data"
-extra_tests = []
+extra_tests = [
+    "tests/e2e/test_hostile_text.py::test_element_strings_stay_in_their_fields",
+    "tests/e2e/test_hostile_text.py::test_action_results_and_refusals_keep_app_strings_in_their_fields",
+]
 slow = false
 
 [items."QA-ELEM-044"]

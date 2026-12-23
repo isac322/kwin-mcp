@@ -46,7 +46,7 @@ use crate::input::abort_waits;
 use crate::models::{CloseConsent, ToolResult, WindowSelector};
 use crate::process::registry;
 use crate::progress::{self, ReportFn};
-use crate::pyfmt::repr_str;
+use crate::pyfmt::{bare_field, repr_str};
 use crate::schema::{self, AppLogParams, Call, Gate};
 
 // -- Server flags ------------------------------------------------------------------------
@@ -716,7 +716,8 @@ impl Server {
         let message = format!(
             "agent-kwin wants to close window {} ({}) on your desktop. Unsaved work in that \
              window may be lost.",
-            target.window_id, target.app_id
+            target.window_id,
+            bare_field(&target.app_id)
         );
         let request = ElicitRequestParams::FormElicitationParams {
             meta: None,

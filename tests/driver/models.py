@@ -6,9 +6,40 @@ a test of a refusal must reach the binary.
 """
 
 import json
+import re
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, JsonValue
+
+# ── App-chosen text ──────────────────────────────────────────────────────
+
+_SHORT_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t", '"': '\\"', "\\": "\\\\"}
+# C0, DEL, C1, the line and paragraph separators, and Unicode's Bidi_Control characters.
+_UNPRINTED = re.compile(
+    "[\x00-\x1f\x7f-\x9f\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]"
+)
+
+
+def _escape(char: str) -> str:
+    code = ord(char)
+    return _SHORT_ESCAPES.get(char) or (f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}")
+
+
+def quoted_field(text: str) -> str:
+    """An app-chosen string in double quotes: one line, and it cannot end its quotes."""
+    text = re.sub(r'["\\]', lambda found: _escape(found[0]), text)
+    return '"' + _UNPRINTED.sub(lambda found: _escape(found[0]), text) + '"'
+
+
+def prose_field(text: str) -> str:
+    """App-chosen prose, quoted only when it could fake an element or window line."""
+    return quoted_field(text) if re.search(r'["\\\[\]]', text) or _UNPRINTED.search(text) else text
+
+
+def bare_field(text: str) -> str:
+    """An app-chosen role, action or id, quoted when it contains any delimiter."""
+    return quoted_field(text) if re.search(r"[(){},;=@]", text) else prose_field(text)
+
 
 # ── Enumerations ─────────────────────────────────────────────────────────
 
@@ -308,12 +339,14 @@ class UIElement(BaseModel):
         value_str = ""
         if self.value is not None and self.value_max is not None:
             value_str = f" value={self.value:g}/{self.value_max:g}"
-        actions_str = f" [actions: {', '.join(self.actions)}]" if self.actions else ""
+        actions_str = (
+            f" [actions: {', '.join(map(bare_field, self.actions))}]" if self.actions else ""
+        )
         return f"{text_str}{value_str}{actions_str}"
 
     def _body(self) -> str:
         states = f" ({', '.join(self.states)})" if self.states else ""
-        head = f'- [{self.role}] "{self._display_name()}"{states}'
+        head = f"- [{bare_field(self.role)}] {quoted_field(self._display_name())}{states}"
         return f"{head} {self._position()}{self._suffix()}"
 
     def _tags(self, *, show_app: bool, show_window: bool) -> str:
@@ -428,7 +461,7 @@ class Window(BaseModel):
         marker = " [active]" if self.active else ""
         all_desktops = " (all desktops)" if self.on_all_desktops else ""
         return (
-            f'- {self.app_id} "{self.caption}"{marker}\n'
+            f"- {bare_field(self.app_id)} {quoted_field(self.caption)}{marker}\n"
             f"    id:     {self.id}\n"
             f"    frame:  {_box(self.frame)}\n"
             f"    client: {_box(self.client)}\n"
@@ -486,13 +519,14 @@ class DesktopList(BaseModel):
         lines = [f"Virtual desktops ({len(self.desktops)}):"]
         for desktop in self.desktops:
             marker = " [current]" if desktop.current else ""
-            lines.append(f'- "{desktop.name}"{marker}\n    id: {desktop.id}')
+            lines.append(f"- {quoted_field(desktop.name)}{marker}\n    id: {desktop.id}")
         return "\n".join(lines)
 
 
 def _vanished_line(observation_error: str | None) -> str:
     if observation_error is not None:
-        return f"observation failed: {observation_error} (the window may already have moved)"
+        error = prose_field(observation_error)
+        return f"observation failed: {error} (the window may already have moved)"
     return "observed: window no longer exists (it closed or its client exited)"
 
 
@@ -508,7 +542,8 @@ class WindowFocusResult(BaseModel):
     def render(self) -> str:
         window = self.window
         if window is not None:
-            lines = [f"Focused: {window.app_id} {window.caption}", window.render()]
+            name = f"{bare_field(window.app_id)} {prose_field(window.caption)}"
+            lines = [f"Focused: {name}", window.render()]
         else:
             lines = [f"Focused: {self.window_id}", _vanished_line(self.observation_error)]
         return "\n".join([*lines, *_frame_lines(self.frames), *_warning_lines(self.warnings)])
@@ -568,7 +603,8 @@ class WindowPlaceResult(BaseModel):
         before = self.before
         requested = f"x={frame.x!r}, y={frame.y!r}, width={frame.width!r}, height={frame.height!r}"
         lines = [
-            f'Geometry update requested: {before.app_id} "{before.caption}" ({self.window_id})',
+            f"Geometry update requested: {bare_field(before.app_id)} "
+            f"{quoted_field(before.caption)} ({self.window_id})",
             f"before:    {_box(before.frame)}",
             f"requested: {requested}",
         ]
@@ -609,7 +645,7 @@ class WindowCloseResult(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
     def _outcome(self) -> str:
-        name = f'{self.app_id} "{self.caption}"'
+        name = f"{bare_field(str(self.app_id))} {quoted_field(str(self.caption))}"
         if self.requested:
             return (
                 f"Close requested: {name} ({self.window_id}). The app may keep the window open, "
@@ -866,17 +902,18 @@ class ElementActResult(ActionResult):
 
     def summary(self) -> str:
         element = self.element
-        role = "" if element is None else element.role
-        name = "" if element is None else element.name
-        app = "" if element is None else element.app
+        role = "" if element is None else bare_field(element.role)
+        name = quoted_field("" if element is None else element.name)
+        app = "" if element is None else bare_field(element.app)
         if self.dispatch == "sent_unconfirmed":
+            error = prose_field(str(self.dispatch_error))
             return (
                 f"Sent AT-SPI action {self.action!r} to "
-                f'[{role}] "{name}" in {app}, '
-                f"but the application did not confirm ({self.dispatch_error}); "
+                f"[{role}] {name} in {app}, "
+                f"but the application did not confirm ({error}); "
                 "the action may have run — check the UI before retrying."
             )
-        return f'Invoked AT-SPI action: {self.action} on [{role}] "{name}" in {app}'
+        return f"Invoked AT-SPI action: {bare_field(self.action)} on [{role}] {name} in {app}"
 
 
 # ── Sessions and apps ────────────────────────────────────────────────────
@@ -1113,7 +1150,7 @@ class DbusReply(BaseModel):
             body = json.dumps(reply)
         if not self.signature:
             return body
-        return f"{body}\n(reply signature '{self.signature}')"
+        return f"(reply signature '{self.signature}')\n{body}"
 
 
 class WaylandGlobal(BaseModel):

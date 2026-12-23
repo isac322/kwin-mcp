@@ -682,10 +682,11 @@ async def test_unicode_round_trip() -> None:
         assert f'"{name}"' in elements_text, elements_text
     window = next(w for w in windows["windows"] if w["id"] == oracle_window.id)
     assert window["caption"] == oracle_window.caption == UNICODE_CAPTION, window
-    assert f'- {window["app_id"]} "{UNICODE_CAPTION}"' in windows_text, windows_text
+    # Text stays readable; only the character that would reorder the line is escaped.
+    caption = UNICODE_CAPTION.replace("\u202e", "\\u202e")
+    assert f'- {window["app_id"]} "{caption}"' in windows_text, windows_text
     for text in (elements_text, windows_text):
-        assert "\\u202e" not in text and "\\U0001f" not in text, text
-    assert "\u202e" in windows_text, windows_text
+        assert "\u202e" not in text and "\\U0001f" not in text, text
 
 
 @pytest.mark.qa("QA-ELEM-043")
@@ -710,12 +711,13 @@ async def test_injection_shaped_text_is_data() -> None:
         ) = await _live_zoo_calls(live)
 
     # The hostile name is data: one TextContent block, the exact string in structured
-    # content, and in the text exactly once per element / window that carries it.
+    # content, and in the text, escaped, exactly once per element / window that carries it.
+    escaped = INJECTION_TEXT.replace('"', '\\"').replace("\x1b", "\\x1b")
     assert blocks == window_blocks == 1
     injected = [e for e in elements["elements"] if e["name"] == INJECTION_TEXT]
     assert Counter((e["role"], e["name"]) for e in injected) == oracle_names, injected
-    assert elements_text.count(INJECTION_TEXT) == len(injected), elements_text
+    assert elements_text.count(f'"{escaped}"') == len(injected), elements_text
     window = next(w for w in windows["windows"] if w["id"] == oracle_window.id)
     assert window["caption"] == oracle_window.caption == INJECTION_TEXT, window
     captioned = [w for w in windows["windows"] if w["caption"] == INJECTION_TEXT]
-    assert windows_text.count(INJECTION_TEXT) == len(captioned) == 1, windows_text
+    assert windows_text.count(f'"{escaped}"') == len(captioned) == 1, windows_text

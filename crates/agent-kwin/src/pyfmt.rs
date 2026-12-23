@@ -1,5 +1,8 @@
 //! Python's text formatting. The tools' texts were defined by Python's `repr`, `str`, `:g` and
-//! `json.dumps`, and clients keep seeing exactly those bytes.
+//! `json.dumps`, and clients keep seeing exactly those bytes. Strings that apps choose go through
+//! [`quoted_field`], [`bare_field`] or [`prose_field`] instead, so none can pass for server output.
+
+use std::borrow::Cow;
 
 use serde_json::{Number, Value};
 use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
@@ -30,18 +33,82 @@ pub fn repr_str(text: &str) -> String {
                 out.push(c);
             }
             c if is_printable(c) => out.push(c),
-            c => {
-                let code = u32::from(c);
-                out.push_str(&match code {
-                    0..=0xff => format!("\\x{code:02x}"),
-                    0x100..=0xffff => format!("\\u{code:04x}"),
-                    _ => format!("\\U{code:08x}"),
-                });
-            }
+            c => push_code_escape(&mut out, c),
         }
     }
     out.push(quote);
     out
+}
+
+fn push_code_escape(out: &mut String, c: char) {
+    let code = u32::from(c);
+    out.push_str(&match code {
+        0..=0xff => format!("\\x{code:02x}"),
+        0x100..=0xffff => format!("\\u{code:04x}"),
+        _ => format!("\\U{code:08x}"),
+    });
+}
+
+/// An app-chosen string between double quotes, on one line and unable to end its own quotes.
+///
+/// Escapes only what could fake structure or reorder the line. Everything else, such as emoji
+/// joiners and no-break spaces, stays readable, unlike in [`repr_str`].
+pub fn quoted_field(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '"' | '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if breaks_line(c) => push_code_escape(&mut out, c),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// An app-chosen string printed without quotes, such as a role, an action or an app id. One that
+/// contains a delimiter of the surrounding text becomes a [`quoted_field`].
+pub fn bare_field(text: &str) -> Cow<'_, str> {
+    quoted_if(text, |c| matches!(c, '(' | ')' | '{' | '}' | ',' | ';' | '=' | '@'))
+}
+
+/// Comma-separated [`bare_field`]s.
+pub fn bare_list(names: &[String]) -> String {
+    let names: Vec<_> = names.iter().map(|name| bare_field(name)).collect();
+    names.join(", ")
+}
+
+/// App-chosen prose, such as an error message. Unlike in a [`bare_field`], ordinary punctuation
+/// stays bare; only what an element or window line is made of makes it a [`quoted_field`].
+pub fn prose_field(text: &str) -> Cow<'_, str> {
+    quoted_if(text, |_| false)
+}
+
+fn quoted_if(text: &str, is_delimiter: impl Fn(char) -> bool) -> Cow<'_, str> {
+    let unsafe_char = |c| matches!(c, '"' | '\\' | '[' | ']') || breaks_line(c) || is_delimiter(c);
+    if text.contains(unsafe_char) { Cow::Owned(quoted_field(text)) } else { Cow::Borrowed(text) }
+}
+
+/// Control characters, line separators and the characters that reorder the text around them.
+fn breaks_line(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{2028}'
+                | '\u{2029}'
+                | '\u{61c}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+        )
 }
 
 /// `repr(list[str])`.
@@ -197,6 +264,39 @@ mod tests {
             ("e\u{301}", "'e\u{301}'"),
         ] {
             assert_eq!(repr_str(text), expected);
+        }
+    }
+
+    #[test]
+    fn quoted_fields_stay_on_one_line_between_their_quotes() {
+        for (text, expected) in [
+            ("", r#""""#),
+            ("Datei öffnen… (1)", r#""Datei öffnen… (1)""#),
+            ("👨\u{200d}👩 a\u{a0}b", "\"👨\u{200d}👩 a\u{a0}b\""),
+            ("a\n- [button] \"b\"", r#""a\n- [button] \"b\"""#),
+            (r#"\""#, r#""\\\"""#),
+            ("\r\t\u{1b}\u{85}\u{2028}\u{2029}", r#""\r\t\x1b\x85\u2028\u2029""#),
+            ("\u{61c}\u{200f}\u{202e}\u{2066}", r#""\u061c\u200f\u202e\u2066""#),
+        ] {
+            assert_eq!(quoted_field(text), expected);
+        }
+    }
+
+    #[test]
+    fn bare_and_prose_fields_are_quoted_only_when_they_could_fake_structure() {
+        for text in
+            ["", "org.kde.kate", "push button", "window-zoo", "Öffnen — 日本語", "it's: a/b"]
+        {
+            assert!(matches!(bare_field(text), Cow::Borrowed(_)), "{text}");
+            assert_eq!(bare_field(text), text);
+        }
+        for text in ["a, b", "a (b)", "a; b", "{id}", "a=b", "a @ b"] {
+            assert_eq!(bare_field(text), quoted_field(text));
+            assert_eq!(prose_field(text), text);
+        }
+        for text in ["a]", "[a", "a\"b", "a\\b", "a\nb", "a\u{2029}b", "a\u{202e}b"] {
+            assert_eq!(bare_field(text), quoted_field(text));
+            assert_eq!(prose_field(text), quoted_field(text));
         }
     }
 

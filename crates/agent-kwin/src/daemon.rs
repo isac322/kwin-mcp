@@ -33,6 +33,7 @@ use crate::engine::Engine;
 use crate::error::{Error, Result};
 use crate::mcp::EngineThread;
 use crate::models::{CloseConsent, WindowSelector};
+use crate::pyfmt::bare_field;
 use crate::schema::{self, Call};
 
 pub const DEFAULT_SESSION: &str = "default";
@@ -155,7 +156,8 @@ fn try_call(engine: &mut Engine, request: &Request) -> Result<Reply> {
                     let question = format!(
                         "agent-kwin wants to close window {} ({}) on your desktop. \
                          Unsaved work in that window may be lost.",
-                        target.window_id, target.app_id
+                        target.window_id,
+                        bare_field(&target.app_id)
                     );
                     return Ok(Reply::Confirm { ok: false, question, window_id: target.window_id });
                 }

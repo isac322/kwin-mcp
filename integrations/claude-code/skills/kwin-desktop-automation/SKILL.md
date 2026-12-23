@@ -1,6 +1,6 @@
 ---
 name: kwin-desktop-automation
-description: Use when the user asks to launch, click, type, screenshot, or otherwise drive a Linux KDE Plasma / Wayland desktop app through the kwin-mcp MCP server. Trigger when kwin-mcp tools are available and the task involves desktop GUI automation, end-to-end GUI testing, kiosk / embedded device control, or live KDE Plasma session interaction. Teaches session-mode selection (virtual vs live), the observe-act-verify loop, element refs and element_act vs screen capture tradeoffs, US-QWERTY vs Unicode typing, held input, and platform pitfalls (global logical coordinates, QMenu invisibility, EIS edge limits, clipboard opt-in).
+description: Use when the user asks to launch, click, type, screenshot, or otherwise drive a Linux KDE Plasma / Wayland desktop app through the kwin-mcp MCP server. Trigger when kwin-mcp tools are available and the task involves desktop GUI automation, end-to-end GUI testing, kiosk / embedded device control, or live KDE Plasma session interaction. Teaches session-mode selection (virtual vs live), the observe-act-verify loop, element refs and element_act vs screen capture tradeoffs, ASCII vs Unicode typing, held input, and platform pitfalls (global logical coordinates, QMenu invisibility, EIS edge limits, clipboard opt-in).
 ---
 
 # kwin-desktop-automation
@@ -77,9 +77,9 @@ Pick the cheapest tool that answers the question. Do not start with `screen_capt
 
 **Typing:**
 
-- `keyboard_type(text)` (method `keys`) is **US-QWERTY only**: letters, digits, ASCII punctuation, space, tab, and newline. Text containing any other character (non-ASCII, `\r`, other control characters) is rejected before anything is typed, with an error naming the characters.
-- `keyboard_type(text, method="unicode")` for Korean / CJK / emoji / any non-ASCII. It tries a virtual keyboard first; when the compositor does not offer one (KWin normally does not), it pastes through a built-in temporary clipboard owner and then restores the previous clipboard in every format. The paste chord follows the focused window: Ctrl+Shift+V in terminals known to paste on it (Konsole, GNOME Terminal, kitty, foot, st, and others), Ctrl+V elsewhere. An error means the clipboard could not be taken, nothing read the text after the paste chord, or the restore failed: verify the target field before retrying. Recognized terminals without a clipboard paste chord (xterm, urxvt) and windows KWin cannot identify fail without any key being pressed; an unrecognized terminal still gets Ctrl+V; type ASCII with method `keys` there. Text over 1 MiB of UTF-8 or containing NUL is rejected.
-- `keyboard_press(keys="ctrl+s")` for one key or chord.
+- `keyboard_type(text)` (method `keys`) is **ASCII only**: letters, digits, ASCII punctuation, space, tab, and newline. Any other character (non-ASCII, `\r`, other control characters), and on a live desktop one the active keyboard layout has no key for, is rejected before anything is typed, with an error naming the characters. If the layout changes while typing, the error says how many characters were typed.
+- `keyboard_type(text, method="unicode")` for Korean / CJK / emoji / any non-ASCII. It tries a virtual keyboard first; when the compositor does not offer one (KWin normally does not), it pastes through a built-in temporary clipboard owner and then restores the previous clipboard in every format. The paste chord follows the focused window: Ctrl+Shift+V in terminals known to paste on it (Konsole, GNOME Terminal, kitty, foot, st, and others), Ctrl+V elsewhere (Shift+Insert when the keyboard layout has no usable V key). An error means the clipboard could not be taken, nothing read the text after the paste chord, or the restore failed: verify the target field before retrying. Recognized terminals without a clipboard paste chord (xterm, urxvt) and windows KWin cannot identify fail without any key being pressed; an unrecognized terminal still gets Ctrl+V; type ASCII with method `keys` there. Text over 1 MiB of UTF-8 or containing NUL is rejected.
+- `keyboard_press(keys="ctrl+s")` for one key or chord. A shifted symbol adds shift (`"?"` is `"shift+/"`), `"plus"` is `+`, and letters ignore case (`"A"` is `"a"`).
 
 Branch typing by string content — never assume the input is ASCII.
 
@@ -98,7 +98,7 @@ For animation-heavy or transient UI, pass `capture={"delays_ms": [0, 100, 300]}`
 These are properties of the Wayland / AT-SPI2 / EIS stack, not bugs. Know them or get burned.
 
 - **Failures come back as tool errors.** Invalid or unknown arguments, refusals (session already running, clipboard disabled), missing or ambiguous targets, and failed operations are reported with `isError: true` (`Error executing tool <name>: ...`). The second line of the message is the remedy; follow it. An empty `element_query` or `window_list`, an `element_query` wait that timed out, a `window_close` refusal, and an unconfirmed action are normal results that say so.
-- **`keyboard_type` is US QWERTY only by default.** Non-ASCII text needs `method="unicode"`; method `keys` rejects it as an error without typing anything. Always check the input.
+- **`keyboard_type` is ASCII only by default.** Non-ASCII text needs `method="unicode"`; method `keys` rejects it as an error without typing anything. Always check the input.
 - **Clipboard tools are opt-in on virtual sessions.** Pass `enable_clipboard=true` to `session_start` before calling `clipboard_read` / `clipboard_write`. Live sessions always have clipboard.
 - **`keyboard_type(method="unicode")` can briefly expose the text on the clipboard.** Klipper keeps it out of history, but clipboard managers that ignore KDE's secret hint can record it, and Wayland cannot tell which client read it. Restoring the previous clipboard is best-effort: a copy made at the same moment can be overwritten. `clipboard_write` is different — its text intentionally stays on the clipboard.
 - **Element coordinates require a visible current-desktop window.** A rectangle is published only when AT-SPI reports both `visible` and `showing` and KWin places the element's window on the current virtual desktop (or all desktops). Hidden menu rows and off-desktop elements stay queryable and keep their actions, but report `@ unavailable (not-showing)`, `@ unavailable (not-visible)`, or `@ unavailable (inactive-desktop)`. Missing desktop metadata gives `@ unavailable (desktop-unavailable)`. Never click a guessed position; use `element_act` for the semantic action.
@@ -136,7 +136,7 @@ These are properties of the Wayland / AT-SPI2 / EIS stack, not bugs. Know them o
 
 **"Type non-ASCII Unicode text into the active text field"**:
 1. (Session already open.)
-2. `keyboard_type(text="...", method="unicode")` — pass any non-ASCII text (CJK, accented characters, symbols, or emoji) with `method="unicode"`; the default `keys` method is US-QWERTY only and rejects non-ASCII characters.
+2. `keyboard_type(text="...", method="unicode")` — pass any non-ASCII text (CJK, accented characters, symbols, or emoji) with `method="unicode"`; the default `keys` method is ASCII only and rejects non-ASCII characters.
 
 **"Find what currently has focus"**:
 1. `element_query(locator={"states": ["focused"]})`.

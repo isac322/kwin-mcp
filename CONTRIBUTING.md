@@ -217,7 +217,7 @@ crates/agent-kwin/               # The program: MCP server, one-shot commands, R
         +-- deps.rs              # External programs and the packages that provide them
         +-- a11y.rs              # AT-SPI2 client: queries, waits, refs and actions
         +-- spoken_name.rs       # Unicode normalization and spoken accessible-name matching
-        +-- input.rs             # Pointer, keyboard and touch gestures, and the held-input state (over eis.rs, keymap.rs)
+        +-- input.rs             # Pointer, keyboard and touch gestures, and the held-input state (over eis.rs, keymap.rs, layout.rs)
         +-- clipboard.rs         # Native Wayland clipboard, paste helper and virtual keyboard
         +-- kwin.rs              # Windows, virtual desktops and outputs via KWin scripting
         +-- screenshot.rs        # ScreenShot2, Spectacle and X11 capture (over topology.rs, x11.rs)

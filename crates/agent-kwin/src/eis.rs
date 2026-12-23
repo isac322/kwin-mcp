@@ -4,8 +4,11 @@
 //! bypasses the XDG RemoteDesktop portal, which requires user authorization.
 
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use reis::handshake::EiHandshaker;
@@ -15,11 +18,17 @@ use rustix::time::{ClockId, clock_gettime};
 
 use crate::bus::{Bus, BusError};
 use crate::error::{Error, Result};
+use crate::layout::{Keymap, Layout};
 
 const EIS_SERVICE: &str = "org.kde.KWin";
 const EIS_PATH: &str = "/org/kde/KWin/EIS/RemoteDesktop";
 const EIS_INTERFACE: &str = "org.kde.KWin.EIS.RemoteDesktop";
 const DBUS_TIMEOUT: Duration = Duration::from_secs(25);
+
+const LAYOUTS_PATH: &str = "/Layouts";
+const LAYOUTS_INTERFACE: &str = "org.kde.KeyboardLayouts";
+/// KWin answers from memory (measured: under 1 ms), and every typed character asks.
+const LAYOUTS_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// `connectToEIS` capabilities: pointer, absolute pointer, keyboard, touch, scroll, button.
 const CONNECT_CAPABILITIES: i32 = 0b11_1111;
@@ -87,6 +96,8 @@ pub trait InputClient: Send {
     fn pointer_scroll_discrete(&mut self, dx: i32, dy: i32) -> Result<()>;
     fn pointer_scroll_stop(&mut self) -> Result<()>;
     fn keyboard_key(&mut self, keycode: u32, pressed: bool) -> Result<()>;
+    /// The keyboard layout KWin reads the next key with.
+    fn layout(&mut self) -> Result<Layout>;
     /// Start a new touch and return its ID.
     fn touch_down(&mut self, x: f64, y: f64) -> Result<u32>;
     fn touch_move(&mut self, touch_id: u32, x: f64, y: f64) -> Result<()>;
@@ -118,6 +129,10 @@ struct Device {
     button: Option<ei::Button>,
     scroll: Option<ei::Scroll>,
     keyboard: Option<ei::Keyboard>,
+    /// The keymap KWin reads this keyboard's keys with, as the file and size it sent.
+    keymap_file: Option<(File, u32)>,
+    /// The parsed keymap, once a key depended on it.
+    keymap: Option<Arc<Keymap>>,
     touchscreen: Option<ei::Touchscreen>,
     regions: Vec<Region>,
     /// KWin drops events of a device that was not resumed and then started.
@@ -134,6 +149,8 @@ impl Device {
             button: None,
             scroll: None,
             keyboard: None,
+            keymap_file: None,
+            keymap: None,
             touchscreen: None,
             regions: Vec::new(),
             emulating: false,
@@ -155,6 +172,22 @@ impl Device {
     /// Whether the device can reach the point; the protocol forbids sending any other.
     fn reaches(&self, x: f64, y: f64) -> bool {
         self.regions.is_empty() || self.regions.iter().any(|region| region.contains(x, y))
+    }
+
+    fn keymap(&mut self) -> Result<Arc<Keymap>> {
+        if let Some(keymap) = &self.keymap {
+            return Ok(Arc::clone(keymap));
+        }
+        let Some((file, size)) = &self.keymap_file else {
+            return Err(Error::runtime(
+                "Cannot read the desktop's keyboard layout: KWin sent no keymap",
+            ));
+        };
+        let mut text = vec![0; *size as usize];
+        file.read_exact_at(&mut text, 0)?;
+        let keymap = Arc::new(Keymap::parse(&text)?);
+        self.keymap = Some(Arc::clone(&keymap));
+        Ok(keymap)
     }
 
     fn resume_scroll(&mut self, x: bool, y: bool) {
@@ -198,6 +231,8 @@ pub struct EisClient {
     abandoned_touches: Vec<u32>,
     pending_sync: Option<ei::Callback>,
     disconnected: bool,
+    /// Whether the session's keyboard layout is pinned to US, so that no keymap is needed.
+    us_layout: bool,
 }
 
 fn connect_to_eis(bus: &Bus) -> Result<(zbus::OwnedFd, i32), BusError> {
@@ -220,15 +255,18 @@ fn now_us() -> u64 {
 }
 
 impl EisClient {
-    /// Connect to KWin's EIS and negotiate devices.
-    pub fn new(dbus_address: &str) -> Result<Self> {
+    /// Connect to KWin's EIS and negotiate devices. `us_layout` says that the session's keyboard
+    /// layout is pinned to US.
+    pub fn new(dbus_address: &str, us_layout: bool) -> Result<Self> {
         let bus = Bus::connect(dbus_address, DBUS_TIMEOUT)
             .map_err(|error| Error::runtime(error.to_string()))?;
         // KWin only exposes the interface when it supports remote input; callers treat this
         // failure as "no input backend".
         let (fd, cookie) = connect_to_eis(&bus)
             .map_err(|error| Error::runtime(format!("KWin EIS interface unavailable: {error}")))?;
-        Self::over(UnixStream::from(OwnedFd::from(fd)), Some((bus, cookie)))
+        let mut client = Self::over(UnixStream::from(OwnedFd::from(fd)), Some((bus, cookie)))?;
+        client.us_layout = us_layout;
+        Ok(client)
     }
 
     /// Negotiate over `socket`. Any failure drops the client, which disconnects `remote`.
@@ -249,6 +287,7 @@ impl EisClient {
             abandoned_touches: Vec::new(),
             pending_sync: None,
             disconnected: false,
+            us_layout: false,
         };
         let context = ei::Context::new(socket)
             .map_err(|error| Error::runtime(format!("EIS socket setup failed: {error}")))?;
@@ -375,9 +414,23 @@ impl EisClient {
                 _ => {}
             },
             ei::Event::Device(proxy, event) => self.handle_device_event(&proxy, event),
-            ei::Event::Keyboard(_, ei::keyboard::Event::Modifiers { serial, .. }) => {
-                self.serial = serial;
-            }
+            ei::Event::Keyboard(proxy, event) => match event {
+                ei::keyboard::Event::Keymap {
+                    keymap_type: ei::keyboard::KeymapType::Xkb,
+                    size,
+                    keymap,
+                } => {
+                    let device = self
+                        .devices
+                        .iter_mut()
+                        .find(|device| device.keyboard.as_ref() == Some(&proxy));
+                    if let Some(device) = device {
+                        device.keymap_file = Some((File::from(keymap), size));
+                    }
+                }
+                ei::keyboard::Event::Modifiers { serial, .. } => self.serial = serial,
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -505,6 +558,28 @@ impl EisClient {
             }
             self.drain(remaining);
         }
+    }
+
+    /// The index of the active layout in the keymap.
+    ///
+    /// The EIS modifiers event names it too, but KWin 6.3 does not send that event and no version
+    /// sends it on connect.
+    fn active_group(&self, group_count: usize) -> Result<usize> {
+        let unknown = |reason: String| {
+            Error::runtime(format!(
+                "Cannot tell which of the desktop's {group_count} keyboard layouts is active: {reason}"
+            ))
+        };
+        let Some((bus, _)) = &self.remote else {
+            return Err(unknown("KWin's D-Bus connection is closed".to_owned()));
+        };
+        let reply = bus
+            .call(EIS_SERVICE, LAYOUTS_PATH, LAYOUTS_INTERFACE, "getLayout", &(), LAYOUTS_TIMEOUT)
+            .map_err(|error| unknown(error.to_string()))?;
+        let group: u32 = reply.body().deserialize().map_err(|error| unknown(error.to_string()))?;
+        Some(group as usize)
+            .filter(|group| *group < group_count)
+            .ok_or_else(|| unknown(format!("KWin reported number {group}")))
     }
 
     /// Run `emit` on the device and frame what it sent; it returns whether it sent anything.
@@ -651,6 +726,28 @@ impl InputClient for EisClient {
             keyboard.key(keycode, state);
             true
         })
+    }
+
+    fn layout(&mut self) -> Result<Layout> {
+        if self.us_layout {
+            return Ok(Layout::Us);
+        }
+        loop {
+            let index = self.live_device(Role::Keyboard)?;
+            let device = &mut self.devices[index];
+            let proxy = device.proxy.clone();
+            let keymap = device.keymap()?;
+            let group = match keymap.group_count() {
+                1 => 0,
+                count => self.active_group(count)?,
+            };
+            // A reconfigure during the query replaces the device: the group is then an index into
+            // the new keymap.
+            self.drain(Duration::ZERO);
+            if self.slots[Role::Keyboard as usize].as_ref() == Some(&proxy) {
+                return Ok(Layout::Desktop { keymap, group });
+            }
+        }
     }
 
     fn touch_down(&mut self, x: f64, y: f64) -> Result<u32> {

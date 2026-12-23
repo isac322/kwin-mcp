@@ -1,4 +1,5 @@
-//! Programs that have no library equivalent, and what to install when one is missing.
+//! What is looked up at run time, and what to install when it is missing: programs that have no
+//! library equivalent, and libraries that are not linked.
 
 use std::env;
 use std::os::unix::fs::PermissionsExt;
@@ -16,6 +17,7 @@ const PROGRAMS: &[Program] = &[
     Program { name: "kwin_wayland", arch: "kwin", debian: "kwin-wayland" },
     Program { name: "dbus-daemon", arch: "dbus", debian: "dbus-daemon" },
     Program { name: "spectacle", arch: "spectacle", debian: "kde-spectacle" },
+    Program { name: "libxkbcommon", arch: "libxkbcommon", debian: "libxkbcommon0" },
 ];
 
 /// The executable `name` on `PATH`, if any.
@@ -25,7 +27,7 @@ pub fn find(name: &str) -> Option<PathBuf> {
     })
 }
 
-/// The error for a program that is not installed.
+/// The error for a program or library that is not installed.
 pub fn missing(name: &str) -> Error {
     match PROGRAMS.iter().find(|program| program.name == name) {
         Some(Program { arch, debian, .. }) => Error::Runtime(format!(

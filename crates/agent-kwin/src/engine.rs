@@ -19,7 +19,7 @@ use crate::clipboard;
 use crate::dbus_call;
 use crate::error::{Error, Result};
 use crate::input::{EIS_DISCONNECTED_WARNING, InputBackend};
-use crate::keymap::{check_typeable, chord_keycodes, modifier_keycodes, text_keycodes};
+use crate::keymap::{Chord, check_typeable, modifier_keycodes};
 use crate::kwin::{
     DesktopRefusal, GeometryReply, KWin, SetDesktopReply, select_one, select_windows,
     window_from_kwin,
@@ -370,7 +370,8 @@ impl Engine {
         self.session = Some(session);
         self.clipboard_enabled = enable_clipboard;
         self.retention = retention;
-        self.connect_input(&dbus_address, &mut warnings);
+        // Virtual sessions pin KWin's keymap to US.
+        self.connect_input(&dbus_address, true, &mut warnings);
         // The supervisor switches IsEnabled on; report what the bus actually says, so a failed
         // switch is not claimed as "on" (its own warning is already in the startup warnings).
         self.accessibility = if warnings.iter().any(|w| w.contains(A11Y_ACTIVATION_FAILED)) {
@@ -395,8 +396,8 @@ impl Engine {
         self.describe_session()
     }
 
-    fn connect_input(&mut self, dbus_address: &str, warnings: &mut Vec<String>) {
-        match InputBackend::new(dbus_address) {
+    fn connect_input(&mut self, dbus_address: &str, us_layout: bool, warnings: &mut Vec<String>) {
+        match InputBackend::new(dbus_address, us_layout) {
             Ok(input) => self.input = Some(input),
             Err(error) => warnings.push(format!("No input backend available ({error})")),
         }
@@ -453,7 +454,7 @@ impl Engine {
             retention,
         );
         let mut warnings = leftovers;
-        self.connect_input(&dbus_address, &mut warnings);
+        self.connect_input(&dbus_address, false, &mut warnings);
         self.accessibility =
             live_accessibility(&mut session, &dbus_address, enable_accessibility, &mut warnings);
         self.session = Some(session);
@@ -990,18 +991,17 @@ impl Engine {
     /// Press and release one key or chord, e.g. `Return` or `ctrl+shift+t`.
     fn keyboard_press(&mut self, params: KeyboardPressParams) -> Result<KeyboardPressResult> {
         let KeyboardPressParams { keys, capture } = params;
-        let keycodes = chord_keycodes(&keys)?;
+        Chord::parse(&keys)?;
         let warnings = self.input_prologue()?;
         let input = self.require_input()?;
-        input.check_not_held("keyboard_press", &[], &keycodes)?;
-        input.keyboard_key(&keys)?;
+        input.keyboard_key("keyboard_press", &keys)?;
         Ok(KeyboardPressResult {
             action: self.input_epilogue("keyboard_press", None, None, warnings, capture.as_ref()),
             keys,
         })
     }
 
-    /// Insert text at the keyboard focus: per-key US-QWERTY events, or Unicode text.
+    /// Insert text at the keyboard focus: key events on the active keyboard layout, or Unicode text.
     fn keyboard_type(&mut self, params: KeyboardTypeParams) -> Result<KeyboardTypeResult> {
         let KeyboardTypeParams { text, method, capture } = params;
         match method {
@@ -1015,7 +1015,6 @@ impl Engine {
         let route = match method {
             TypeMethod::Keys => {
                 let input = self.require_input()?;
-                input.check_not_held("keyboard_type", &[], &text_keycodes(&text))?;
                 input.keyboard_type(&text)?;
                 "keys".to_owned()
             }
@@ -1039,9 +1038,8 @@ impl Engine {
         // the pty as ^V and alters the next keystroke. A callable keeps the query off the
         // virtual-keyboard route.
         let mut focused_class = || kwin.active_class().ok();
-        let mut before_paste = |input: &mut InputBackend, chord: &str| {
-            input.check_not_held("keyboard_type", &[], &chord_keycodes(chord)?)
-        };
+        let mut before_paste =
+            |input: &mut InputBackend, chord: &str| input.check_chord("keyboard_type", chord);
         let input = self.require_input()?;
         input
             .keyboard_type_unicode(text, &env, &mut focused_class, &mut before_paste)?
@@ -1052,7 +1050,7 @@ impl Engine {
     /// Press or release one key or chord across calls (modifiers first on press).
     fn keyboard_hold(&mut self, params: KeyboardHoldParams) -> Result<KeyboardHoldResult> {
         let KeyboardHoldParams { phase, keys, capture } = params;
-        chord_keycodes(&keys)?;
+        Chord::parse(&keys)?;
         let warnings = self.input_prologue()?;
         let input = self.require_input()?;
         let changed = match phase {

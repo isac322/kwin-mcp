@@ -789,7 +789,7 @@
   {
    "name": "keyboard_type",
    "title": "Type text",
-   "description": "Insert text at the keyboard focus. keys = per-key US-QWERTY events (rejects other characters before sending anything); unicode = virtual keyboard, else a private clipboard paste that restores the previous selection.",
+   "description": "Insert text at the keyboard focus. keys = key events for ASCII text, found on the active keyboard layout (rejects characters it cannot type before sending anything); unicode = virtual keyboard, else a private clipboard paste that restores the previous selection.",
    "annotations": {
     "readOnlyHint": false,
     "destructiveHint": true,
@@ -806,7 +806,7 @@
      "name": "method",
      "required": false,
      "default": "keys",
-     "description": "keys = per-key events, US-QWERTY only (else error: retry method=\"unicode\"); unicode = any text, may paste."
+     "description": "keys = per-key events, ASCII only (else error: retry method=\"unicode\"); unicode = any text, may paste."
     },
     {
      "name": "capture",

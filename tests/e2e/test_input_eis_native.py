@@ -14,7 +14,7 @@ import time
 from typing import TYPE_CHECKING
 
 import pytest
-from input_fakes import CAP_TOUCH, CAPABILITIES, FakeKWin, fake_kwin
+from input_fakes import CAP_TOUCH, CAPABILITIES, FakeKWin, fake_kwin, xkb_keymap
 
 from driver.core import AutomationEngine
 from driver.models import HeldInput, Point
@@ -494,3 +494,38 @@ def test_gestures_keep_their_pace(engine: AutomationEngine, kwin: FakeKWin, name
     for gap, (_, least) in zip(gaps, expected[1:], strict=False):
         assert gap >= 0.9 * least, (gaps, expected)
     assert sum(gaps) <= 3 * sum(least for _, least in expected) + 200, gaps
+
+
+# -- keyboard layout ---------------------------------------------------------
+
+
+@pytest.mark.qa("QA-INP-075")
+@pytest.mark.parametrize(
+    ("layouts", "reason"),
+    [
+        (None, "Cannot read the desktop's keyboard layout: KWin sent no keymap"),
+        # The scripted KWin does not answer which of several layouts is active.
+        ("us,ru", "Cannot tell which of the desktop's 2 keyboard layouts is active: "),
+    ],
+    ids=["no-keymap", "unknown-group"],
+)
+def test_characters_are_refused_when_the_layout_is_unknown(
+    engine: AutomationEngine, scripted: FakeKWin, layouts: str | None, reason: str
+) -> None:
+    scripted.keymap = None if layouts is None else xkb_keymap(layouts)
+    _connect(engine, scripted)
+    refused: list[Tool] = [
+        lambda e: e.keyboard_type("a"),
+        lambda e: e.keyboard_press("ctrl+c"),
+        lambda e: e.keyboard_hold("press", "/"),
+    ]
+    for tool in refused:
+        with pytest.raises(RuntimeError) as excinfo:
+            tool(engine)
+        assert str(excinfo.value).startswith(reason), excinfo.value
+    assert scripted.events("key") == []
+
+    # The same keys on every layout.
+    engine.keyboard_press("ctrl+Return")
+    engine.keyboard_type(" \n")
+    assert [event.value[0] for event in scripted.events("key")] == [29, 28, 28, 29, 57, 57, 28, 28]

@@ -124,7 +124,7 @@ Claude Code will autonomously start an isolated session, launch the app, read th
 
 ### Recommended: install as a plugin
 
-The fastest way to wire kwin-mcp into your editor is to install one of the bundled plugins. Each plugin auto-registers the MCP server **and** ships the `kwin-desktop-automation` skill, which teaches the agent which tool to call when (session-mode selection, the observe → act → verify loop, element refs, US-QWERTY vs Unicode typing, global logical coordinates, held input, and other platform pitfalls).
+The fastest way to wire kwin-mcp into your editor is to install one of the bundled plugins. Each plugin auto-registers the MCP server **and** ships the `kwin-desktop-automation` skill, which teaches the agent which tool to call when (session-mode selection, the observe → act → verify loop, element refs, ASCII vs Unicode typing, global logical coordinates, held input, and other platform pitfalls).
 
 **Claude Code** — install the plugin from the marketplace:
 
@@ -393,9 +393,9 @@ Element rectangles are screen-global logical coordinates only when AT-SPI report
 
 | Tool | Parameters | Description |
 |------|-----------|-------------|
-| `keyboard_press` | `keys`, `capture?=null` | Press and release one key or chord at the keyboard focus, e.g. `Return`, `ctrl+c`, `alt+F4`, `shift+ctrl+z`. Unknown key names are an error. |
-| `keyboard_type` | `text`, `method?="keys"`, `capture?=null` | Insert text at the keyboard focus. `method="keys"` sends per-key US-QWERTY events (letters, digits, ASCII punctuation, space, tab, newline) and rejects any other character before typing anything, with an error that says to retry with `method="unicode"`. `method="unicode"` types any text through a built-in virtual keyboard (reported as `wtype`), or, when the compositor does not offer that protocol, a private clipboard paste whose chord follows the focused window (Ctrl+Shift+V in terminals that paste on it, Ctrl+V elsewhere) and that restores the previous clipboard in every format afterwards; the result's `route` says which was used. Text echoes are capped at 200 characters. |
-| `keyboard_hold` | `phase`, `keys`, `capture?=null` | Press or release one key or chord across calls (modifiers first on press, reverse order on release), e.g. hold `ctrl` while clicking several items. `press` of an already held key sends no event; `release` is always sent. Held keys stay held until released, `session_stop` or server exit, and every result reports them. On a live desktop, release held input before ending your turn. |
+| `keyboard_press` | `keys`, `capture?=null` | Press and release one key or chord at the keyboard focus, e.g. `Return`, `ctrl+c`, `alt+F4`, `shift+ctrl+z`. Unknown key names, and characters without a reliable key on the active keyboard layout, are an error; nothing is sent. |
+| `keyboard_type` | `text`, `method?="keys"`, `capture?=null` | Insert text at the keyboard focus. `method="keys"` sends key events for ASCII text (letters, digits, punctuation, space, tab, newline) on the active keyboard layout and rejects any character it cannot type that way before typing anything, with an error that says to retry with `method="unicode"`. `method="unicode"` types any text through a built-in virtual keyboard (reported as `wtype`), or, when the compositor does not offer that protocol, a private clipboard paste whose chord follows the focused window (Ctrl+Shift+V in terminals that paste on it, Ctrl+V elsewhere, or Shift+Insert when the keyboard layout has no usable V key) and that restores the previous clipboard in every format afterwards; the result's `route` says which was used. Text echoes are capped at 200 characters. |
+| `keyboard_hold` | `phase`, `keys`, `capture?=null` | Press or release one key or chord across calls (modifiers first on press, reverse order on release), e.g. hold `ctrl` while clicking several items. `press` of an already held key sends no event; `release` is always sent, with the keys that were pressed even if the keyboard layout changed since. Held keys stay held until released, `session_stop` or server exit, and every result reports them. On a live desktop, release held input before ending your turn. |
 
 ### Touch Input (3 tools)
 
@@ -530,7 +530,7 @@ Known limits: `SIGKILL` runs no cleanup. The session's supervisor process, its p
 Mouse, keyboard, and touch events are injected through KWin's private `org.kde.KWin.EIS.RemoteDesktop` D-Bus interface. This returns a socket that speaks the EI protocol of `libei` and allows low-level input emulation without requiring the XDG RemoteDesktop portal (which would show a user authorization dialog). The connection uses:
 
 - **Absolute pointer positioning** in KWin's global logical coordinates, the space that window frames, element rectangles, and screenshot pixels (after applying the frame mapping) share
-- **evdev keycodes** with full US QWERTY mapping for keyboard input
+- **evdev keycodes** for keyboard input: a virtual session is pinned to the US layout; on a live desktop the keys come from the keymap KWin sends and the active layout
 - **Smooth drag interpolation** (10+ intermediate steps) for realistic drag operations
 - **EIS touch emulation** for multi-touch gestures (tap, swipe with any number of fingers, pinch)
 
@@ -587,9 +587,10 @@ Firefox, like other apps that check it, exposes an accessibility tree only while
 | **D-Bus** | `dbus-daemon`, the private bus of a virtual session |
 | **AT-SPI2** | `at-spi2-core`, for `element_query` and `element_act` |
 | **Qt Wayland plugin** | Needed by Qt apps such as KCalc to open windows |
+| **libxkbcommon** | Reads the keyboard layout of a live desktop. Every system with KWin has it; a container that only connects to a desktop may not |
 | **Spectacle** (optional) | Screenshot fallback when KWin's ScreenShot2 interface is unavailable |
 
-When `kwin_wayland`, `dbus-daemon` or `spectacle` is needed but missing, the error names the package to install.
+When `kwin_wayland`, `dbus-daemon`, `spectacle` or `libxkbcommon` is needed but missing, the error names the package to install.
 
 ### Installing System Dependencies
 
@@ -688,7 +689,8 @@ The [1.0.0 entry of the CHANGELOG](CHANGELOG.md#100---2026-10-15) has the full t
 
 ## Limitations
 
-- **US QWERTY keyboard layout only** -- `keyboard_type(method="keys")` supports US QWERTY only: letters, digits, ASCII punctuation, space, tab, and newline. Text containing any other character (non-ASCII such as Korean, CJK, or accented letters, `\r`, or other control characters) is rejected before anything is typed, with an error naming the unsupported characters; use `keyboard_type(method="unicode")` for it. Virtual sessions pin the compositor keymap to US, so the host's keyboard layout settings do not change what is typed; a live session attached with `session_connect` keeps the desktop's own keymap, so its active layout must be US for `keyboard_type` and `keyboard_press` to produce the expected characters.
+- **`keyboard_type(method="keys")` types ASCII only** -- Letters, digits, ASCII punctuation, space, tab, and newline. Text containing any other character (non-ASCII such as Korean, CJK, or accented letters, `\r`, or other control characters) is rejected before anything is typed, with an error naming the unsupported characters; use `keyboard_type(method="unicode")` for it. Virtual sessions pin the compositor keymap to US, so the host's keyboard layout settings do not change what is typed.
+- **A live desktop's keyboard layout limits what keys can do** -- On a session attached with `session_connect`, `keyboard_type`, `keyboard_press` and `keyboard_hold` press the keys that have the requested characters on the active layout. A character the layout has no key for (such as `^`, a dead key on a Spanish layout, or a Latin letter on a Russian one) is refused before anything is sent. Shortcut letters (`ctrl+c`) then come from another configured layout, and are refused when none has them. If the layout changes while `keyboard_type` is typing, it stops and says how many characters it typed. Caps Lock and other locked modifiers are not taken into account.
 - **Unicode typing can paste through the clipboard** -- KWin does not offer the virtual-keyboard protocol to ordinary clients, so `keyboard_type(method="unicode")` briefly puts the text on the clipboard, then restores the previous selection and keeps serving it until another copy replaces it, even after `session_stop` disconnects a live session. The restore is best-effort, not atomic: Wayland has no compare-and-swap for the selection, so a copy another client makes at the same moment as the restore can be overwritten. Wayland also does not tell the clipboard owner which client read the text, so a clipboard manager that reads it after the paste chord can be taken for the target app, and any client that read it keeps its copy. The `x-kde-passwordManagerHint` marker keeps the text out of Klipper's history, but clipboard managers that ignore the marker can still record it.
 - **Unicode typing into terminals is limited** -- Terminals do not paste on Ctrl+V, and one that does not bind it passes it to the program as `^V`, which changes the next key (a Return arrives as a literal CR). `keyboard_type(method="unicode")` therefore checks KWin's active window first and sends Ctrl+Shift+V to terminals known to paste on it (Konsole, Yakuake, GNOME Terminal, GNOME Console, kitty, Alacritty, WezTerm, foot, Ghostty, st, Xfce Terminal, Tilix, Terminator). Window classes recognized as terminals but with no clipboard paste chord (xterm and urxvt, whose Shift+Insert pastes the primary selection) and windows KWin cannot identify get an error without any key being pressed; a terminal whose class is not recognized still gets Ctrl+V. Only Konsole is exercised by the test suite; the other chords follow each terminal's documented default bindings, so a remapped paste shortcut breaks delivery there.
 - **KDE Plasma 6+ required** -- Older KDE versions or other Wayland compositors (GNOME, Sway) are not supported.

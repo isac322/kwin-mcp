@@ -3719,3 +3719,39 @@ file = "crates/agent-kwin/src/repl.rs"
 test = "boolean_words_are_case_insensitive"
 extra_tests = []
 slow = false
+
+[items."QA-INP-073"]
+title = "Text and shortcuts on a live desktop with a non-US layout"
+priority = "P0"
+auto = "e2e"
+check = "pytest"
+file = "tests/e2e/test_keyboard_layout.py"
+test = "test_text_and_shortcuts_follow_the_desktop_layout"
+extra_tests = ["tests/e2e/test_keyboard_layout.py::test_select_all_and_undo_reach_kwrite"]
+slow = false
+
+[items."QA-INP-074"]
+title = "Layout switch between calls, under a held key and while typing"
+priority = "P1"
+auto = "e2e"
+check = "pytest"
+file = "tests/e2e/test_keyboard_layout.py"
+test = "test_input_follows_a_layout_switch"
+extra_tests = [
+    "tests/e2e/test_keyboard_layout.py::test_a_layout_switch_while_typing_stops_the_rest",
+]
+slow = false
+
+[items."QA-INP-075"]
+title = "Characters without a reliable key are refused before input"
+priority = "P1"
+auto = "e2e"
+check = "pytest"
+file = "tests/e2e/test_keyboard_layout.py"
+test = "test_a_layout_without_latin_letters"
+extra_tests = [
+    "tests/e2e/test_keyboard_layout.py::test_shortcut_letters_come_from_another_configured_layout",
+    "tests/e2e/test_keyboard_layout.py::test_missing_libxkbcommon_refuses_characters_only",
+    "tests/e2e/test_input_eis_native.py::test_characters_are_refused_when_the_layout_is_unknown",
+]
+slow = false

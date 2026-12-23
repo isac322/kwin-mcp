@@ -55,6 +55,7 @@ wayland-protocols = { version = "0.32", features = ["client", "staging", "unstab
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 x11rb = { version = "0.14", features = ["image", "xfixes"] }
+xkbcommon-dl = "0.4"
 zbus = { version = "6.8", default-features = false, features = ["tokio", "proxy"] }
 
 [dev-dependencies]

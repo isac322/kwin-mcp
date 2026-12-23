@@ -1,9 +1,13 @@
 //! Key names, KeyChord grammar and the US QWERTY character map, all as Linux evdev keycodes.
+//!
+//! A chord names characters as a US keyboard spells them; [`Layout`] says which keys type them.
 
 use crate::error::{Error, Result};
+use crate::layout::{Layout, Stroke};
 use crate::pyfmt::repr_str;
 
 pub(crate) const SHIFT_KEYCODE: u32 = 42;
+pub(crate) const ALTGR_KEYCODE: u32 = 100;
 
 /// The first name of a keycode is its canonical one.
 static MODIFIER_KEYS: [(&str, u32); 6] = [
@@ -67,50 +71,87 @@ fn lookup(table: &[(&str, u32)], name: &str) -> Option<u32> {
     table.iter().find(|(known, _)| *known == name).map(|(_, code)| *code)
 }
 
-/// The keycode that types `character`, and whether it needs shift.
-fn char_key(character: char) -> Option<(u32, bool)> {
-    match character {
-        ' ' => return Some((57, false)),
-        '\t' => return Some((15, false)),
-        '\n' => return Some((28, false)),
-        _ => {}
+/// The US key that types `character`.
+pub(crate) fn us_stroke(character: char) -> Option<Stroke> {
+    let stroke = |code, shift| Some(Stroke { code, shift, altgr: false });
+    if let Some(code) = layout_free_key(character) {
+        return stroke(code, false);
     }
     QWERTY_ROWS.iter().find_map(|(plain, shifted, codes)| {
         let code_in = |row: &str| row.chars().position(|known| known == character);
         code_in(plain)
-            .map(|index| (codes[index], false))
-            .or_else(|| code_in(shifted).map(|index| (codes[index], true)))
+            .and_then(|index| stroke(codes[index], false))
+            .or_else(|| code_in(shifted).and_then(|index| stroke(codes[index], true)))
     })
 }
 
-/// The keycode and shift state of every character of `text`.
-///
-/// The single source of truth for what `keyboard_type` accepts: the error names every character
-/// the key map cannot produce.
-pub(crate) fn text_keys(text: &str) -> Result<Vec<(u32, bool)>> {
-    let mut keys = Vec::with_capacity(text.len());
+/// The key of a character that is typed the same on every layout.
+fn layout_free_key(character: char) -> Option<u32> {
+    match character {
+        ' ' => Some(57),
+        '\t' => Some(15),
+        '\n' => Some(28),
+        _ => None,
+    }
+}
+
+/// The other character on the US key of `character`: `?` for `/`.
+fn us_shifted(character: char) -> Option<char> {
+    QWERTY_ROWS.iter().find_map(|(plain, shifted, _)| {
+        let index = plain.chars().position(|known| known == character)?;
+        shifted.chars().nth(index)
+    })
+}
+
+/// Reject text `keyboard_type` cannot type on any layout, before a session is needed. The error
+/// names every such character.
+pub fn check_typeable(text: &str) -> Result<()> {
+    all_typed(text, us_stroke, "").map(drop)
+}
+
+/// Whether `text` has a character whose key depends on the keyboard layout.
+pub(crate) fn text_needs_layout(text: &str) -> bool {
+    text.chars().any(|character| layout_free_key(character).is_none())
+}
+
+/// The key press of every character of `text`.
+pub(crate) fn text_strokes(text: &str, layout: &Layout) -> Result<Vec<Stroke>> {
+    let stroke = |character| match layout_free_key(character) {
+        Some(_) => us_stroke(character),
+        None => layout.stroke(character),
+    };
+    let place = match layout {
+        Layout::Us => String::new(),
+        Layout::Desktop { .. } => {
+            format!(" with the active keyboard layout ({})", layout.name())
+        }
+    };
+    all_typed(text, stroke, &place)
+}
+
+fn all_typed(
+    text: &str,
+    stroke: impl Fn(char) -> Option<Stroke>,
+    place: &str,
+) -> Result<Vec<Stroke>> {
+    let mut strokes = Vec::with_capacity(text.len());
     let mut unsupported: Vec<char> = Vec::new();
     for character in text.chars() {
-        match char_key(character) {
-            Some(key) => keys.push(key),
+        match stroke(character) {
+            Some(stroke) => strokes.push(stroke),
             None if !unsupported.contains(&character) => unsupported.push(character),
             None => {}
         }
     }
     if unsupported.is_empty() {
-        return Ok(keys);
+        return Ok(strokes);
     }
     let names: Vec<String> =
         unsupported.iter().map(|character| repr_str(&character.to_string())).collect();
     Err(Error::invalid(format!(
-        "keyboard_type cannot type {}.\nRetry with method=\"unicode\".",
+        "keyboard_type cannot type {}{place}.\nRetry with method=\"unicode\".",
         names.join(", ")
     )))
-}
-
-/// Reject text `keyboard_type` cannot type, before any input backend is touched.
-pub fn check_typeable(text: &str) -> Result<()> {
-    text_keys(text).map(drop)
 }
 
 /// The canonical lowercase name of a keycode (`shift`, `return`, `a`).
@@ -128,49 +169,178 @@ pub fn key_name(keycode: u32) -> String {
         .map_or_else(|| format!("keycode {keycode}"), String::from)
 }
 
-/// The keycode of a main key, and whether it needs shift. Letters ignore case like every other
-/// name: `A` is the `a` key.
-fn key_code(name: &str) -> Option<(u32, bool)> {
-    let lower = name.to_lowercase();
-    if let Some(code) = lookup(&SPECIAL_KEYS, &lower) {
-        return Some((code, false));
-    }
-    // `+` separates names, so the character has a name of its own.
-    if lower == "plus" {
-        return char_key('+');
-    }
-    let mut characters = lower.chars();
-    match (characters.next(), characters.next()) {
-        (Some(character), None) => char_key(character),
-        _ => None,
+/// A key to press, with the name `keyboard_hold` reports and releases it by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Press {
+    pub code: u32,
+    pub name: String,
+}
+
+impl Press {
+    fn named(code: u32) -> Self {
+        Self { code, name: key_name(code) }
     }
 }
 
-/// Parse a KeyChord into keycodes: modifiers in chord order, then the main key.
+/// The name of a character in a chord; `+` separates names, so it has a name of its own.
+fn character_name(character: char) -> String {
+    if character == '+' { "plus".to_owned() } else { character.to_string() }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MainKey {
+    /// A chord of modifiers only: the last one is the main key (`ctrl+shift`).
+    Modifier,
+    /// A key that is the same on every layout.
+    Named(u32),
+    Character(char),
+}
+
+/// A parsed KeyChord: modifiers, then the main key.
 ///
-/// Names are `+`-joined and case-insensitive. A chord of modifiers only uses its last modifier as
-/// the main key (`ctrl+shift`). When several non-modifier names are given, the last one is the
-/// main key. A shifted symbol as the main key adds shift (`?` is `shift+/`).
-pub fn chord_keycodes(chord: &str) -> Result<Vec<u32>> {
-    let mut keycodes = Vec::new();
-    let mut main = None;
-    for part in chord.split('+') {
-        let name = part.trim();
-        if let Some(modifier) = lookup(&MODIFIER_KEYS, &name.to_lowercase()) {
-            keycodes.push(modifier);
-        } else if let Some(key) = key_code(name) {
-            main = Some(key);
-        } else {
-            return Err(Error::invalid(format!("Unknown key: {chord}")));
+/// Names are `+`-joined and case-insensitive, letters too: `A` is the `a` key. When several
+/// non-modifier names are given, the last one is the main key. A shifted symbol adds shift: `?` is
+/// `shift+/`, and both mean the character `?`, wherever the layout has it.
+#[derive(Debug)]
+pub struct Chord<'a> {
+    text: &'a str,
+    modifiers: Vec<u32>,
+    main: MainKey,
+}
+
+impl<'a> Chord<'a> {
+    pub fn parse(text: &'a str) -> Result<Self> {
+        let mut modifiers = Vec::new();
+        let mut main = MainKey::Modifier;
+        for part in text.split('+') {
+            let name = part.trim().to_lowercase();
+            let mut characters = name.chars();
+            if let Some(modifier) = lookup(&MODIFIER_KEYS, &name) {
+                modifiers.push(modifier);
+            } else if let Some(code) = lookup(&SPECIAL_KEYS, &name) {
+                main = MainKey::Named(code);
+            } else if name == "plus" {
+                main = MainKey::Character('+');
+            } else if let (Some(character), None) = (characters.next(), characters.next())
+                && us_stroke(character).is_some()
+            {
+                main = MainKey::Character(character);
+            } else {
+                return Err(Error::invalid(format!("Unknown key: {text}")));
+            }
         }
-    }
-    if let Some((code, needs_shift)) = main {
-        if needs_shift && !keycodes.contains(&SHIFT_KEYCODE) {
-            keycodes.push(SHIFT_KEYCODE);
+        if let MainKey::Character(character) = &mut main
+            && !character.is_ascii_alphabetic()
+            && modifiers.contains(&SHIFT_KEYCODE)
+        {
+            *character = us_shifted(*character).unwrap_or(*character);
         }
-        keycodes.push(code);
+        Ok(Self { text, modifiers, main })
     }
-    Ok(keycodes)
+
+    /// Whether the keys to press depend on the keyboard layout.
+    pub fn needs_layout(&self) -> bool {
+        matches!(self.main, MainKey::Character(_))
+    }
+
+    /// The keys to press, modifiers first in chord order. `in_shortcut` says that a held modifier
+    /// already makes this key part of a shortcut.
+    pub fn presses(&self, layout: &Layout, in_shortcut: bool) -> Result<Vec<Press>> {
+        let mut presses: Vec<Press> = self.modifiers.iter().copied().map(Press::named).collect();
+        let character = match self.main {
+            MainKey::Modifier => return Ok(presses),
+            MainKey::Named(code) => {
+                presses.push(Press::named(code));
+                return Ok(presses);
+            }
+            MainKey::Character(character) => character,
+        };
+        let shift = self.modifiers.contains(&SHIFT_KEYCODE);
+        let is_letter = character.is_ascii_alphabetic();
+        if is_letter && (in_shortcut || self.modifiers.iter().any(|code| *code != SHIFT_KEYCODE)) {
+            let code = layout.shortcut_key(character).ok_or_else(|| {
+                Error::invalid(format!(
+                    "Cannot press {}: no configured keyboard layout has a usable '{character}' key \
+                     (active layout: {}).\nAdd a layout with Latin letters to the desktop's keyboard \
+                     settings.",
+                    repr_str(self.text),
+                    layout.name()
+                ))
+            })?;
+            presses.push(Press { code, name: character_name(character) });
+            return Ok(presses);
+        }
+
+        let typed = if is_letter && shift { character.to_ascii_uppercase() } else { character };
+        let stroke = layout.stroke(typed).ok_or_else(|| {
+            Error::invalid(format!(
+                "Cannot press {}: the active keyboard layout ({}) has no key for {}.\n\
+                 Insert the character with keyboard_type(method=\"unicode\").",
+                repr_str(self.text),
+                layout.name(),
+                repr_str(&typed.to_string())
+            ))
+        })?;
+        // The modifiers of the layout replace the shift of the US spelling. Where they differ,
+        // only the character itself names the keys.
+        let spelled = us_stroke(typed).filter(|us| us.modifiers() == stroke.modifiers());
+        let name = spelled.map_or_else(|| character_name(character), |us| key_name(us.code));
+        presses.retain(|press| press.code != SHIFT_KEYCODE || stroke.shift);
+        for code in stroke.modifiers().iter().copied() {
+            if !presses.iter().any(|press| press.code == code) {
+                presses.push(Press::named(code));
+            }
+        }
+        if spelled.is_none() {
+            for press in &mut presses {
+                if stroke.modifiers().contains(&press.code) {
+                    press.name.clone_from(&name);
+                }
+            }
+        }
+        presses.push(Press { code: stroke.code, name });
+        Ok(presses)
+    }
+
+    /// Whether the main key is a symbol that this layout types with another press than US.
+    pub fn is_moved_symbol(&self, layout: &Layout) -> bool {
+        matches!(self.main, MainKey::Character(character)
+            if !character.is_ascii_alphabetic() && layout.stroke(character) != us_stroke(character))
+    }
+
+    /// The keycodes `held` keys were pressed with for this chord, and whether they are all of it.
+    ///
+    /// The layout may have changed since, so the held names decide, not the current keys.
+    pub fn held_keycodes(&self, held: &[Press]) -> (Vec<u32>, bool) {
+        let mut names: Vec<String> = self.modifiers.iter().copied().map(key_name).collect();
+        match self.main {
+            MainKey::Modifier => {}
+            MainKey::Named(code) => names.push(key_name(code)),
+            MainKey::Character(character) => {
+                let own = character_name(character);
+                match us_stroke(character).filter(|us| us.shift) {
+                    None => names.push(own),
+                    Some(us) => {
+                        // The chord may spell the shift out; it belongs to the symbol.
+                        names.retain(|name| *name != key_name(SHIFT_KEYCODE));
+                        if held.iter().any(|press| press.name == own) {
+                            names.push(own);
+                        } else {
+                            names.extend([key_name(SHIFT_KEYCODE), key_name(us.code)]);
+                        }
+                    }
+                }
+            }
+        }
+        let mut complete = true;
+        let mut keycodes = Vec::new();
+        for name in names {
+            let before = keycodes.len();
+            keycodes.extend(held.iter().filter(|press| press.name == name).map(|press| press.code));
+            complete &= keycodes.len() > before;
+        }
+        (keycodes, complete)
+    }
 }
 
 /// Resolve the `modifiers` KeyChord of a pointer gesture.
@@ -185,34 +355,113 @@ pub fn modifier_keycodes(chord: Option<&str>) -> Result<Vec<u32>> {
         .collect()
 }
 
-/// Every distinct keycode `keyboard_type` presses for `text`, including shift when needed.
-///
-/// Characters the key map cannot produce are skipped; [`check_typeable`] rejects them.
-pub fn text_keycodes(text: &str) -> Vec<u32> {
-    let mut keycodes = Vec::new();
-    let mut add = |code| {
-        if !keycodes.contains(&code) {
-            keycodes.push(code);
-        }
-    };
-    for (code, needs_shift) in text.chars().filter_map(char_key) {
-        add(code);
-        if needs_shift {
-            add(SHIFT_KEYCODE);
-        }
-    }
-    keycodes
-}
-
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::input::paste_chord;
+    use crate::layout::Keymap;
 
     const SHIFT: u32 = 42;
     const CTRL: u32 = 29;
     const ALT: u32 = 56;
     const SUPER: u32 = 125;
+
+    fn chord_keycodes(chord: &str) -> Result<Vec<u32>> {
+        let presses = Chord::parse(chord)?.presses(&Layout::Us, false)?;
+        Ok(presses.into_iter().map(|press| press.code).collect())
+    }
+
+    /// The keys of a German keyboard these tests use.
+    fn german() -> Layout {
+        let stroke = |code, shift, altgr| Stroke { code, shift, altgr };
+        let strokes = vec![
+            ('a', stroke(30, false, false)),
+            ('y', stroke(44, false, false)),
+            ('z', stroke(21, false, false)),
+            ('+', stroke(27, false, false)),
+            ('Z', stroke(21, true, false)),
+            ('/', stroke(8, true, false)),
+            ('?', stroke(12, true, false)),
+            ('@', stroke(16, false, true)),
+        ];
+        let keymap = Keymap::from_strokes(vec![("German", strokes)]);
+        Layout::Desktop { keymap: Arc::new(keymap), group: 0 }
+    }
+
+    fn german_presses(chord: &str) -> Vec<Press> {
+        Chord::parse(chord).unwrap().presses(&german(), false).unwrap()
+    }
+
+    #[test]
+    fn a_chord_follows_the_characters_of_the_layout() {
+        let altgr = ALTGR_KEYCODE;
+        let cases: [(&str, &[(u32, &str)]); 9] = [
+            ("ctrl+z", &[(CTRL, "ctrl"), (21, "z")]),
+            ("ctrl+shift+z", &[(CTRL, "ctrl"), (SHIFT, "shift"), (21, "z")]),
+            ("shift+z", &[(SHIFT, "shift"), (21, "z")]),
+            // `?` is on another key but also needs shift there, so it keeps its US spelling.
+            ("shift+/", &[(SHIFT, "shift"), (12, "/")]),
+            ("ctrl+?", &[(CTRL, "ctrl"), (SHIFT, "shift"), (12, "/")]),
+            // Other modifiers than on US: the character names every key it needs.
+            ("/", &[(SHIFT, "/"), (8, "/")]),
+            ("shift+2", &[(altgr, "@"), (16, "@")]),
+            ("ctrl+plus", &[(CTRL, "ctrl"), (27, "plus")]),
+            ("shift+Return", &[(SHIFT, "shift"), (28, "return")]),
+        ];
+        for (chord, expected) in cases {
+            let presses = german_presses(chord);
+            let presses: Vec<_> =
+                presses.iter().map(|press| (press.code, press.name.as_str())).collect();
+            assert_eq!(presses, expected, "{chord}");
+        }
+    }
+
+    #[test]
+    fn held_keys_are_found_by_any_spelling_of_their_chord() {
+        for (pressed, released, complete) in [
+            ("@", "shift+2", true),
+            ("shift+2", "@", true),
+            ("/", "/", true),
+            ("?", "shift+/", true),
+            ("shift+/", "?", true),
+            ("plus", "shift+=", true),
+            ("ctrl+z", "ctrl+z", true),
+            ("ctrl+z", "ctrl+shift+z", false),
+            ("ctrl", "ctrl+z", false),
+        ] {
+            let held = german_presses(pressed);
+            let codes: Vec<u32> = held.iter().map(|press| press.code).collect();
+            let found = Chord::parse(released).unwrap().held_keycodes(&held);
+            assert_eq!(found, (codes, complete), "{pressed} released as {released}");
+        }
+    }
+
+    #[test]
+    fn a_character_without_a_key_is_refused() {
+        let refusal = |chord: &str| {
+            Chord::parse(chord).unwrap().presses(&german(), false).unwrap_err().to_string()
+        };
+        assert_eq!(
+            refusal("ctrl+^"),
+            "Cannot press 'ctrl+^': the active keyboard layout (German) has no key for '^'.\n\
+             Insert the character with keyboard_type(method=\"unicode\")."
+        );
+        assert_eq!(
+            refusal("ctrl+w"),
+            "Cannot press 'ctrl+w': no configured keyboard layout has a usable 'w' key \
+             (active layout: German).\nAdd a layout with Latin letters to the desktop's keyboard \
+             settings."
+        );
+        assert_eq!(
+            text_strokes("a^ `^", &german()),
+            Err(Error::invalid(
+                "keyboard_type cannot type '^', '`' with the active keyboard layout (German).\n\
+                 Retry with method=\"unicode\"."
+            ))
+        );
+    }
 
     #[test]
     fn chord_grammar() {
@@ -308,15 +557,6 @@ mod tests {
             let names: Vec<String> = codes.iter().copied().map(key_name).collect();
             assert_eq!(chord_keycodes(&names.join("+")), Ok(codes));
         }
-    }
-
-    #[test]
-    fn text_keycodes_include_shift_only_for_shifted_characters() {
-        assert_eq!(text_keycodes("ab"), [30, 48]);
-        assert_eq!(text_keycodes("aA"), [30, SHIFT]);
-        assert_eq!(text_keycodes("!"), [2, SHIFT]);
-        assert_eq!(text_keycodes("\n"), [28]);
-        assert!(text_keycodes("é").is_empty());
     }
 
     #[test]

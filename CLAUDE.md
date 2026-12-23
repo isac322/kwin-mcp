@@ -52,7 +52,7 @@ Key files in `crates/agent-kwin/src/`:
 - `screenshot.rs`, `topology.rs`: KWin ScreenShot2, Spectacle and X11 capture, mapped to logical pixels
 - `a11y.rs`, `spoken_name.rs`: AT-SPI2 queries, element refs, actions and name matching
 - `kwin.rs`: Windows, virtual desktops, activation, and output topology via KWin scripting
-- `input.rs`, `eis.rs`, `keymap.rs`: KWin EIS input injection and held-input tracking
+- `input.rs`, `eis.rs`, `keymap.rs`, `layout.rs`: KWin EIS input injection, held-input tracking and keyboard layouts
 - `clipboard.rs`: Wayland clipboard, Unicode paste helper and virtual keyboard
 - `dbus_call.rs`, `dbus_args.rs`: The `dbus_call` tool and its argument parser
 - `service_file.rs`: D-Bus service-file parser for the direct AT-SPI start

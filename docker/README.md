@@ -177,7 +177,8 @@ For each click-option case, including the held click, the input-option matrix ch
 | `test_pointer_scroll.py` | `pointer_scroll`: smooth 15 px per unit, detents, horizontal, `steps`, `capture`, `delta=0` sending nothing. |
 | `test_pointer_drag.py` | `pointer_drag`: KWrite selection, waypoints dwelling in order, `dwell_ms` at `to`, ref endpoints, release in `finally` on error. |
 | `test_pointer_hold.py` | `pointer_hold` press/move/release equal to a manual drag; press on a held button sends nothing; move on an unheld button is a teaching error; release of an untracked button still injects; every result reports `held`. |
-| `test_keyboard_press.py` | `keyboard_press` chord grammar, unknown keys rejected before input, Return/Tab as real keys, `capture`. |
+| `test_keyboard_press.py` | `keyboard_press` chord grammar, shifted symbols, unknown keys rejected before input, Return/Tab as real keys, `capture`. |
+| `test_keyboard_layout.py` | Keyboard input on a live desktop with an es, de, fr, dvorak, intl or ru layout: text, shortcuts, layout switches between calls, under a held key and while typing, refusals before input, and a missing libxkbcommon. |
 | `test_keyboard_type.py` | `keyboard_type`: method `keys` independent of the host layout, non-QWERTY text rejected with the unicode remedy, `route` reported, echo bounds, empty text, progress. |
 | `test_keyboard_hold.py` | `keyboard_hold`: a held `shift` plus a click reports the modifier, a second press sends nothing, reverse-order release, untracked release injects, any key or full chord accepted. |
 | `test_touch.py` | `touch_tap` without moving the pointer, tap hold progress, swipe scrolling KWrite, 2-finger delivery to the probe, 3 to 5 fingers consumed by KWin, pinch direction. |

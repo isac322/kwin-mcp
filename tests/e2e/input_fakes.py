@@ -33,7 +33,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, ClassVar, Final
 
 from gi.repository import Gio, GLib
 
@@ -131,6 +131,9 @@ def _load_libeis() -> ctypes.CDLL:
         "eis_device_new_region": (ptr, [ptr]),
         "eis_region_set_size": (None, [ptr, u32, u32]),
         "eis_region_add": (None, [ptr]),
+        "eis_device_new_keymap": (ptr, [ptr, ctypes.c_int, ctypes.c_int, ctypes.c_size_t]),
+        "eis_keymap_add": (None, [ptr]),
+        "eis_keymap_unref": (ptr, [ptr]),
         "eis_device_add": (None, [ptr]),
         "eis_device_remove": (None, [ptr]),
         "eis_device_pause": (None, [ptr]),
@@ -141,6 +144,39 @@ def _load_libeis() -> ctypes.CDLL:
         function = getattr(lib, name)
         function.restype, function.argtypes = result, arguments
     return lib
+
+
+class _RuleNames(ctypes.Structure):
+    _fields_: ClassVar = [
+        (name, ctypes.c_char_p) for name in ("rules", "model", "layout", "variant", "options")
+    ]
+
+
+def xkb_keymap(layouts: str) -> bytes:
+    """The keymap of an XKB layout list (``"us,ru"``), as KWin serializes it."""
+    lib = ctypes.CDLL("libxkbcommon.so.0")
+    ptr = ctypes.c_void_p
+    signatures: dict[str, tuple[Any, list[Any]]] = {
+        "xkb_context_new": (ptr, [ctypes.c_int]),
+        "xkb_context_unref": (None, [ptr]),
+        "xkb_keymap_new_from_names": (ptr, [ptr, ptr, ctypes.c_int]),
+        "xkb_keymap_get_as_string": (ptr, [ptr, ctypes.c_int]),
+        "xkb_keymap_unref": (None, [ptr]),
+    }
+    for name, (result, arguments) in signatures.items():
+        function = getattr(lib, name)
+        function.restype, function.argtypes = result, arguments
+    context = lib.xkb_context_new(0)
+    names = _RuleNames(b"evdev", b"pc105", layouts.encode(), b"", b"")
+    keymap = lib.xkb_keymap_new_from_names(context, ctypes.byref(names), 0)
+    assert keymap, f"no XKB keymap for {layouts!r}"
+    text = lib.xkb_keymap_get_as_string(keymap, 1)
+    try:
+        return ctypes.string_at(text)
+    finally:
+        ctypes.CDLL(None).free(ptr(text))
+        lib.xkb_keymap_unref(keymap)
+        lib.xkb_context_unref(context)
 
 
 @dataclass(frozen=True)
@@ -159,6 +195,8 @@ class FakeKWin:
         self.dbus_address = dbus_address
         self.wayland_display = wayland_display
         self.capabilities = dict(CAPABILITIES)
+        # The keymap of every keyboard added from now on; None sends none, which KWin never does.
+        self.keymap: bytes | None = xkb_keymap("us")
         # What the client gets once it bound the seat; tests replace it to break the handshake.
         self.on_bind: Callable[[], None] = self.add_all
         # A descriptor handed out instead of an EIS socket.
@@ -246,6 +284,14 @@ class FakeKWin:
             region = lib.eis_device_new_region(device)
             lib.eis_region_set_size(region, 1280, 800)
             lib.eis_region_add(region)
+        if role == "keyboard" and self.keymap is not None:
+            with tempfile.TemporaryFile() as file:
+                file.write(self.keymap)
+                file.flush()
+                # 1 is the XKB keymap type. libeis duplicates the descriptor.
+                keymap = lib.eis_device_new_keymap(device, 1, file.fileno(), len(self.keymap))
+                lib.eis_keymap_add(keymap)
+                lib.eis_keymap_unref(keymap)
         self._made[role] = self._made.get(role, 0) + 1
         self._labels[device] = role + (str(self._made[role]) if self._made[role] > 1 else "")
         self._current[role] = device

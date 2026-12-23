@@ -6,7 +6,6 @@ here; titles come from the independent S tool table in ``tests/unit/fixtures``.
 
 from __future__ import annotations
 
-import importlib.metadata
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -117,7 +116,7 @@ async def test_tools_publish_annotations_and_keep_schemas_with_and_without_image
         plain = await client.list_tools()
     async with running_mcp_server(SCREENSHOT_IMAGES_FLAG) as client:
         flagged = await client.list_tools()
-        # main() parses the flag (the SDK never reads argv), so the server stays usable.
+        # The flag is accepted and the server stays usable.
         assert await client.session.send_ping() is not None
 
     plain_table = _tool_table(plain)
@@ -133,7 +132,7 @@ async def test_tools_publish_annotations_and_keep_schemas_with_and_without_image
             assert hidden not in properties, (tool.name, tool.input_schema)
             assert hidden not in tool.input_schema.get("required", []), (tool.name, hidden)
 
-        # Every tool is typed now: no SDK `{"result": string}` wrapper.
+        # Every tool is typed: no `{"result": string}` wrapper.
         output_schema = tool.output_schema
         assert isinstance(output_schema, dict), (tool.name, output_schema)
         assert output_schema.get("type") == "object", (tool.name, output_schema)
@@ -202,9 +201,9 @@ async def test_meta_and_server_info() -> None:
         else:
             assert SIZE_HINT_KEY not in meta, (tool.name, meta)
 
-    assert server_info.name == "kwin-mcp"
+    assert server_info.name == "agent-kwin"
     assert server_info.version == "1.0.0"
-    assert server_info.version == importlib.metadata.version("kwin-mcp")
+    assert server_info.version == "1.0.0"
     assert server_info.icons is not None
     assert len(server_info.icons) == 1
     assert all(not tool.icons for tool in tools)

@@ -551,6 +551,7 @@ mod tests {
             ("int32:+42", Variant::I32(42)),
             ("int32:-0x10", Variant::I32(-16)),
             ("uint32:0XfF", Variant::U32(255)),
+            ("uint32:4294967295", Variant::U32(u32::MAX)),
             ("int64:-9223372036854775808", Variant::I64(i64::MIN)),
             ("uint64:18446744073709551615", Variant::U64(u64::MAX)),
             ("byte:255", Variant::U8(255)),
@@ -572,7 +573,20 @@ mod tests {
         };
         for (arg, signature, expected) in [
             ("array:string:a,b,c", "as", strings(&["a", "b", "c"])),
+            ("array:string:only", "as", strings(&["only"])),
             ("array:string:", "as", strings(&[])),
+            (
+                "array:int64:100,200",
+                "ax",
+                array_of(&Signature::I64, [100, 200].map(|n| Ok(Variant::I64(n))).into_iter())
+                    .unwrap(),
+            ),
+            (
+                "array:boolean:true,false",
+                "ab",
+                array_of(&Signature::Bool, [true, false].map(|b| Ok(Variant::Bool(b))).into_iter())
+                    .unwrap(),
+            ),
             (
                 "array:array:int32:1,2:3",
                 "aai",
@@ -608,6 +622,8 @@ mod tests {
                 ),
             ),
             ("variant:int32:5", "v", boxed(int(5))),
+            ("variant:string:hello", "v", boxed(string("hello").unwrap())),
+            ("variant:boolean:true", "v", boxed(Variant::Bool(true))),
             ("variant:array:string:a", "v", boxed(strings(&["a"]))),
         ] {
             let value = text(arg).unwrap();
@@ -629,7 +645,10 @@ mod tests {
             ("int32: 1", "invalid int32 value ' 1'"),
             ("int32:", "invalid int32 value ''"),
             ("int32:2147483648", "int32 value 2147483648 out of range [-2147483648, 2147483647]"),
+            ("int32:1.5", "invalid int32 value '1.5'"),
+            ("int64:abc", "invalid int64 value 'abc'"),
             ("byte:256", "byte value 256 out of range [0, 255]"),
+            ("int16:70000", "int16 value 70000 out of range [-32768, 32767]"),
             ("uint32:-1", "uint32 value -1 out of range [0, 4294967295]"),
             ("double:1__0", "invalid double value '1__0'"),
             ("double:abc", "invalid double value 'abc'"),
@@ -638,6 +657,15 @@ mod tests {
             (
                 "dict:string:string:a,b,c",
                 "dict entries must alternate key,value separated by ',', got 'a,b,c'",
+            ),
+            (
+                "dict:string:string:keyonly",
+                "dict entries must alternate key,value separated by ',', got 'keyonly'",
+            ),
+            // The key:value pair form is not dbus-send syntax.
+            (
+                "dict:string:string:k1:v1",
+                "dict entries must alternate key,value separated by ',', got 'k1:v1'",
             ),
             ("dict:array:string:a", "dict key type must be basic, got 'array'"),
             ("array:dict:array:string:x:y", "dict key type must be basic, got 'array:string'"),
@@ -675,6 +703,19 @@ mod tests {
                 strings(&["a,b", "c"]),
             ),
             (json!({"type": "array", "element_type": "string", "value": []}), strings(&[])),
+            (
+                json!({"type": "array", "element_type": "int32", "value": [1, 2]}),
+                array_of(&Signature::I32, [1, 2].map(|n| Ok(Variant::I32(n))).into_iter()).unwrap(),
+            ),
+            (
+                json!({"type": "objpath", "value": "/org/kde/KWin"}),
+                object_path("/org/kde/KWin").unwrap(),
+            ),
+            (
+                json!({"type": "dict", "key_type": "string", "value_type": "int32",
+                       "value": {"k1": 1, "k2": 2}}),
+                entries(&Signature::I32, vec![("k1", Variant::I32(1)), ("k2", Variant::I32(2))]),
+            ),
             (
                 json!({"type": "dict", "key_type": "string", "value_type": "variant",
                        "value": {"n": {"type": "int32", "value": 3}}}),
@@ -724,6 +765,12 @@ mod tests {
                        "value": {"a": {"x": [1, null, true]}}}),
                 "typed-JSON dict with value_type 'variant' needs values shaped \
                  {\"type\": <basic>, \"value\": ...}; got {'x': [1, None, True]}",
+            ),
+            (
+                json!({"type": "dict", "key_type": "string", "value_type": "variant",
+                       "value": {"k": 7}}),
+                "typed-JSON dict with value_type 'variant' needs values shaped \
+                 {\"type\": <basic>, \"value\": ...}; got 7",
             ),
         ] {
             let shown = arg.to_string();

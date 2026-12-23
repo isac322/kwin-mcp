@@ -139,7 +139,7 @@ def _not_closeable_text(app_id: str, caption: str, window_id: str) -> str:
 
 def _prompt_message(window_id: str, app_id: str) -> str:
     return (
-        f"kwin-mcp wants to close window {window_id} ({app_id}) on your desktop. "
+        f"agent-kwin wants to close window {window_id} ({app_id}) on your desktop. "
         "Unsaved work in that window may be lost."
     )
 
@@ -334,7 +334,7 @@ async def _raw_connected(
             await _raw_call(raw, "session_stop")
 
 
-# ── ported ledger: tests/e2e/test_window_close_elicitation.py (PR #87) ──
+# ── answers and refusals ─────────────────────────────────────────────────
 
 
 @pytest.mark.qa("QA-WIN-038")
@@ -585,6 +585,7 @@ async def test_closeable_false_is_non_error_refusal_not_closeable(
             await _assert_not_closeable_refusal(client, oracle, window_id, live_user)
 
 
+@pytest.mark.qa("QA-WIN-048")
 @pytest.mark.qa("QA-WIN-035")
 @pytest.mark.anyio
 @pytest.mark.parametrize("era", ERAS)
@@ -627,6 +628,7 @@ async def test_live_elicit_accept_decline_cancel_unconfirmed(era: str) -> None:
             await _await_window_gone(oracle, window.id)
 
 
+@pytest.mark.qa("QA-WIN-048")
 @pytest.mark.qa("QA-WIN-036")
 @pytest.mark.anyio
 @pytest.mark.parametrize("era", ERAS)
@@ -642,6 +644,7 @@ async def test_live_accepted_unchecked_not_confirmed(era: str) -> None:
         assert Path(f"/proc/{pid}").exists(), pid
 
 
+@pytest.mark.qa("QA-WIN-048")
 @pytest.mark.qa("QA-WIN-037")
 @pytest.mark.anyio
 @pytest.mark.parametrize("era", ERAS)
@@ -718,6 +721,21 @@ async def test_live_unknown_id_no_window_without_prompt(era: str) -> None:
         assert user.requests == []
 
 
+@pytest.mark.qa("QA-WIN-042")
+@pytest.mark.anyio
+@pytest.mark.parametrize("era", ERAS)
+async def test_live_failed_lookup_is_a_tool_error_without_prompt(era: str) -> None:
+    user = ScriptedUser("confirm")
+    async with _live_client(era, user) as (client, _, _):
+        with anyio.fail_after(CALL_TIMEOUT_SECONDS):
+            lines = await client.call_tool_error("window_close", {"window": {"app_id": "nope"}})
+        assert lines == (
+            "Error executing tool window_close: No window matches {app_id='nope'}.",
+            "List windows with window_list.",
+        )
+        assert user.requests == []
+
+
 async def _close_out_of_band_and_reopen(
     oracle: KWinOracle, zoo: ZooProcess, window_id: str
 ) -> OracleWindow:
@@ -743,6 +761,7 @@ async def _close_out_of_band_and_reopen(
     return replacement
 
 
+@pytest.mark.qa("QA-WIN-041")
 @pytest.mark.qa("QA-WIN-040")
 @pytest.mark.timeout(300)
 @pytest.mark.anyio

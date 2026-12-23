@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 
     from mcp_harness import McpTestClient
 
-    from kwin_mcp.core import AutomationEngine
+    from driver.core import AutomationEngine
 
 STATE_TIMEOUT_SECONDS = 5.0
 POLL_INTERVAL_SECONDS = 0.1

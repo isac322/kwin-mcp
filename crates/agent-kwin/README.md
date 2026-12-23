@@ -2,7 +2,7 @@
 
 **MCP server and CLI for Linux desktop GUI automation on KDE Plasma 6 Wayland, in one native binary**
 
-agent-kwin launches, observes and controls Wayland applications, either in an isolated virtual KWin session (headless GUI testing) or on a live KDE Plasma desktop. It is a Rust rewrite of [kwin-mcp](../../README.md) with the same 29 tools: same names, arguments and results. One program offers three ways to use them:
+agent-kwin launches, observes and controls Wayland applications, either in an isolated virtual KWin session (headless GUI testing) or on a live KDE Plasma desktop. It has 29 tools, and one program offers three ways to use them:
 
 | Command | Use |
 |---------|-----|
@@ -10,8 +10,7 @@ agent-kwin launches, observes and controls Wayland applications, either in an is
 | `agent-kwin <group> <verb>` | One-shot shell commands, such as `agent-kwin pointer click 100,200`, that share a session |
 | `agent-kwin repl` | Prompt or pipe that runs many tools in one process |
 
-> [!NOTE]
-> **Status: preview.** agent-kwin is not released; build it from source. The published product is still the Python package [kwin-mcp](https://pypi.org/project/kwin-mcp/).
+The PyPI package [kwin-mcp](https://pypi.org/project/kwin-mcp/) installs it, together with the commands `kwin-mcp` (`agent-kwin mcp`) and `kwin-mcp-cli` (`agent-kwin repl`). The [kwin-mcp README](../../README.md#available-tools) documents every tool.
 
 ## Table of Contents
 
@@ -23,7 +22,7 @@ agent-kwin launches, observes and controls Wayland applications, either in an is
 - [Argument Shorthands](#argument-shorthands)
 - [REPL](#repl)
 - [Environment Variables](#environment-variables)
-- [Differences from kwin-mcp](#differences-from-kwin-mcp)
+- [Differences from the Python Server](#differences-from-the-python-server)
 - [License](#license)
 
 ## System Requirements
@@ -71,7 +70,13 @@ sudo zypper install spectacle  # optional
 
 ## Installation
 
-Building needs Rust 1.89 or later (use [rustup](https://rustup.rs/) if your distribution ships an older one) and a C linker such as the one in `gcc`.
+```bash
+uv tool install kwin-mcp
+```
+
+`pip install kwin-mcp` works too. The wheels are for x86_64 and aarch64 Linux with glibc 2.39 or later; elsewhere, uv and pip build the program from source.
+
+To build it from a checkout, you need Rust 1.89 or later (use [rustup](https://rustup.rs/) if your distribution ships an older one) and a C linker such as the one in `gcc`:
 
 ```bash
 git clone https://github.com/isac322/kwin-mcp.git
@@ -96,9 +101,9 @@ For Claude Code, add this to your project's `.mcp.json`. Other clients that take
 }
 ```
 
-If the client does not have Cargo's binary directory on its `PATH`, use the absolute path as `command`.
+If the client does not have the directory of `agent-kwin` on its `PATH`, use the absolute path as `command`. `uvx kwin-mcp` runs the same server without an installation.
 
-Server flags go after `mcp`. They are the flags of kwin-mcp, described in its [Server Flags](../../README.md#server-flags) section:
+Server flags go after `mcp`. The kwin-mcp README describes them in its [Server Flags](../../README.md#server-flags) section:
 
 | Flag | Effect |
 |------|--------|
@@ -170,7 +175,7 @@ agent-kwin session stop
 
 On a live desktop `window close` asks on the terminal first. `--yes` answers in advance. Without a terminal and without `--yes`, the window stays open and the result says why.
 
-KWin restricts its ScreenShot2 interface on a live desktop to authorized executables; otherwise agent-kwin falls back to Spectacle. See the `screen_capture` entry in the kwin-mcp [Limitations](../../README.md#limitations). The executable to authorize here is `agent-kwin` itself, not a Python interpreter.
+KWin restricts its ScreenShot2 interface on a live desktop to authorized executables; otherwise agent-kwin falls back to Spectacle. See the `screen_capture` entry in the kwin-mcp [Limitations](../../README.md#limitations). The executable to authorize is `agent-kwin` itself.
 
 ### Output and Exit Codes
 
@@ -293,11 +298,13 @@ Both are off unless set to exactly `1`. Set them for `agent-kwin mcp`, `agent-kw
 AGENT_KWIN_ATSPI_DIRECT_START=1 agent-kwin session start
 ```
 
-## Differences from kwin-mcp
+The `kwin-mcp` and `kwin-mcp-cli` commands also accept these two under their old names, `KWIN_MCP_ATSPI_DIRECT_START` and `KWIN_MCP_X11_SCREENSHOT`.
 
-Tool names, arguments, result fields and `kwin://` resource URIs are unchanged. These things differ:
+## Differences from the Python Server
 
-- **Names.** The program is `agent-kwin`, with `agent-kwin mcp` for `kwin-mcp` and `agent-kwin repl` for `kwin-mcp-cli`. Temporary directories start with `agent-kwin-`, and environment variables with `AGENT_KWIN_` instead of `KWIN_MCP_`.
+kwin-mcp up to 0.12 was a Python program. The [CHANGELOG](../../CHANGELOG.md) maps its tools and parameters to the ones of 1.0. Beyond the tools, these things differ:
+
+- **Names.** The program is `agent-kwin`; `kwin-mcp` and `kwin-mcp-cli` start it as `agent-kwin mcp` and `agent-kwin repl`. The MCP server reports the name `agent-kwin`. Temporary directories start with `agent-kwin-`, and environment variables with `AGENT_KWIN_` instead of `KWIN_MCP_`.
 - **No helper programs or Python.** wl-clipboard, wtype, wayland-utils, `dbus-send`, bash, scrot, xdotool, x11-utils, libei and Python are no longer used.
 - **Unicode typing.** `keyboard_type` with `method=unicode` uses a built-in virtual-keyboard client instead of wtype. As before, it pastes through the clipboard when the compositor does not offer that protocol to it. The result still calls the direct route `wtype`.
 - **Validation errors.** Errors from argument validation name the argument and the reason, but no longer echo the rejected input (the `input_value=...` part).

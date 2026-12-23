@@ -130,9 +130,3 @@ def install_rules(config_home: Path, dbus_address: str, rules: Sequence[WindowRu
     path.write_text(render_rules(rules), encoding="utf-8")
     reconfigure(dbus_address)
     return path
-
-
-def clear_rules(config_home: Path, dbus_address: str) -> None:
-    """Remove every rule written by ``install_rules`` and reconfigure KWin."""
-    (config_home / RULES_FILE).unlink(missing_ok=True)
-    reconfigure(dbus_address)

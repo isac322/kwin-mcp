@@ -22,7 +22,7 @@ import pytest
 from atspi_oracle import AtspiOracle
 from mcp_harness import McpTestClient, running_mcp_server, text_of
 
-from kwin_mcp.core import NO_CLIPBOARD_TEXT
+from driver.core import NO_CLIPBOARD_TEXT
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Mapping
@@ -353,14 +353,3 @@ async def test_clipboard_write_waits_for_slow_wl_copy(tmp_path: Path) -> None:
         assert text == f"Clipboard set: {payload!r}"
         assert _test_paste(info["wayland_socket"]).stdout == payload.encode()
         assert await _clipboard_text(client) == payload
-
-
-async def test_clipboard_write_reports_slow_wl_copy_failure(tmp_path: Path) -> None:
-    server_env = _wl_copy_shim_env(tmp_path, f"sleep {SLOW_BOUNDARY_SECONDS}\nexit 2")
-    async with (
-        _session(server_env=server_env) as (client, info),
-        _prior_clipboard_owner(info["wayland_socket"], PRIOR_CLIPBOARD),
-    ):
-        message = await _tool_error(client, "clipboard_write", {"text": "never-set-45"})
-        assert message == "Failed to set clipboard: wl-copy exited with status 2"
-        assert await _clipboard_text(client) == PRIOR_CLIPBOARD

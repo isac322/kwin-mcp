@@ -35,7 +35,7 @@ sudo dnf install uv
 # see https://docs.astral.sh/uv/getting-started/installation/
 ```
 
-You also need the kwin-mcp system dependencies (`kwin_wayland`, `at-spi2-core`, `spectacle`, `python-gobject`, `dbus-python`, optionally `wl-clipboard` and `wtype`). See [the kwin-mcp README](https://github.com/isac322/kwin-mcp#installing-system-dependencies) for distro-specific commands.
+You also need the kwin-mcp system dependencies (`kwin_wayland` with KWin's EIS plugin, `dbus-daemon`, `at-spi2-core`, the Qt Wayland plugin for Qt apps, optionally `spectacle`). See [the kwin-mcp README](https://github.com/isac322/kwin-mcp#installing-system-dependencies) for distro-specific commands.
 
 ## Manual fallback
 

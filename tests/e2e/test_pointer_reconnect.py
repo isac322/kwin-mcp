@@ -17,13 +17,13 @@ from typing import TYPE_CHECKING
 from kwin_oracle import Rect as OracleRect
 from session_harness import live_kwin
 
-from kwin_mcp.models import Locator, Point, Wait
+from driver.models import Locator, Point, Wait
 
 if TYPE_CHECKING:
     from kwin_oracle import KWinOracle, OracleWindow
     from session_harness import LiveKWin
 
-    from kwin_mcp.core import AutomationEngine
+    from driver.core import AutomationEngine
 
 PROBE_COMMAND = "python3 /app/tests/e2e/counted_gui_probe.py"
 PROBE_APP = "counted_gui_probe.py"

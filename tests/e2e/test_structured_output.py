@@ -340,7 +340,7 @@ def _tokens(value: object, key: str = "") -> list[tuple[str, str]]:
     return []
 
 
-# ── ported 0.11 checks ───────────────────────────────────────────────────
+# ── 0.11 checks ───────────────────────────────────────────────────
 
 
 @pytest.mark.anyio
@@ -501,7 +501,7 @@ async def test_typed_tools_return_schema_valid_structured_content_matching_text(
 @pytest.mark.parametrize("era", ERAS)
 @pytest.mark.anyio
 async def test_every_tool_structured_content_validates(era: str) -> None:
-    """Every call of the tours validates against the raw pydantic schema as well."""
+    """Every call of the tours validates against the published output schema."""
     calls = await _tour(era)
 
     violations: list[str] = []

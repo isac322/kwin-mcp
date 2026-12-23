@@ -15,16 +15,15 @@ import pytest
 from _suite_policy import require_or_skip
 from kwin_oracle import KWinOracle, OracleWindow
 from kwin_rules import WindowRule, install_rules
-from pydantic import ValidationError
 from window_zoo import APP_ID, MAIN_CAPTION, ZooProcess
 
-from kwin_mcp.models import PartialRect, WindowSelector
+from driver.models import PartialRect, WindowPlaceResult, WindowSelector
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
-    from kwin_mcp.core import AutomationEngine
-    from kwin_mcp.models import SessionInfo, WindowPlaceResult
+    from driver.core import AutomationEngine
+    from driver.models import SessionInfo
 
 STATE_TIMEOUT_S = 10.0
 POLL_S = 0.2
@@ -125,7 +124,7 @@ def zoo(kcalc_session: AutomationEngine, oracle: KWinOracle) -> Iterator[ZooProc
         yield app
 
 
-# ── ported from test_window_geometry.py ──────────────────────────────────
+# ── frame ──────────────────────────────────
 
 
 def test_window_place_before_line_is_pre_call_frame(
@@ -140,7 +139,7 @@ def test_window_place_before_line_is_pre_call_frame(
     )
 
     # before is the frame read just before the request, not the requested
-    # position echoed back from the live geometry wrapper.
+    # position echoed back.
     before = result.before.frame
     assert (before.x, before.y, before.width, before.height) == (x, y, width, height), result
     assert (before.x, before.y) != target, result
@@ -166,8 +165,8 @@ def test_beyond_workspace_rejected_without_dispatch(
         ({"x": True}, "frame fields must be integers, got True"),
     ]
     for raw, message in invalid_frames:
-        with pytest.raises(ValidationError, match=message):
-            kcalc_session.window_place(selector, frame=PartialRect.model_validate(raw))
+        with pytest.raises(ValueError, match=message):
+            kcalc_session._call(WindowPlaceResult, "window_place", window=selector, frame=raw)
 
     with pytest.raises(
         ValueError,
@@ -346,51 +345,6 @@ def test_window_null_when_window_closes_during_place(
         result.render().splitlines()
     )
     assert oracle.window(closer.id) is None
-
-
-@pytest.mark.qa("QA-WIN-029")
-def test_observation_error_on_readback_failure(
-    kcalc_session: AutomationEngine, oracle: KWinOracle, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    kcalc = _kcalc(oracle)
-    oracle.run("workspace.createDesktop(1, 'Two');\nreport(true);")
-    second = oracle.desktops()[1].id
-    real_query = kcalc_session._run_kwin_query
-    calls: list[str] = []
-
-    def failing_readback(request: dict[str, object]) -> dict[str, Any]:
-        # Resolution and the assignment really run; only the readback fails.
-        calls.append(str(request["op"]))
-        resolving = request["op"] == "windows" and calls.count("windows") == 1
-        if request["op"] in ("set_geometry", "set_desktop") or resolving:
-            return real_query(request)
-        return {"ok": False, "error": "readback broke"}
-
-    monkeypatch.setattr(kcalc_session, "_run_kwin_query", failing_readback)
-
-    frame_result = kcalc_session.window_place(
-        WindowSelector(id=kcalc.id), frame=PartialRect(x=30, y=40)
-    )
-    assert frame_result.window is None, frame_result
-    assert frame_result.observation_error == "readback broke", frame_result
-    assert frame_result.applied.frame is False, frame_result
-    assert frame_result.pending == ["x", "y"], frame_result
-    assert (
-        "observation failed: readback broke (the window may already have moved)"
-        in frame_result.render().splitlines()
-    )
-
-    calls.clear()
-    desktop_result = kcalc_session.window_place(WindowSelector(id=kcalc.id), desktop=second)
-    assert desktop_result.window is None, desktop_result
-    assert desktop_result.observation_error == "readback broke", desktop_result
-    assert desktop_result.applied.desktop is False, desktop_result
-    assert desktop_result.current_desktop_after is None, desktop_result
-    # KWin did apply both parts; only the readback failed.
-    monkeypatch.undo()
-    _wait_frame(oracle, kcalc.id, (30, 40, *_frame(kcalc)[2:]))
-    after = oracle.window(kcalc.id)
-    assert after is not None and after.desktops == (second,), after
 
 
 @pytest.mark.qa("QA-WIN-030")

@@ -4,7 +4,7 @@ name: Docs & SEO Review
 on:
   pull_request:
     paths:
-      - "src/kwin_mcp/**"
+      - "crates/agent-kwin/src/tools.json"
       - "pyproject.toml"
       - "CHANGELOG.md"
       - "README.md"
@@ -33,13 +33,13 @@ jobs:
           BASE_SHA="${{ github.event.pull_request.base.sha }}"
 
           CHANGED=$(git diff --name-only "$BASE_SHA" HEAD -- \
-            'src/kwin_mcp/*.py' \
+            'crates/agent-kwin/src/tools.json' \
             'pyproject.toml' \
             'integrations/**' \
             '.claude-plugin/**' \
             'scripts/sync_plugin_version.py' \
             2>/dev/null || git diff --name-only HEAD~1 HEAD -- \
-            'src/kwin_mcp/*.py' \
+            'crates/agent-kwin/src/tools.json' \
             'pyproject.toml' \
             'integrations/**' \
             '.claude-plugin/**' \

@@ -19,13 +19,13 @@ import pytest
 from kwin_oracle import KWinOracle, OracleWindow
 from window_zoo import MAIN_CAPTION, ZooProcess
 
-from kwin_mcp.models import WindowSelector
+from driver.models import WindowSelector
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from kwin_mcp.core import AutomationEngine
-    from kwin_mcp.models import AppLaunchResult, ElementList, SessionInfo
+    from driver.core import AutomationEngine
+    from driver.models import AppLaunchResult, ElementList, SessionInfo
 
 UNKNOWN_ID = "{00000000-0000-0000-0000-000000000000}"
 STATE_TIMEOUT_S = 15.0
@@ -139,35 +139,6 @@ def test_moves_exactly_one_window_without_switching(
     assert back.before.desktops == [third], back
     assert back.window is not None and back.window.desktops == [first], back
     assert _window(oracle, moved.id).desktops == (first,)
-
-
-@pytest.mark.qa("QA-WIN-026")
-def test_unknown_window_or_desktop_changes_nothing(
-    kcalc_session: AutomationEngine, oracle: KWinOracle
-) -> None:
-    first, second, third = _add_two_desktops(oracle)
-    [kcalc] = _kcalc_windows(oracle, 1)
-
-    with pytest.raises(ValueError, match=r"^No window with id '\{0{8}-"):
-        kcalc_session.window_place(WindowSelector(id=UNKNOWN_ID), desktop=second)
-
-    # Ids only: pager positions, names and the empty string never match.
-    known = f"Use an id from desktop_list: '{first}', '{second}', '{third}'."
-    for desktop in ("1", "2", "", "Two", UNKNOWN_ID.strip("{}")):
-        with pytest.raises(RuntimeError) as error:
-            kcalc_session.window_place(WindowSelector(id=kcalc.id), desktop=desktop)
-        assert str(error.value) == (
-            f"No virtual desktop with id {desktop!r} (unknown desktop id); "
-            f"nothing was changed.\n{known}"
-        )
-
-    # The desktop argument is a string id: no positional number arm exists.
-    annotation = kcalc_session.window_place.__annotations__["desktop"]
-    assert annotation == str | None, annotation
-
-    # Neither call moved the window.
-    assert _window(oracle, kcalc.id).desktops == (first,)
-    assert oracle.current_desktop().id == first
 
 
 @pytest.mark.qa("QA-WIN-024")

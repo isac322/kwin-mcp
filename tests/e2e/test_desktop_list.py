@@ -17,8 +17,8 @@ import pytest
 from kwin_oracle import KWinOracle
 
 if TYPE_CHECKING:
-    from kwin_mcp.core import AutomationEngine
-    from kwin_mcp.models import SessionInfo
+    from driver.core import AutomationEngine
+    from driver.models import SessionInfo
 
 _MANAGER_PATH = "/VirtualDesktopManager"
 _MANAGER_INTERFACE = "org.kde.KWin.VirtualDesktopManager"

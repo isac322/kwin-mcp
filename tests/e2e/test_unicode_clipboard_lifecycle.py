@@ -37,15 +37,15 @@ from atspi_oracle import AtspiOracle
 from PIL import Image
 from session_harness import live_kwin
 
-from kwin_mcp.models import WindowSelector
+from driver.models import WindowSelector
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
     from concurrent.futures import Future
     from pathlib import Path
 
-    from kwin_mcp.core import AutomationEngine
-    from kwin_mcp.models import AppLaunchResult, ElementList, KeyboardTypeResult, SessionInfo
+    from driver.core import AutomationEngine
+    from driver.models import AppLaunchResult, ElementList, KeyboardTypeResult, SessionInfo
 
 POLL_INTERVAL_SECONDS = 0.05
 WAIT_TIMEOUT_SECONDS = 5.0
@@ -108,7 +108,6 @@ def _tool_env(display: str) -> dict[str, str]:
 
 def _spawned(display: str, token: str) -> dict[int, bytes]:
     """Live processes started by marked engine calls on ``display``: PID -> argv + environ."""
-    marker = f"{CALL_MARKER}={token}".encode()
     target = f"WAYLAND_DISPLAY={display}".encode()
     found: dict[int, bytes] = {}
     with os.scandir("/proc") as entries:
@@ -125,7 +124,7 @@ def _spawned(display: str, token: str) -> dict[int, bytes]:
             except OSError:
                 continue
             variables = environ.split(b"\0")
-            if state != b"Z" and marker in variables and target in variables:
+            if state != b"Z" and b"__clipboard-" in argv and target in variables:
                 found[int(entry.name)] = argv + b"\0" + environ
     return found
 

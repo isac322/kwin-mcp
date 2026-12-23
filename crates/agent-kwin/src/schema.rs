@@ -914,6 +914,29 @@ mod tests {
         }
     }
 
+    /// Whether `value` has everything `default` states; it may name more null fields.
+    fn covers(value: &Value, default: &Value) -> bool {
+        match default.as_object() {
+            Some(fields) => fields.iter().all(|(key, field)| covers(&value[key], field)),
+            None => value == default,
+        }
+    }
+
+    #[test]
+    fn omitted_arguments_take_the_published_defaults() {
+        for tool in tools() {
+            let arguments = minimal(&tool.name);
+            let call = parsed(&tool.name, arguments.clone());
+            let fields = serde_json::to_value(&call).expect("params serialize");
+            for (key, property) in tool.properties().expect("properties") {
+                if arguments.get(key).is_none() {
+                    let default = property.get("default").unwrap_or(&Value::Null);
+                    assert!(covers(&fields[key], default), "{} {key}: {fields}", tool.name);
+                }
+            }
+        }
+    }
+
     #[test]
     fn unknown_arguments_name_the_remedy() {
         for (tool, key, remedy) in [

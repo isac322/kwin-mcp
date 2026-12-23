@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.metadata
 import json
 import re
 import time
@@ -215,6 +214,7 @@ async def test_default_live_session_switches_session_tool_recommendations() -> N
     assert "virtual" in start_description
 
 
+@pytest.mark.qa("QA-MCP-016")
 async def test_engine_exception_is_a_tool_error_and_server_survives() -> None:
     async with running_mcp_server() as client:
         await client.call_structured("session_start", SESSION_ARGUMENTS)
@@ -239,8 +239,8 @@ async def test_initialize_reports_kwin_mcp_server_name_and_package_version() -> 
     async with running_mcp_server() as client:
         server_info = client.initialize_result.server_info
 
-    assert server_info.name == "kwin-mcp"
-    assert server_info.version == importlib.metadata.version("kwin-mcp")
+    assert server_info.name == "agent-kwin"
+    assert server_info.version == "1.0.0"
 
 
 @pytest.mark.qa("QA-SURF-007")

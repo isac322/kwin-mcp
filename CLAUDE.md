@@ -2,59 +2,71 @@
 
 ## Project Overview
 
-kwin-mcp is an MCP (Model Context Protocol) server for Linux desktop GUI automation on KDE Plasma 6 Wayland.
+agent-kwin is an MCP (Model Context Protocol) server and CLI for Linux desktop GUI automation on KDE Plasma 6 Wayland, written in Rust. The PyPI package `kwin-mcp` installs it, with the commands `agent-kwin`, `kwin-mcp` (`agent-kwin mcp`) and `kwin-mcp-cli` (`agent-kwin repl`).
 **Purpose**: Enable AI agents (Claude Code and other MCP clients) to launch, interact with, and observe any Wayland application — either in a fully isolated virtual KWin session for reproducible GUI testing, or by connecting to a live KDE Plasma desktop (real session or container) for collaborative live desktop automation workflows.
 
 ## Toolchain
 
-- **Package Manager**: `uv` (Astral). Always use uv instead of pip/poetry.
-- **Lint + Format**: `ruff` (Astral). Config in `pyproject.toml` under `[tool.ruff]`.
-- **Type Check**: `ty` (Astral). Config in `pyproject.toml` under `[tool.ty]`.
-- **Build**: `uv build` (uv_build backend)
+- **Program**: Rust 1.89 or later, in `crates/agent-kwin`: `cargo fmt`, `cargo clippy`, `cargo test`
+- **Package**: maturin builds the binary into a platform wheel. Config in `pyproject.toml` under `[tool.maturin]`
+- **Tests and scripts**: Python 3.12+, managed with `uv` (Astral); never pip or poetry. Lint and format with `ruff`, type-check with `ty`. Config in `pyproject.toml`
 
 ### Common Commands
 
 ```bash
-uv sync                   # Install/sync dependencies
-uv add <pkg>              # Add dependency
-uv add --dev <pkg>        # Add dev dependency
-uv run ruff check .       # Lint
-uv run ruff format .      # Format
-uv run ty check           # Type check
-uv run python -m kwin_mcp # Run server
+# In crates/agent-kwin
+cargo test --locked
+cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo fmt
+
+# In the repository root
+uv sync                       # Build the program and install the test dependencies
+uv run agent-kwin --help      # Run the program
+uv run ruff check .           # Lint the Python test code
+uv run ruff format .          # Format it
+uv run ty check tests python  # Type-check it
+uv run pytest tests/unit      # Tests that need no KWin
+uv build                      # Build the sdist and the wheel
 ```
 
 ## Code Style
 
-- Python 3.12+
-- ruff rules: E, F, W, I, N, UP, B, A, SIM, TCH, RUF
-- Line length: 100
-- Quotes: double quote
-- Type hints required
+- Rust: `rustfmt` and `clippy` without warnings
+- Python: ruff rules E, F, W, I, N, UP, B, A, SIM, TCH, RUF
+- Python: line length 100, double quotes, type hints required
 - All documents (.md files), code comments, and docstrings must be written in English
 
 ## Architecture
 
-Key modules in `src/kwin_mcp/`:
-- `models.py`: Shared argument types and result models; one `render()` per result
-- `core.py`: `AutomationEngine` — MCP-independent automation logic for all 29 tools
-- `server.py`: Thin MCP wrappers delegating to `AutomationEngine`
-- `cli.py`: Interactive REPL + pipe mode via `cmd.Cmd` (`kwin-mcp-cli` entry point)
-- `session.py`: Virtual sessions (`dbus-run-session` + `kwin_wayland --virtual`) and live session attachment (`session_connect` to real desktop or container)
-- `screenshot.py`: KWin ScreenShot2 D-Bus, Spectacle, and X11/scrot capture
-- `accessibility.py`: AT-SPI2 widget queries, element refs, and actions
-- `spoken_name.py`: Unicode normalization and spoken accessible-name matching
-- `geometry.py`: Windows, virtual desktops, activation, and output topology via KWin scripting
-- `clipboard.py`: Private Wayland data-control helper for Unicode paste
-- `dbus_args.py`: `dbus_call` argument parser (`dbus-send` strings and typed JSON)
-- `dbus_service_file.py`: Bounded D-Bus service-file parser and direct AT-SPI exec helper
-- `input.py`: KWin EIS D-Bus + libei input injection and held-input tracking
+Key files in `crates/agent-kwin/src/`:
+
+- `tools.json`: Names, schemas, defaults and descriptions of all 29 tools; the MCP listing, the CLI and the argument validation come from it
+- `schema.rs`: Argument validation and the typed calls
+- `models.rs`: Shared argument types and result models; one text rendering per result
+- `engine.rs`: The automation engine, one method per tool, independent of MCP and the CLI
+- `mcp.rs`: MCP server over stdio: flags, consent, resources, exit cleanup
+- `cli.rs`, `daemon.rs`: One-shot commands and the background process that keeps their session
+- `repl.rs`: Interactive prompt and pipe mode
+- `session.rs`, `supervisor.rs`: Virtual sessions (`dbus-daemon` + `kwin_wayland --virtual`) and live session attachment (`session_connect` to real desktop or container)
+- `process.rs`: Process groups and temporary paths the program owns
+- `screenshot.rs`, `topology.rs`: KWin ScreenShot2, Spectacle and X11 capture, mapped to logical pixels
+- `a11y.rs`, `spoken_name.rs`: AT-SPI2 queries, element refs, actions and name matching
+- `kwin.rs`: Windows, virtual desktops, activation, and output topology via KWin scripting
+- `input.rs`, `eis.rs`, `keymap.rs`: KWin EIS input injection and held-input tracking
+- `clipboard.rs`: Wayland clipboard, Unicode paste helper and virtual keyboard
+- `dbus_call.rs`, `dbus_args.rs`: The `dbus_call` tool and its argument parser
+- `service_file.rs`: D-Bus service-file parser for the direct AT-SPI start
+
+Other directories:
+
+- `python/kwin_mcp`: The package behind `python -m kwin_mcp`; it only starts the binary
+- `tests/driver`: The tests' client of the binary; `tests/e2e`, `tests/unit` and `tests/faults.py` use the binary only from outside
 
 ## Verification & Sync Checks
 
-1. After code changes, run `uv run ruff check .`, `uv run ruff format --check .`, `uv run ty check src tests`, and `uv run pytest tests/unit`.
-2. **Verify with CLI, not MCP tools**: After modifying any kwin-mcp code, verify via the CLI (`uv run python -m kwin_mcp.cli`), NOT the running MCP server process (which still has old code loaded in memory). Use `retention='{"artifacts": true}'` in `session_start` to preserve `/tmp/kwin-mcp-screenshots-*` after `session_stop`, and remove it manually when done.
-3. **Plugin and documentation sync**: After changing `pyproject.toml`, `src/kwin_mcp/server.py`, or `integrations/claude-code/skills/kwin-desktop-automation/SKILL.md` (the source of truth — never edit the OpenCode mirror directly), run `python3 scripts/sync_plugin_version.py` and `python3 scripts/check_docs_seo.py`.
+1. After changing Rust code, run `cargo fmt --check`, `cargo clippy --locked --all-targets --all-features -- -D warnings` and `cargo test --locked` in `crates/agent-kwin`. After changing Python code, run `uv run ruff check .`, `uv run ruff format --check .`, `uv run ty check tests python` and `uv run pytest tests/unit`.
+2. **Verify with a fresh build, not a running server**: An MCP server or session daemon that is already running still has the old code. Build with `cargo build --release` and use `target/release/agent-kwin` from the crate directory, after `agent-kwin session stop --all`. Pass `--retention artifacts=true` to `session start` to keep `/tmp/agent-kwin-screenshots-*` after `session stop`, and remove it manually when done.
+3. **Plugin and documentation sync**: After changing `pyproject.toml`, `crates/agent-kwin/src/tools.json`, or `integrations/claude-code/skills/kwin-desktop-automation/SKILL.md` (the source of truth — never edit the OpenCode mirror directly), run `python3 scripts/sync_plugin_version.py` and `python3 scripts/check_docs_seo.py`.
 
 ## Release Gate
 

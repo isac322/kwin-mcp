@@ -1287,7 +1287,15 @@ mod tests {
         // case fx = 1400 / 300 and the span ends at ceil(500.5 / fx - 0.5) = 107, between scaled
         // pixels rather than on a whole multiple.
         let cases = [
-            ((0, 0, 2000, 1000), (0, 0, 1000, 1000), None, 200, (200, 100), 100),
+            (
+                (0, 0, 2000, 1000),
+                (0, 0, 1000, 1000),
+                None,
+                200,
+                (200, 100),
+                100,
+                (0, 0, 1000, 1000),
+            ),
             (
                 (-500, 0, 2000, 1000),
                 (-500, 0, 1000, 1000),
@@ -1295,15 +1303,17 @@ mod tests {
                 300,
                 (300, 214),
                 107,
+                (0, 0, 500, 1000),
             ),
         ];
-        for (workspace, captured, region, max_edge, size, kept) in cases {
+        for (workspace, captured, region, max_edge, size, kept, reported) in cases {
             let mut image = solid(2000, 1000, CLEAR);
             image.paste(&solid(1000, 1000, MARKER), 0, 0);
             let (_directory, path) = saved(&image);
             let mapping =
                 reframe(&path, &mapping(workspace, &[captured]), region, max_edge).unwrap();
             assert_eq!(mapping.image, Some(size));
+            assert_eq!(mapping.captured, [reported]);
             let scaled = load_png(&path).unwrap();
             for y in 0..scaled.height {
                 for x in kept..scaled.width {
@@ -1361,6 +1371,19 @@ mod tests {
         assert_eq!(cropped.size(), (380, 300));
         assert_eq!(pixel(&cropped, 0, 0), MARKER);
         assert_eq!(pixel(&cropped, 10, 10), BACKGROUND);
+    }
+
+    #[test]
+    fn a_downscaled_region_maps_through_its_own_origin() {
+        // The marker is at logical x 720..920, y 500..600.
+        let (_directory, path) = saved(&marked((3840, 1080), (2000, 500, 200, 100)));
+        let whole = mapping((-1280, 0, 3840, 1080), &[]);
+        let mapping = reframe(&path, &whole, rect(0, 0, 2560, 1080), 1280).unwrap();
+        assert_eq!(mapping.origin.zip(mapping.size), Some(((0, 0), (2560, 1080))));
+        assert_eq!(mapping.image, Some((1280, 540)));
+        assert_eq!(pixel(&load_png(&path).unwrap(), 410, 275), MARKER);
+        assert!((720.0..920.0).contains(&logical(410, 0, 2560, 1280)));
+        assert!((500.0..600.0).contains(&logical(275, 0, 1080, 540)));
     }
 
     #[test]
@@ -1467,6 +1490,21 @@ mod tests {
         for (x, expected) in [(0, CLEAR), (19, CLEAR), (20, MARKER), (39, MARKER)] {
             assert_eq!(pixel(&image, x, 5), expected, "{x}");
         }
+    }
+
+    #[test]
+    fn a_spectacle_image_of_an_unexpected_size_proves_no_mapping() {
+        let (_directory, path) = saved(&solid(20, 10, MARKER));
+        let topology = WorkspaceTopology {
+            outputs: vec![output("a", 0.0, 10.0, 10.0)],
+            virtual_rect: (0, 0, 10, 10),
+        };
+        let reason = normalize_spectacle(&path, &topology).unwrap().unwrap_err();
+        assert_eq!(
+            unproven(reason).to_string(),
+            "Spectacle image 20x10 does not match KWin outputs [a 10x10+0+0 scale 1]; \
+             coordinate mapping cannot be proven"
+        );
     }
 
     #[test]
@@ -1632,6 +1670,54 @@ mod tests {
     }
 
     #[test]
+    fn no_delays_capture_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        let screenshot_dir = directory.path().join("shots");
+        let info = RunningInfo { screenshot_dir: screenshot_dir.clone(), ..RunningInfo::default() };
+        assert_eq!(capture_frame_burst(&info, &[], true, None, 0), Ok(Vec::new()));
+        assert!(!screenshot_dir.exists());
+    }
+
+    #[test]
+    fn burst_frames_are_reframed_like_a_screenshot() {
+        // Every pixel encodes its logical position.
+        let mut workspace = solid(400, 200, CLEAR);
+        for (index, pixel) in workspace.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            *pixel = [(index % 400 % 256) as u8, (index / 400) as u8, 0, 255];
+        }
+        let proven = mapping((0, 0, 400, 200), &[]);
+        let region = rect(100, 50, 200, 100);
+        let cropped = Some(((100, 50), (200, 100)));
+        for (region, max_edge, place, image, size) in [
+            (None, 0, Some(((0, 0), (400, 200))), None, (400, 200)),
+            (region, 0, cropped, None, (200, 100)),
+            (region, 100, cropped, Some((100, 50)), (100, 50)),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let frames = publish_burst(directory.path(), &[0, 1], region, max_edge, |root| {
+                take_frames(&root.join("fake"), &[0, 1], Instant::now(), &|_, _| (), |path| {
+                    save_png(path, &workspace)?;
+                    Ok(proven.clone())
+                })
+            })
+            .unwrap();
+            assert_eq!(frames.iter().map(|frame| frame.0).collect::<Vec<_>>(), [0, 1]);
+            for (_, path, mapping) in &frames {
+                assert_eq!(path.parent(), Some(directory.path()));
+                assert_eq!(mapping.origin.zip(mapping.size), place);
+                assert_eq!(mapping.image, image);
+                let saved = load_png(path).unwrap();
+                assert_eq!(saved.size(), size);
+                if size == (200, 100) {
+                    assert_eq!(pixel(&saved, 0, 0), [100, 50, 0, 255]);
+                    assert_eq!(pixel(&saved, 199, 99), [43, 149, 0, 255]);
+                }
+            }
+            assert_eq!(names(directory.path()).len(), 2);
+        }
+    }
+
+    #[test]
     fn a_failed_burst_publishes_nothing() {
         let directory = tempfile::tempdir().unwrap();
         let burst = |fail_on: usize, region: Option<Rect>| {
@@ -1654,22 +1740,46 @@ mod tests {
             error.starts_with("Cannot crop to a region: Coordinate space: unavailable (output"),
             "{error}"
         );
+        let outside = publish_burst(directory.path(), &[0], rect(500, 0, 10, 10), 0, |root| {
+            take_frames(&root.join("fake"), &[0], Instant::now(), &|_, _| (), |path| {
+                save_png(path, &solid(4, 4, MARKER))?;
+                Ok(mapping((0, 0, 4, 4), &[]))
+            })
+        });
+        assert_eq!(
+            outside,
+            Err(Error::invalid(
+                "Region (500, 0, 10x10) is outside the captured workspace (0, 0, 4x4)"
+            ))
+        );
         assert!(names(directory.path()).is_empty());
     }
 
     #[test]
     fn a_frame_reports_scale_and_origin_only_when_proven() {
         let (_directory, path) = saved(&solid(20, 10, MARKER));
+        fs::File::options().write(true).open(&path).unwrap().set_len(1536).unwrap();
         let mut proven = mapping((-40, 0, 40, 20), &[]);
         proven.image = Some((20, 10));
         let frame = to_frame(&path, &proven, Some(50)).unwrap();
         assert_eq!((frame.width, frame.height, frame.delay_ms), (20, 10, Some(50)));
+        assert_eq!(frame.path, path.to_str().unwrap());
         assert_eq!(frame.uri, "kwin://screenshots/screenshot.png");
+        assert_eq!((frame.size_kb, frame.coverage), (1.5, Coverage::Full));
+        assert_eq!(frame.coordinate_space, proven.describe());
         assert_eq!(
             frame.mapping,
             Some(ImageMapping { scale: 0.5, origin: Point { x: -40, y: 0 } })
         );
+        let partial = mapping((0, 0, 20, 10), &[(0, 0, 10, 10)]);
+        let frame = to_frame(&path, &partial, Some(0)).unwrap();
+        assert_eq!(frame.coverage, Coverage::Partial);
+        assert_eq!(frame.mapping, Some(ImageMapping { scale: 1.0, origin: Point { x: 0, y: 0 } }));
+
         let unproven = FrameMapping::unavailable("spectacle", "moved".to_owned());
-        assert_eq!(to_frame(&path, &unproven, None).unwrap().mapping, None);
+        let frame = to_frame(&path, &unproven, None).unwrap();
+        assert_eq!((frame.mapping, frame.delay_ms), (None, None));
+        assert_eq!((frame.width, frame.height), (20, 10));
+        assert!(frame.coordinate_space.starts_with("Coordinate space: unavailable (moved)"));
     }
 }

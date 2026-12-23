@@ -1,6 +1,6 @@
 # Containerized KWin session for end-to-end tests
 
-`e2e.Dockerfile` builds the installed-package end-to-end environment used locally and in `.github/workflows/e2e.yml`. The suite collects every test under `tests/e2e` across engine-level virtual sessions, a real installed MCP server over stdio, and nested visual pixel QA. `e2e-arch.Dockerfile` builds the same environment on Arch Linux; see [Arch Linux variant](#arch-linux-variant).
+`e2e.Dockerfile` builds the installed-package end-to-end environment used locally and in `.github/workflows/e2e.yml`. The suite tests the installed `agent-kwin` program with every test under `tests/e2e`: virtual sessions, the MCP server over stdio, the REPL, and nested visual pixel QA. `e2e-arch.Dockerfile` builds the same environment on Arch Linux; see [Arch Linux variant](#arch-linux-variant).
 
 `e2e-fedora.Dockerfile` (Fedora 44) and `e2e-opensuse.Dockerfile` (openSUSE Tumbleweed) build the same layout from those distributions' packages and run the same suite. Their base images are pinned by digest, but neither distribution offers a dated package snapshot for both amd64 and arm64, so their packages resolve from the live repositories at build time and can change between builds; `environment.json` records the installed versions. The Reproducibility section below applies to the Debian image.
 
@@ -11,9 +11,9 @@ The image fixes the inputs that define the test environment:
 - the build helper is `ghcr.io/astral-sh/uv:0.12.19@sha256:04d046b13e60d6bcec73cbc5e1cad25d680dea90c8573340950a0ac2d1aef424`;
 - the runtime base is `debian:trixie-slim@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a`;
 - APT reads Debian trixie, trixie-updates, and trixie-security from snapshot `20260926T000000Z`;
-- the project is built as a wheel and installed into `/opt/kwin-mcp-venv` with standard `Requires-Dist` resolution. Tests import that installed distribution and launch its `kwin-mcp` and `kwin-mcp-cli` console entry points.
+- the wheel is built in a `rust:1.100.1-slim-trixie` image pinned by digest, with the locked crates of `Cargo.lock` and a fixed maturin version, and installed into `/opt/kwin-mcp-venv`. Tests run its executables `agent-kwin`, `kwin-mcp` and `kwin-mcp-cli`.
 
-All Python dependencies — `mcp` within the declared 2.x range, PyGObject, pycairo, dbus-python, Pillow, and their transitives — resolve fresh from the package index at image-build time, so Python dependency versions vary within the declared ranges between builds. PyGObject, pycairo, and dbus-python compile from source in the isolated `venv-builder` stage; the runtime image adds only the `libgirepository-2.0-0` shared library they need and carries no compiler or development headers. The virtual environment keeps system site packages so distro-only modules such as NumPy stay importable, and the dev dependency group is installed separately, in the Debian image with the versions of `uv.lock`; the runtime dependencies never come from `uv.lock`. `environment.json` records the architecture, base digest, package snapshot, Python and KWin versions, the installed version of every distro package the image lists in `KWIN_MCP_SYSTEM_PACKAGES` (the same list its package-manager step installs), and installed `kwin-mcp` and `mcp` distribution metadata for each run, so the resolved versions remain part of the retained provenance.
+The wheel has no Python dependencies. The tests do: `mcp` as the MCP client, PyGObject, dbus-python, Pillow and the other packages of the `dev` dependency group. The Debian image installs them with the versions of `uv.lock`; the other images resolve them from the package index at build time. PyGObject, pycairo, and dbus-python compile from source in the isolated `venv-builder` stage; the runtime image adds only the `libgirepository-2.0-0` shared library they need and carries no compiler or development headers. The virtual environment keeps system site packages so distro-only modules such as NumPy stay importable. `environment.json` records the architecture, base digest, package snapshot, Python and KWin versions, the installed version of every distro package the image lists in `KWIN_MCP_SYSTEM_PACKAGES` (the same list its package-manager step installs), and installed `kwin-mcp` and `mcp` distribution metadata for each run, so the resolved versions remain part of the retained provenance.
 
 ## Arch Linux variant
 
@@ -41,38 +41,39 @@ KWrite cannot show that a multi-finger touch reached it, so the multi-finger ass
 
 - Package names differ from Debian: Fedora `dbus-tools` provides `dbus-run-session`/`dbus-send`, `xdpyinfo`/`xwininfo` replace `x11-utils`, `xorg-x11-server-Xvfb` provides `Xvfb`, `xorg-x11-server-Xwayland` provides Xwayland, and `mesa-demos` provides `glxinfo`/`eglinfo`. On Tumbleweed the equivalents are `dbus-1-tools`, `Mesa-demo-x`, `xwayland`, and the Python stack is `python313-*`.
 - Tumbleweed needs `imlib2-loaders` for `scrot` to write PNGs, `typelib-1_0-Atspi-2_0`/`typelib-1_0-Gtk-3_0` plus `python313-gobject-Gdk` for the AT-SPI2 and GTK probe paths, and `libkscreen6-plugin` for `kscreen-doctor`; Fedora needs `gobject-introspection` for the AT-SPI2 typelibs and `libkscreen` for `kscreen-doctor`.
-- Both install `konsole` for the terminal Unicode-paste test plus `spectacle`, `wtype`, `wl-clipboard`, `scrot`, and `xdotool` for the same suite coverage as Debian.
+- Both install `konsole` for the terminal Unicode-paste test plus `spectacle`, `wtype`, `wl-clipboard`, `scrot`, and `xdotool` for the same suite coverage as Debian. The tests use these programs as independent oracles; `agent-kwin` itself needs none of them except Spectacle for its screenshot fallback.
 
 ## Process topology
 
 ```text
 scripts/run-e2e-docker.sh
   |-- docker build
-  |     |-- build the kwin-mcp wheel
-  |     +-- install wheel with resolved dependencies in /opt/kwin-mcp-venv
+  |     |-- build the kwin-mcp wheel (Rust, maturin)
+  |     +-- install the wheel and the test dependencies in /opt/kwin-mcp-venv
   |
   +-- docker run (tester, UID 1000)
         |-- e2e-entrypoint.sh
         |     +-- write /artifacts/environment.json
         |
         +-- pytest tests/e2e
-              |-- engine-level virtual tests
-              |     +-- AutomationEngine
-              |           +-- dbus-run-session
+              |-- tool tests
+              |     +-- tests/driver <-- MCP stdio --> installed `agent-kwin mcp`
+              |           +-- supervisor process
+              |                 |-- dbus-daemon
               |                 |-- AT-SPI2 bus
               |                 +-- kwin_wayland --virtual
               |                       +-- KCalc, KWrite, Konsole, and test probes
               |
-              |-- installed MCP stdio tests
+              |-- MCP protocol tests
               |     +-- MCP ClientSession <-> installed `kwin-mcp`
-              |           +-- AutomationEngine and the virtual or connected session
+              |           +-- the virtual or connected session
               |
               +-- visual tests
                     |-- KWin 6.3/6.7: Xvfb inside the container
                     +-- dbus-run-session
                           |-- AT-SPI2 bus
                           +-- test-owned kwin_wayland
-                                |-- KWin 6.3/6.7: --x11-display + X11/scrot capture
+                                |-- KWin 6.3/6.7: --x11-display + X11 capture
                                 |-- KWin >=6.8: --virtual + ScreenShot2 capture
                                 |               + independent Spectacle PNG observer
                                 |-- Wayland applications
@@ -136,19 +137,19 @@ Additional arguments after the image command can select a file, node ID, marker,
 
 ### Direct AT-SPI startup coverage
 
-Virtual sessions normally activate AT-SPI2 through D-Bus. On a host whose SELinux policy denies that activation, `KWIN_MCP_ATSPI_DIRECT_START=1` in the **server environment** opts into direct startup; no other value enables it, and an application's `env` does not opt in. The helper (`dbus_service_file.py`) validates both service commands before launching, bounds service-file acquisition and rollback, and runs only after normal activation fails. The [README accessibility section](../README.md#accessibility-tree) describes the trust and confinement limits.
+Virtual sessions normally activate AT-SPI2 through D-Bus. On a host whose SELinux policy denies that activation, `AGENT_KWIN_ATSPI_DIRECT_START=1` in the **server environment** opts into direct startup; no other value enables it, and an application's `env` does not opt in. The helper process (`service_file.rs`) validates both service commands before launching, bounds service-file acquisition and rollback, and runs only after normal activation fails. The [README accessibility section](../README.md#accessibility-tree) describes the trust and confinement limits.
 
 Run the controlled activation-denial and execution-security tests with:
 
 ```bash
-scripts/run-e2e-docker.sh -- tests/e2e/test_session_atspi_direct_start.py tests/e2e/test_atspi_service_acquisition.py tests/e2e/test_atspi_exec_security.py -v
+scripts/run-e2e-docker.sh -- tests/e2e/test_session_atspi_direct_start.py tests/e2e/test_atspi_service_acquisition.py tests/e2e/test_atspi_start_native.py -v
 ```
 
 These tests simulate activation denial and stalled helpers; a successful container run does not verify behavior on an SELinux-enforcing Fedora host or real NFS/FUSE stalls.
 
 ## Test-file inventory
 
-The suite is organized by tool: one file per 1.0 tool for engine-level behavior, cross-cutting files for rules shared by several tools, and `test_mcp_*` files that drive the installed server over stdio through `mcp_harness.py`. Oracles are independent of the tool under test (`kwin_oracle.py` reads KWin through its own scripts, `atspi_oracle.py` reads AT-SPI2 directly, and the probes record the events they receive). Tests that cover a QA item carry `@pytest.mark.qa("QA-...")`; `tests/qa_trace.toml` maps every QA id to its tests.
+The suite is organized by tool: one file per tool for its behavior, cross-cutting files for rules shared by several tools, and `test_mcp_*` files for the MCP protocol. The per-tool files call the program through `tests/driver`, whose `AutomationEngine` offers the tools as Python methods over MCP stdio; the `test_mcp_*` files use `mcp_harness.py`. `test_*_native.py` files provoke failures from outside the program, with stub compositors, scripted buses and stopped processes. All of them test the binary named by `AGENT_KWIN_BINARY`, or else `agent-kwin` on `PATH`. Oracles are independent of the tool under test (`kwin_oracle.py` reads KWin through its own scripts, `atspi_oracle.py` reads AT-SPI2 directly, and the probes record the events they receive). Tests that cover a QA item carry `@pytest.mark.qa("QA-...")`; `tests/qa_trace.toml` maps every QA id to its tests.
 
 For each click-option case, including the held click, the input-option matrix checks exactly `count` alternating physical `button_press`/`button_release` pairs after a recorded event-sequence boundary, including their button and modifiers. GTK can group clicks across calls according to its multi-click settings; its synthetic `gtk_double_press` and `gtk_triple_press` events do not count as additional physical presses. The matrix retains visible button, modifier, and hold-duration checks and screenshot evidence. Separate isolated click golden comparisons still check GTK grouping and event timing.
 
@@ -163,7 +164,7 @@ For each click-option case, including the held click, the input-option matrix ch
 | `test_app_launch_log.py` | `app_launch`/`app_log`: a failed launch keeps the session and names `session_stop`; `env` reaches only the launched process; virtual `DISPLAY` stripped, live kept; tail, `0` = whole log, unknown pid, empty log; the log URI matches the resource. |
 | `test_screen_capture.py`, `test_screen_capture_visual.py` | `screen_capture`: `Frame` fields, `region` inside/outside/partial, `max_edge` `0`/null/server default, provider-unavailable errors with the server surviving; pixel oracles at output scales 1.0 and 1.45 through the version-selected visual backend. |
 | `test_element_query.py` | `element_query`: empty-locator and filtered headers, case-sensitive states, `max_depth` `0`, childless applications, `window_id`, `wait` present/absent/timeout/`timeout_ms=0`, scrollbar values. |
-| `test_element_refs.py` | Ref generation prefix, stale refs after a worker restart, role change rejected, `rect: null` target refused with the reason, `{ref, dx, dy}` hitting the neighbour. |
+| `test_element_refs.py` | Ref generation prefix, stale refs after the accessibility connection is replaced, role change rejected, `rect: null` target refused with the reason, `{ref, dx, dy}` hitting the neighbour. |
 | `test_element_act.py` | `element_act` by ref and by strict locator (depth 64, fail-closed), exact/spoken name matching, ordered fallback actions, zero candidates listing actions, `confirmed`/`sent_unconfirmed`, app-reported failure, `capture` after the action. |
 | `test_window_list.py` | `window_list`: every window kind with `kind`, `filter={kind:["normal"]}`, `{active:true}`, capability flags that match KWin, `desktops`, frame contains client, unknown app gives `[]`, a KWin timeout as a tool error. |
 | `test_desktop_list.py` | `desktop_list`: stable ids, names, the current desktop. |
@@ -182,20 +183,23 @@ For each click-option case, including the held click, the input-option matrix ch
 | `test_touch.py` | `touch_tap` without moving the pointer, tap hold progress, swipe scrolling KWrite, 2-finger delivery to the probe, 3 to 5 fingers consumed by KWin, pinch direction. |
 | `test_clipboard.py` | `clipboard_read`/`clipboard_write`: structured text, echo and length, NUL and 1 MiB text, the disabled-virtual gate remedy, live always enabled, empty selection error. |
 | `test_dbus_call.py` | `dbus_call` arguments as received by a test D-Bus service, `{reply, signature}`. |
-| `test_wayland_list.py` | `wayland_list`: raw-line substring filter (case-sensitive), parsed globals, missing `wayland-info` hint. |
+| `test_wayland_list.py` | `wayland_list`: raw-line substring filter (case-sensitive), parsed globals, compared with `wayland-info`. |
 | `test_terminal_unicode_paste.py` | `keyboard_type(method="unicode")` in Konsole running `cat`: byte-for-byte delivery through Ctrl+Shift+V (`route` `paste:ctrl+shift+v`), and a failed call leaves the next Return unaltered (#53). |
 | `test_unicode_clipboard_lifecycle.py` | Unicode clipboard paste: byte-for-byte restoration of every prior MIME type, empty prior selections, the secret hint, a concurrent user copy that must survive, a stalled prior owner, a single restore owner, survival across a live-session disconnect. |
-| `test_clipboard_helper_protocol.py` | The private `kwin_mcp.clipboard` helper driven directly against a test-owned KWin over data-control: READY timeout, framing errors, and restoring the prior selection. |
-| `test_spectacle_composition.py` | Spectacle fallback decisions for synthetic KWin topologies (#67): refused layouts before Spectacle starts on affected versions; controls that still capture. |
+| `test_clipboard_helper_protocol.py` | The program's private clipboard paste helper driven directly against a test-owned KWin over data-control: READY timeout, framing errors, and restoring the prior selection. |
 | `test_virtual_session_smoke.py` | The virtual-session smoke run, including the exact-virtual ScreenShot2 success probe `test_screen_capture_exact_virtual_backend` (automatically enabled on KWin 6.8 and later; legacy opt-in on KWin 6.3 and 6.7) and provider-unavailable errors. |
 | `test_session_accessibility_switch.py` | The `org.a11y.Status.IsEnabled` switch: on in virtual sessions; reported, left off by default, enabled by `enable_accessibility=true`, and restored at `session_stop` and on a server exit, including one that lands while a tool runs. |
-| `test_atspi_worker.py` | The long-lived AT-SPI2 worker: answers from the current bus after a replaced session, respawn of a killed worker, reaping of a stopped worker, no helper left after `session_stop`. |
 | `test_session_atspi_direct_start.py` | Exact server-environment opt-in, activation-denial warnings, `XDG_DATA_DIRS`, missing/invalid services, stalled-helper rollback, and direct-start cleanup. |
 | `test_atspi_service_acquisition.py` | Child-only service lookup, the 128 KiB limit, descriptor guards, nonregular candidates, symlinks, inaccessible roots, both-service preflight, registry revalidation, and literal argv/environment handoff. |
-| `test_atspi_exec_security.py` | Direct helper execution rejects shell builtins, implicit `PATH` search, function evaluation, and `ENOEXEC` fallback; permits valid shebang scripts and explicit interpreters; isolates Python customization and startup-handshake stdout. |
-| `test_eis_device_replacement.py`, `test_eis_handshake.py`, `test_lazy_libei.py` | Input after KWin replaces its EIS devices (#76), the scripted-libei handshake and device lifecycle, and a missing `libei.so.1` reported in `session_info` with the session still stoppable. |
+| `test_eis_device_replacement.py`, `test_input_eis_native.py` | Input after KWin replaces its EIS devices (#76), and the handshake and device lifecycle against a scripted KWin (`input_fakes.py`). |
+| `test_input_native.py` | Clipboard helper processes, typing routes and their timeouts, and pointer release after interrupted gestures. |
+| `test_capture_native.py` | Capture failures, Spectacle layouts (#67), layout changes during a burst, and burst timing, with a proxy bus in front of KWin. |
+| `test_elements_native.py`, `test_elements_windows_native.py` | Accessibility queries and actions on unreadable, failing or lost applications and buses (`elements_fakes.py`); window queries on a stopped compositor; a compositor that cannot be reached. |
+| `test_atspi_start_native.py` | Service-file lookup and the opt-in direct AT-SPI start: size limit, symlinks, FIFOs, denied roots, both services checked before either starts, and no `PATH` search or shell fallback. |
+| `test_session_native.py`, `test_session_exit_native.py`, `test_session_switch_native.py` | Session starts that fail, exits during starts, launches and waits, and an accessibility switch that stalls or refuses. |
+| `test_surface_native.py` | The REPL's replies, help and mistyped commands, the version, and sessions without KWin's EIS plugin. |
 | `test_pointer_reconnect.py` | A `pointer_click` after `session_stop` and `session_connect` to the same KWin reaches a new window under the parked cursor (#66). |
-| `test_environment_evidence.py`, `test_installed_package.py` | Allowlisted `environment.json` provenance; the installed distribution: version 1.0.0 equal to `pyproject.toml` and `serverInfo.version`, the `Production/Stable` classifier, entry points, `kwin-mcp --help` equal to the shipped usage text, usage errors with exit status 2. |
+| `test_environment_evidence.py`, `test_installed_package.py` | Allowlisted `environment.json` provenance; the installed distribution: version 1.0.0 equal to `pyproject.toml` and `serverInfo.version`, the `Production/Stable` classifier, the three executables, `kwin-mcp --help` equal to the shipped usage text, usage errors with exit status 2. |
 
 **Cross-cutting files**
 
@@ -209,7 +213,7 @@ For each click-option case, including the held click, the input-option matrix ch
 | `test_session_processes.py` | Sockets, process groups, reaping, and `PATH`-stub lifecycle regressions (bounded startup failure with stderr diagnostics, a reaped leader, a `SIGTERM`-ignoring descendant, waiting for `org.kde.KWin`). |
 | `test_exit_cleanup_virtual.py`, `test_exit_cleanup_live.py` | Server and CLI exit stop the session like `session_stop` on EOF, `SIGTERM`, `SIGHUP` and `SIGINT`, within the 2 s drain and the owned-process registry fallback, honoring `retention` and releasing held input; on a live session KWin and pre-existing apps survive. |
 | `test_a11y_text_formats.py` | Element text: the tree header for an empty locator, the found header, `NOT SATISFIED:` first, the unavailable-rect marker, text equal to the structured result's rendering. |
-| `test_cli_surface.py`, `test_cli_errors.py` | `kwin-mcp-cli` output equal to the server text for the same call; JSON model parameters; one `Error:` line per tool error, naming the replacement for an unknown argument. |
+| `test_cli_surface.py` | `kwin-mcp-cli` output equal to the server text for the same call; JSON model parameters; one `Error:` line per tool error, naming the replacement for an unknown argument. |
 | `test_input_options_matrix.py` | Every input option (`count`, `axis`, `unit`, `KeyChord`, `Target`, `Waypoint`, `capture`) against the GTK probe's recorded events and status pixels. |
 | `test_oracles.py` | Harness self-test: `kwin_oracle`, `atspi_oracle` and the probes validated independently of the tools. |
 | `test_visual_qa.py` | Pixel-backed GUI probe and KCalc oracles: hover repaint, cursor localization, animation bursts, CJK-versus-tofu rendering, binary-value transitions. |
@@ -234,12 +238,19 @@ For each click-option case, including the held click, the input-option matrix ch
 
 | File | Coverage |
 |---|---|
-| `tests/unit/test_spoken_name.py` | `spoken_name.py`: NFC/case folding, significant compatibility characters, Unicode whitespace, the seven allowed terminal punctuation marks, and word boundaries. |
-| `tests/unit/test_dbus_service_file.py` | `dbus_service_file.py`: `Exec=` argument splitting compared with real dbus-daemon activation, first-group/first-`Exec` rules, malformed files, line endings, and no expansion. |
+| `crates/agent-kwin/src/spoken_name.rs` | Its unit tests: NFC/case folding, significant compatibility characters, Unicode whitespace, the allowed terminal punctuation marks, and word boundaries. |
+| `crates/agent-kwin/src/service_file.rs` | Its unit tests: `Exec=` argument splitting as dbus-daemon does it, first-group/first-`Exec` rules, malformed files, line endings, and no expansion. |
 | `tests/unit/test_e2e_shards.py` | Behavioral subprocess tests for row-local E2E shard aggregation: exact five-file coverage, successful shard results, collected/full count agreement, and isolation from other rows. |
 | `tests/e2e/transient_probe.py` | GTK parent/child/nested transient windows for independent desktop-propagation and modal-refusal checks. |
 
-KWin-free tests live in `tests/unit/` and run on the host with `uv run pytest tests/unit` (CI's `unit` job, Python 3.12 to 3.14; dbus-python 1.4.0 does not import on CPython 3.15 yet). They cover the schemas against the design, unknown-argument and removed-tool errors, the renderers (`test_render.py` goldens), held-input state machines, selector and locator matching, KWin script rendering, CLI value parsing, row-local shard-status aggregation behavior, and the documentation gates.
+KWin-free tests live in two places. `cargo test` in `crates/agent-kwin` covers the program's modules: text rendering, held-input rules, selector and locator matching, spoken-name matching (`spoken_name.rs`), service files (`service_file.rs`), and argument parsing. `tests/unit/` runs on the host with `uv run pytest tests/unit` (CI's `unit` job) and covers the published tool listing against the design, row-local shard-status aggregation, and the documentation gates.
+
+`tests/faults.py` is a script, not a pytest file: broken compositors, killed processes, missing programs, races between session daemons, and a `PATH` without helper programs. It counts and kills processes, so give it a container of its own:
+
+```bash
+docker run --rm kwin-mcp-e2e \
+  /opt/kwin-mcp-venv/bin/python tests/faults.py /opt/kwin-mcp-venv/bin/agent-kwin
+```
 
 The CI workflow (`.github/workflows/e2e.yml`) runs `python -m pytest tests -v -m "not slow"` in the image, sharded across jobs, so it also collects `tests/unit`. `.github/workflows/e2e-slow.yml` runs the tests marked `slow`. The image's default command runs `tests/e2e`; `scripts/run-e2e-docker.sh` runs the whole `tests` tree unless you name a test path.
 
@@ -258,7 +269,7 @@ The screen-capture visual tests also drive frame-producing pointer, keyboard, to
 
 The native scale-1 exact-backend probe compares the product PNG's RGB pixels with an independent `/usr/bin/spectacle` PNG. Fractional-scale tests check logical geometry and pixel behavior without assuming that Spectacle's device-pixel grid equals ScreenShot2's logical grid. Both visual backends retain crop, retention, and coordinate-mapping failure checks.
 
-The physical-X11 transparent-gap and output-window-resize case (QA-CAP-009) keeps its existing setup and assertions in the Debian 6.3 amd64/arm64 slow lane. The mid-burst scale-change case (QA-CAP-016) runs on both backends: X11/scrot there, and ScreenShot2 on KWin 6.8 or later (run locally with `scripts/run-e2e-docker.sh`; the CI slow lane builds only the Debian 6.3 image).
+The physical-X11 transparent-gap and output-window-resize case (QA-CAP-009) keeps its existing setup and assertions in the Debian 6.3 amd64/arm64 slow lane. The mid-burst scale-change case (QA-CAP-016) runs on both backends: X11 there, and ScreenShot2 on KWin 6.8 or later (run locally with `scripts/run-e2e-docker.sh`; the CI slow lane builds only the Debian 6.3 image).
 
 ## Evidence layout
 
@@ -315,11 +326,8 @@ command keeps the `not slow` selection, strict skip handling, layer-shell requir
 existing timeouts. Image artifacts are retained for one day; diagnostic and status artifacts
 keep the repository's default retention.
 
-The `agent-kwin` jobs run the same suite against the Rust rewrite (`crates/agent-kwin`) on the
-same seven images and five shards: `agent-kwin.Dockerfile` adds the binary, built once per
-architecture, and the converted suite. The first shard of each row also runs the fault checks and
-compares the replies of both servers. The check `agent-kwin E2E` requires all of them. See
-`crates/agent-kwin/parity/README.md`.
+CI builds the wheel once per architecture and passes it to every image build in place of the
+`wheel` stage. The first shard of each row also runs `tests/faults.py`.
 
 Image artifacts use stable same-run names `e2e-image-LABEL`; status artifacts use
 `e2e-status-LABEL-sN`. Reruns overwrite these artifacts, allowing partial reruns to reuse
@@ -327,14 +335,12 @@ successful jobs from the same workflow run. Diagnostic archives remain attempt-s
 Checking the latest row job states before reading statuses prevents an older success from
 masking a newer failed, missing, or cancelled job.
 
-One test, the missing-command case of `test_app_launch_log.py`, fails only when the container runs on an emulated kernel such as an arm64 Docker host: qemu-user lets `execve` of a missing file report as exit 127 in the child instead of raising `FileNotFoundError`, so `app_launch` reports a launched process that immediately died. On a native amd64 runner the assertion holds.
-
 ## Screenshot backends and virtual/nested limitations
 
-ScreenShot2 and Spectacle are the normal Wayland screenshot backends. On KWin 6.3 and 6.7, the visual fixture keeps the nested Xvfb compositor, sets `KWIN_MCP_X11_SCREENSHOT=1`, and supplies its Xvfb `DISPLAY` to select X11/scrot capture. That path finds each KWin output's X window with `xwininfo`, rescales it to logical pixels, and mirrors the EIS pointer to the matching physical X position for cursor captures. On KWin 6.8 and later, the fixture starts a private `kwin_wayland --virtual` compositor with `/dev/udmabuf` and its host group, disables inherited X11 capture forcing, and selects ScreenShot2. It requires a real ScreenShot2 provider and Spectacle PNG during startup; the semantic pixel assertions and scale-1 independent PNG comparison test correctness separately.
+ScreenShot2 and Spectacle are the normal Wayland screenshot backends. On KWin 6.3 and 6.7, the visual fixture keeps the nested Xvfb compositor, sets `AGENT_KWIN_X11_SCREENSHOT=1`, and supplies its Xvfb `DISPLAY` to select X11 capture. That path finds each KWin output's X window, rescales it to logical pixels, and mirrors the EIS pointer to the matching physical X position for cursor captures. On KWin 6.8 and later, the fixture starts a private `kwin_wayland --virtual` compositor with `/dev/udmabuf` and its host group, disables inherited X11 capture forcing, and selects ScreenShot2. It requires a real ScreenShot2 provider and Spectacle PNG during startup; the semantic pixel assertions and scale-1 independent PNG comparison test correctness separately.
 
 The KWin 6.3 and 6.7 exact-virtual ScreenShot2 probe remains opt-in because those virtual backends do not return capture data in these images. KWin 6.8 and later automatically opt into the probe and fail clearly if `/dev/udmabuf` cannot be opened read/write. The fixture does not silently fall back to Xvfb. For fractional-scale tests, both backends set each output's scale through `kscreen-doctor` and wait until KWin reports it; `kscreen-doctor.log` preserves the command and output.
 
 Provider-unavailable tests establish the failure precondition explicitly. When the native screenshot plugin is loaded, they unload it through `org.kde.KWin /Plugins`, verify that the ScreenShot2 provider is absent and real Spectacle fails without writing a PNG, then reload the plugin and verify provider recovery. The suite checks actionable errors, no failed-capture PNG artifacts, and warnings after actions without killing the engine or installed MCP server. Separate Spectacle `PATH` stubs check delayed success beyond the former 10-second bound, a reported timeout, and exit 0 without a file; they test fallback control flow rather than native pixel correctness.
 
-The version-selected fixtures preserve semantic pixels, cursor localization, action frame bursts, crop and retention behavior, and the reported `Coordinate space` mapping. Physical multi-output capture and negative-origin layouts remain unverified, as does Spectacle partial coverage on those layouts. `test_spectacle_composition.py` checks fallback decisions for synthetic topologies; it does not establish physical-display pixel coverage.
+The version-selected fixtures preserve semantic pixels, cursor localization, action frame bursts, crop and retention behavior, and the reported `Coordinate space` mapping. Physical multi-output capture and negative-origin layouts remain unverified, as does Spectacle partial coverage on those layouts. `test_capture_native.py` checks fallback decisions for synthetic topologies; it does not establish physical-display pixel coverage.

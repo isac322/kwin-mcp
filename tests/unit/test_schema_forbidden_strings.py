@@ -3,12 +3,12 @@
 Shipped text is every string a client or a person reads from the product: tool
 titles and descriptions, every description inside the input and output schemas,
 the server ``instructions`` (with and without ``--default-live-session``), and the
-``kwin-mcp --help`` / ``kwin-mcp-cli --help`` output. Error texts are not shipped
-text: the removed-tool remedy legitimately names the old tool.
+``--help`` output of ``agent-kwin``, its MCP server and its REPL. Error texts are not
+shipped text: the removed-tool remedy legitimately names the old tool.
 
 The repository scan keeps the removed names out of everything a user reads about the
-current product: README, CONTRIBUTING, docker/README, ``integrations/``
-(plugin manifests, the SKILL source and its mirror), the marketplace manifest,
+current product: README, CONTRIBUTING, docker/README, the crate's README,
+``integrations/`` (plugin manifests, the SKILL source and its mirror), the marketplace manifest,
 ``pyproject.toml``, the current sections of CHANGELOG ([Unreleased]) and ROADMAP
 (milestones not marked ✅), plus the shipped server texts. Released CHANGELOG
 versions (the 1.0.0 migration tables included) and completed ROADMAP milestones are
@@ -19,16 +19,13 @@ as an input backend's key method are not tool names.
 
 from __future__ import annotations
 
-import asyncio
 import re
 from pathlib import Path
-from typing import Any
 
 import pytest
 from tool_surface import REMOVED_TOOL_NAMES, TOOL_NAMES
 
-from kwin_mcp import cli, server
-from kwin_mcp.server import build_server
+from ._server import instructions, output, published
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -64,19 +61,16 @@ def _descriptions(schema: object, path: str) -> list[tuple[str, str]]:
 def _shipped_texts() -> list[tuple[str, str]]:
     texts: list[tuple[str, str]] = []
     for argv in ([], ["--default-live-session"]):
-        built = build_server(argv)
         label = " ".join(argv) or "default"
-        assert built.instructions is not None
-        texts.append((f"instructions ({label})", built.instructions))
-        for tool in asyncio.run(built.list_tools()):
-            data: dict[str, Any] = tool.model_dump(mode="json", by_alias=True, exclude_none=True)
-            name = data["name"]
-            texts.append((f"{name}/title", data["title"]))
-            texts.append((f"{name}/description ({label})", data["description"]))
-            texts.extend(_descriptions(data["inputSchema"], f"{name}/inputSchema"))
-            texts.extend(_descriptions(data.get("outputSchema"), f"{name}/outputSchema"))
-    texts.append(("kwin-mcp --help", server._USAGE))
-    texts.append(("kwin-mcp-cli --help", cli._build_parser().format_help()))
+        texts.append((f"instructions ({label})", instructions(*argv)))
+        for tool in published(*argv):
+            name = tool["name"]
+            texts.append((f"{name}/title", tool["title"]))
+            texts.append((f"{name}/description ({label})", tool["description"]))
+            texts.extend(_descriptions(tool["inputSchema"], f"{name}/inputSchema"))
+            texts.extend(_descriptions(tool["outputSchema"], f"{name}/outputSchema"))
+    for command in (["--help"], ["mcp", "--help"], ["repl", "--help"]):
+        texts.append((" ".join(["agent-kwin", *command]), output(*command)))
     return texts
 
 
@@ -109,6 +103,7 @@ _SCANNED = (
     "CHANGELOG.md",
     "pyproject.toml",
     "docker/README.md",
+    "crates/agent-kwin/README.md",
     "integrations",
     ".claude-plugin",
 )
@@ -211,8 +206,9 @@ def test_history_sections_are_recognized() -> None:
     assert _is_history_heading(roadmap, "### M14: 1.0 Tool Surface Redesign") is False
     assert _is_history_heading(roadmap, "#### detail") is None
     scanned = {path.relative_to(REPO_ROOT).as_posix() for path in _scanned_files()}
-    assert {"README.md", "CHANGELOG.md"} <= scanned
-    assert not any(name.startswith(("src/", "tests/")) for name in scanned)
+    assert {"README.md", "CHANGELOG.md", "crates/agent-kwin/README.md"} <= scanned
+    code = ("crates/agent-kwin/src/", "python/", "tests/")
+    assert not any(name.startswith(code) for name in scanned)
 
 
 def test_stale_name_pattern_calibration() -> None:

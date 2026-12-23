@@ -9,16 +9,12 @@ call comes back with ``isError`` and the engine's teaching text.
 
 from __future__ import annotations
 
-import re
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from kwin_oracle import KWinOracle
 from mcp_harness import McpTestClient, running_mcp_server
-
-from kwin_mcp.core import AutomationEngine
-from kwin_mcp.models import WindowSelector
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -59,38 +55,6 @@ async def _engine_error(client: McpTestClient, name: str, arguments: dict[str, A
 
 
 # ── engine, no session ───────────────────────────────────────────────────
-
-
-@pytest.mark.parametrize(
-    "selector",
-    [WindowSelector(), WindowSelector(id=None, app_id=None, caption=None)],
-    ids=["no-arguments", "empty-name"],
-)
-def test_window_focus_without_a_selector_is_rejected_without_a_session(
-    selector: WindowSelector,
-) -> None:
-    with pytest.raises(ValueError, match=re.escape("\n".join(EMPTY_SELECTOR))):
-        AutomationEngine().window_focus(selector)
-
-
-def test_window_close_without_an_id_is_rejected_without_a_session() -> None:
-    with pytest.raises(ValueError, match=re.escape("\n".join(EMPTY_SELECTOR))):
-        AutomationEngine().window_close(WindowSelector())
-
-
-@pytest.mark.parametrize(
-    ("selector", "desktop", "message"),
-    [
-        (WindowSelector(), "desktop", EMPTY_SELECTOR),
-        (WindowSelector(id="{window}"), None, PLACE_NEEDS_A_PART),
-    ],
-    ids=["no-window-id", "no-desktop-id"],
-)
-def test_window_place_desktop_without_an_id_is_rejected_without_a_session(
-    selector: WindowSelector, desktop: str | None, message: tuple[str, str]
-) -> None:
-    with pytest.raises(ValueError, match=f"^{re.escape(chr(10).join(message))}$"):
-        AutomationEngine().window_place(selector, desktop=desktop)
 
 
 # ── over MCP ─────────────────────────────────────────────────────────────

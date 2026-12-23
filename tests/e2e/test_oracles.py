@@ -40,14 +40,14 @@ from window_zoo import (
     zoo_env,
 )
 
-from kwin_mcp.models import Point
+from driver.models import Point
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from session_harness import LiveKWin
 
-    from kwin_mcp.core import AutomationEngine
+    from driver.core import AutomationEngine
 
 E2E_DIR = Path(__file__).resolve().parent
 PROBE_SCRIPT = E2E_DIR / "interaction_probe.py"

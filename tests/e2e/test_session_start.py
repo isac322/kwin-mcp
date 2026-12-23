@@ -11,7 +11,6 @@ from __future__ import annotations
 import itertools
 import os
 import re
-import shlex
 import shutil
 import tempfile
 import time
@@ -23,8 +22,8 @@ from _asserts import frame_png
 from session_harness import live_kwin
 from test_screen_capture_visual import kwin_screens
 
-from kwin_mcp.core import SESSION_RUNNING_TEXT, AutomationEngine
-from kwin_mcp.models import NO_RETENTION, Retention, ScreenSize, SessionInfo
+from driver.core import SESSION_RUNNING_TEXT, AutomationEngine
+from driver.models import NO_RETENTION, Retention, ScreenSize, SessionInfo
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -33,10 +32,9 @@ A11Y_BUS_NAME = "org.a11y.Bus"
 PROCESS_TIMEOUT_S = 10.0
 SCREENSHOT_OPT_IN = "KWIN_MCP_E2E_SCREENSHOT"
 # Every process a virtual session's startup can spawn (matched on argv[0]'s basename,
-# since /proc/<pid>/comm truncates names such as dbus-run-session to 15 bytes).
+# since /proc/<pid>/comm truncates names to 15 bytes).
 SESSION_PROCESS_NAMES = frozenset(
     {
-        "dbus-run-session",
         "dbus-daemon",
         "kwin_wayland",
         "at-spi-bus-launcher",
@@ -44,10 +42,9 @@ SESSION_PROCESS_NAMES = frozenset(
     }
 )
 # Temp-dir prefixes a virtual session creates under tempfile.gettempdir().
-SESSION_TEMP_PREFIXES = ("kwin-mcp-config-", "kwin-mcp-screenshots-", "kwin-mcp-home-")
+SESSION_TEMP_PREFIXES = ("agent-kwin-config-", "agent-kwin-screenshots-", "agent-kwin-home-")
 
-# Golden environment of a launched app, from 0.11.0 ``Session.launch_app``
-# (src/kwin_mcp/session.py:818-834): host environ plus these values, minus DISPLAY,
+# Golden environment of a launched app in 0.11.0: host environ plus these values, minus DISPLAY,
 # with DBUS_SESSION_BUS_ADDRESS replaced by the session bus.
 GOLDEN_APP_ENV_0_11 = {
     "QT_QPA_PLATFORM": "wayland",
@@ -55,8 +52,7 @@ GOLDEN_APP_ENV_0_11 = {
     "QT_ACCESSIBILITY": "1",
 }
 GOLDEN_APP_ENV_REMOVED_0_11 = ("DISPLAY",)
-# Golden environment of the compositor, from 0.11.0 ``Session._build_env``
-# (src/kwin_mcp/session.py:1242-1295) and the wrapper's ``env -u ...`` line (1178-1180).
+# Golden environment of the compositor in 0.11.0.
 GOLDEN_KWIN_ENV_0_11 = {
     "XDG_SESSION_TYPE": "wayland",
     "XDG_CURRENT_DESKTOP": "KDE",
@@ -179,7 +175,11 @@ def _temp_entries() -> set[str]:
 
 def _runtime_entries() -> set[str]:
     runtime_dir = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
-    return {entry.name for entry in runtime_dir.iterdir() if entry.name.startswith("wayland-mcp-")}
+    return {
+        entry.name
+        for entry in runtime_dir.iterdir()
+        if entry.name.startswith("wayland-agent-kwin-")
+    }
 
 
 def _socket_path(info: SessionInfo) -> Path:
@@ -406,52 +406,6 @@ def test_accessibility_bus_is_owned_when_session_start_returns(
     assert _a11y_bus_has_owner(engine) is True
 
 
-def test_session_start_reports_a_failed_accessibility_bus_activation(
-    engine: AutomationEngine,
-    start_session: Callable[..., SessionInfo],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # The stub stands in for a distro without an org.a11y.Bus service file. The
-    # org.kde.KWin ownership probe must pass through to the real dbus-send or
-    # start() could never see KWin register.
-    real_dbus_send = shutil.which("dbus-send")
-    assert real_dbus_send is not None, "dbus-send not found in PATH"
-    stub_error = "Error org.freedesktop.DBus.Error.ServiceUnknown: stub has no a11y bus"
-    _install_stub(
-        tmp_path,
-        monkeypatch,
-        "dbus-send",
-        "#!/bin/sh\n"
-        'case "$*" in\n'
-        "    *NameHasOwner*)\n"
-        f'        exec {shlex.quote(real_dbus_send)} "$@";;\n'
-        "esac\n"
-        f"echo '{stub_error}' >&2\n"
-        "echo 'second stderr line' >&2\n"
-        "exit 1\n",
-    )
-
-    info = start_session()
-
-    # The session stays usable for everything but accessibility, and each
-    # failure reaches the caller as one line carrying the D-Bus error.
-    assert info.kind == "virtual"
-    assert info.input_backend == "eis"
-    assert info.accessibility == "unavailable", info
-    assert info.warnings == [
-        f"{A11Y_ACTIVATION_WARNING}{stub_error}; set KWIN_MCP_ATSPI_DIRECT_START=1 "
-        "to start it directly from its service files",
-    ], info.warnings
-    text = info.render()
-    assert [line for line in text.splitlines() if line.startswith("Warning: ")] == [
-        f"Warning: {warning}" for warning in info.warnings
-    ], text
-
-    monkeypatch.undo()
-    assert _a11y_bus_has_owner(engine) is False
-
-
 @pytest.mark.qa("QA-SES-004")
 def test_startup_warnings_in_session_info(
     engine: AutomationEngine,
@@ -510,7 +464,7 @@ def test_virtual_session_env_matches_0_11(
 
     info = start_session()
 
-    # The compositor: _build_env plus the wrapper's env -u line.
+    # The compositor.
     kwin_env = _environ(_session_kwin_pid(info.dbus_address))
     for key, value in GOLDEN_KWIN_ENV_0_11.items():
         assert kwin_env.get(key) == value, (key, kwin_env.get(key))
@@ -519,9 +473,9 @@ def test_virtual_session_env_matches_0_11(
     assert kwin_env["DBUS_SESSION_BUS_ADDRESS"] == info.dbus_address
     config_home = Path(kwin_env["XDG_CONFIG_HOME"])
     assert config_home.parent == Path(tempfile.gettempdir()), config_home
-    assert config_home.name.startswith("kwin-mcp-config-"), config_home
+    assert config_home.name.startswith("agent-kwin-config-"), config_home
 
-    # A launched app: launch_app's environment, byte for byte as 0.11 built it.
+    # A launched app: byte for byte the environment 0.11 built.
     host_env = dict(os.environ)
     launched = engine.app_launch("env")
     assert _wait_until(

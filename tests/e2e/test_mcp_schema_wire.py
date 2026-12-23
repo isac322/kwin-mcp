@@ -1,9 +1,8 @@
 """The ``tools/list`` bytes a client receives over stdio.
 
-``KwinServer.list_tools()`` post-processes the SDK listing (compacted schemas);
-these tests prove the post-processed listing is what reaches the wire, unchanged
-and stable, and that the release-gate budget and forbidden strings hold on the
-wire bytes, not only in-process.
+These tests prove that the listing is stable, within one server and between two, that it
+equals the snapshot, and that the release-gate budget and the forbidden strings hold for the
+wire bytes.
 """
 
 from __future__ import annotations
@@ -17,10 +16,10 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from mcp_harness import TOOL_NAMES, raw_mcp_client, running_mcp_server
 
-from kwin_mcp.server import build_server
+from driver.server import published_tools
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+    from collections.abc import Callable, Iterator
 
 pytestmark = pytest.mark.anyio
 
@@ -51,11 +50,6 @@ async def _wire_listing(*flags: str) -> list[dict[str, Any]]:
     return result["tools"]
 
 
-async def _in_process(argv: Sequence[str] = ()) -> list[dict[str, Any]]:
-    tools = await build_server(list(argv)).list_tools()
-    return [tool.model_dump(mode="json", by_alias=True, exclude_none=True) for tool in tools]
-
-
 def _v1(tools: list[dict[str, Any]]) -> int:
     view = [{key: tool[key] for key in V1_KEYS if key in tool} for tool in tools]
     return round(len(json.dumps({"tools": view}, separators=(",", ":"), ensure_ascii=False)) / 4)
@@ -75,7 +69,7 @@ def _strings(value: object, where: str) -> Iterator[tuple[str, str]]:
 
 
 @pytest.mark.qa("QA-SURF-017")
-async def test_stdio_listing_equals_snapshot_and_in_process() -> None:
+async def test_stdio_listing_is_stable_and_equals_snapshot() -> None:
     async with raw_mcp_client({}) as client:
         raw_listings: list[str] = []
         for _ in range(LISTINGS):
@@ -89,8 +83,7 @@ async def test_stdio_listing_equals_snapshot_and_in_process() -> None:
     wire = json.loads(raw_listings[0])
     assert [tool["name"] for tool in wire] == list(TOOL_NAMES)
 
-    in_process = await _in_process()
-    assert _canonical(wire) == _canonical(in_process)
+    assert _canonical(wire) == _canonical(published_tools())
 
     snapshot = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
     # The snapshot records the model- and client-visible fields of each tool.

@@ -437,6 +437,27 @@ mod tests {
                 r#"{"element":{"strict":{"query":"OK","app":"kcalc"}},"action":"Press"}"#,
             ),
             (
+                "pointer_click",
+                r#"target='{"ref":"e1.3","dx":0,"dy":0}'"#,
+                r#"{"target":{"ref":"e1.3","dx":0,"dy":0}}"#,
+            ),
+            (
+                "element_act",
+                r#"element='{"ref":"e2.7"}' action=Press"#,
+                r#"{"element":{"ref":"e2.7"},"action":"Press"}"#,
+            ),
+            ("window_list", r#"filter='{"kind":["normal"]}'"#, r#"{"filter":{"kind":["normal"]}}"#),
+            (
+                "window_place",
+                r#"window='{"id":"{k1}"}' frame='{"x":5}' desktop=d2"#,
+                r#"{"window":{"id":"{k1}"},"frame":{"x":5},"desktop":"d2"}"#,
+            ),
+            (
+                "touch_swipe",
+                r#"from='{"x":1,"y":2}' to='{"x":3,"y":4}' fingers=2"#,
+                r#"{"from":{"x":1,"y":2},"to":{"x":3,"y":4},"fingers":2}"#,
+            ),
+            (
                 "element_query",
                 r#"locator='{"app":"kcalc","states":["focused"]}' max_depth=3 wait='{"until":"absent","timeout_ms":100}'"#,
                 r#"{"locator":{"app":"kcalc","states":["focused"]},"max_depth":3,"wait":{"until":"absent","timeout_ms":100}}"#,
@@ -471,7 +492,29 @@ mod tests {
     }
 
     #[test]
+    fn boolean_words_are_case_insensitive() {
+        for (words, value) in [
+            (["true", "True", "TRUE", "tRuE", "yes", "YES", "Yes", "1"], true),
+            (["false", "False", "FALSE", "fAlSe", "no", "NO", "No", "0"], false),
+        ] {
+            for word in words {
+                let Ok(Call::SessionStart(start)) =
+                    parse("session_start", &format!("enable_clipboard={word}"))
+                else {
+                    panic!("refused: {word}");
+                };
+                assert_eq!(start.enable_clipboard, value, "{word}");
+            }
+        }
+        for word in ["", "tue", "banana", "2", "-1", "on", "off", " true "] {
+            let error = parse("session_start", &format!("enable_clipboard='{word}'")).unwrap_err();
+            assert!(error.starts_with("Invalid boolean literal"), "{word}: {error}");
+        }
+    }
+
+    #[test]
     fn mistakes_are_refused_before_the_engine_runs() {
+        let dbus = |args: &str| format!("service=a.b path=/ interface=a.b method=C args='{args}'");
         let cases = [
             (
                 "session_start",
@@ -479,22 +522,44 @@ mod tests {
                 "invalid literal for int() with base 10: 'true'",
             ),
             ("session_start", "output_count=1.5", "invalid literal for int()"),
+            (
+                "session_start",
+                "output_count=1000000000000000000000000000000",
+                "1000000000000000000000000000000 is too large",
+            ),
+            (
+                "session_start",
+                r#"{"output_count": 1000000000000000000000000000000}"#,
+                "validation error",
+            ),
             ("session_start", r#"{"output_count": true}"#, "validation error"),
             ("session_start", r#"{"output_count": 1.5}"#, "validation error"),
             ("session_start", r#"{"output_count": 2.0}"#, "validation error"),
             ("session_start", r#"{"output_count": "2"}"#, "validation error"),
             ("session_start", r#"{"output_count": null}"#, "validation error"),
-            ("session_start", "enable_clipboard=banana", "Invalid boolean literal 'banana'"),
-            ("session_start", "enable_clipboard=' true '", "Invalid boolean literal"),
             ("pointer_click", r#"target='{"x": 1}'"#, "validation error"),
             ("pointer_click", r#"target='{"x": 1, "y": 2, "ref": "e1.1"}'"#, "validation error"),
             ("pointer_click", "target={}", "validation error"),
             ("pointer_click", "target='{bad json'", "1 validation error for "),
+            ("pointer_click", "target='not json'", "1 validation error for "),
+            ("dbus_call", &dbus("[42]"), "validation error"),
+            ("dbus_call", &dbus(r#"[["string:hello"]]"#), "validation error"),
+            ("dbus_call", &dbus(r#"[{"value":"hello"}]"#), "validation error"),
             ("pointer_click", "target", "Invalid argument: 'target' (expected key=value)"),
             ("pointer_click", "nosuchparam=1", "unexpected keyword argument 'nosuchparam'"),
             ("pointer_click", "", "missing 1 required positional argument: 'target'"),
             ("pointer_drag", "", "missing 2 required positional arguments: 'from' and 'to'"),
             ("pointer_hold", r#"phase=movee target='{"x":1,"y":1}'"#, "validation error"),
+            (
+                "pointer_hold",
+                r#"{"phase": "movee", "target": {"x": 100, "y": 100}}"#,
+                "validation error",
+            ),
+            (
+                "pointer_scroll",
+                r#"target='{"x":1,"y":2}' delta=1 axis=diagonal"#,
+                "validation error",
+            ),
             ("keyboard_hold", "phase=relase keys=shift", "validation error"),
             ("keyboard_type", "text=hi method=unicod", "validation error"),
             ("keyboard_type", "text='unterminated", "No closing quotation"),

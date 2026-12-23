@@ -109,3 +109,40 @@ async fn bounded<T>(
 ) -> Result<T, BusError> {
     tokio::time::timeout(timeout, future).await.unwrap_or(Err(BusError::Timeout(timeout)))
 }
+
+#[cfg(test)]
+pub(crate) mod test_bus {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, Command, Stdio};
+
+    /// A message bus of its own for one test, stopped when dropped.
+    pub(crate) struct PrivateBus {
+        daemon: Child,
+        pub(crate) address: String,
+    }
+
+    impl PrivateBus {
+        pub(crate) fn start() -> Self {
+            let mut daemon = Command::new("dbus-daemon")
+                .args(["--session", "--nofork", "--print-address"])
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("start dbus-daemon");
+            let mut address = String::new();
+            let stdout = daemon.stdout.take().expect("piped");
+            BufReader::new(stdout).read_line(&mut address).expect("read the bus address");
+            Self { daemon, address: address.trim().to_owned() }
+        }
+
+        pub(crate) fn stop(&mut self) {
+            let _ = self.daemon.kill();
+            let _ = self.daemon.wait();
+        }
+    }
+
+    impl Drop for PrivateBus {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+}

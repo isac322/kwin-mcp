@@ -20,10 +20,10 @@ from _suite_policy import VIRTUAL_SCREENSHOT_SKIP_PREFIX
 from PIL import Image, ImageChops
 from visual_harness import nested_visual_kwin, requires_native_capture, spectacle_oracle
 
-from kwin_mcp.models import Locator, Wait
+from driver.models import Locator, Wait
 
 if TYPE_CHECKING:
-    from kwin_mcp.core import AutomationEngine
+    from driver.core import AutomationEngine
 
 MIN_SCREENSHOT_BYTES = 10_000
 SCREENSHOT_SERVICE = "org.kde.KWin.ScreenShot2"
@@ -113,7 +113,7 @@ def test_screen_capture_exact_virtual_backend(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("DISPLAY", "")
-    monkeypatch.setenv("KWIN_MCP_X11_SCREENSHOT", "0")
+    monkeypatch.setenv("AGENT_KWIN_X11_SCREENSHOT", "0")
     bus_names = kcalc_session.dbus_call(
         service="org.freedesktop.DBus",
         path="/",

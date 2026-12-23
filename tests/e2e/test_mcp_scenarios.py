@@ -54,7 +54,7 @@ if TYPE_CHECKING:
     from atspi_oracle import AtspiNode
     from mcp_harness import McpTestClient
 
-    from kwin_mcp.models import (
+    from driver.models import (
         AppLaunchResult,
         DesktopList,
         ElementActResult,

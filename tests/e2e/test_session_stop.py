@@ -28,18 +28,18 @@ from probe_session import (
 )
 from session_harness import live_kwin
 
-from kwin_mcp.models import HeldInput, SessionStopResult
+from driver.models import HeldInput, SessionStopResult
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from probe_session import Event
 
-    from kwin_mcp.core import AutomationEngine
-    from kwin_mcp.models import AppLaunchResult, ElementList, SessionInfo
+    from driver.core import AutomationEngine
+    from driver.models import AppLaunchResult, ElementList, SessionInfo
 
 KCALC_CLASS = "org.kde.kcalc"
-# session.py escalates launched-app groups: SIGTERM, a 3 s grace, then SIGKILL.
+# session_stop escalates launched-app groups: SIGTERM, a 3 s grace, then SIGKILL.
 APP_TERM_GRACE_S = 3.0
 CENSUS_TIMEOUT_S = 10.0
 SIGTERM_BIT = 1 << (15 - 1)

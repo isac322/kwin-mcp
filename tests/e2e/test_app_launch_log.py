@@ -24,8 +24,8 @@ from conftest import SCREEN_HEIGHT, SCREEN_WIDTH
 from mcp_harness import running_mcp_server
 from session_harness import live_kwin
 
-from kwin_mcp.core import AutomationEngine
-from kwin_mcp.models import (
+from driver.core import AutomationEngine
+from driver.models import (
     AppLaunchResult,
     AppLogResult,
     SessionInfoResult,
@@ -436,7 +436,7 @@ async def test_failed_app_launch_keeps_the_session_and_names_session_stop() -> N
         assert all(_is_live(pid) for pid in session_kwin), session_kwin
         assert artifacts_dir.is_dir() and socket.is_socket()
 
-        # Parity: an app that launches and exits at once is not a failure.
+        # An app that launches and exits at once is not a failure.
         launched, _ = await client.call_structured("app_launch", {"command": "true"})
         assert launched["command"] == "true"
 

@@ -1159,9 +1159,29 @@ mod tests {
     }
 
     #[test]
+    fn a_new_home_is_registered_for_removal_before_the_supervisor_starts() {
+        for (home, prefix) in
+            [(HomeMode::Host, "agent-kwin-config-"), (HomeMode::Isolated, "agent-kwin-home-")]
+        {
+            let harness = Harness::new();
+            let config = SessionConfig { home, ..SessionConfig::default() };
+            let mut registered = Vec::new();
+            let result = VirtualSession::start(&harness.host, &config, 4.0, |_| {
+                registered = harness.host.registry.temp_paths();
+                assert_eq!(harness.temp_dirs(prefix).len(), 1, "{prefix}");
+                assert!(registered.contains(&harness.temp_dirs(prefix)[0]), "{registered:?}");
+                Ok(Command::new("agent-kwin-no-such"))
+            });
+            assert!(result.is_err());
+            assert!(!registered.is_empty());
+        }
+    }
+
+    #[test]
     fn homes_are_private_and_seeded() {
         let harness = Harness::new();
         let mut session = harness.start(HomeMode::Isolated, Retention::default());
+        assert!(harness.temp_dirs("agent-kwin-config-").is_empty());
         let home = session.info.home_dir.clone().unwrap();
         assert_eq!(home.metadata().unwrap().permissions().mode() & 0o777, 0o700);
         for subdir in [".config", ".local/share", ".local/state", ".cache"] {
@@ -1174,7 +1194,8 @@ mod tests {
         let mut session = harness.start(HomeMode::Host, Retention::default());
         let config_dirs = harness.temp_dirs("agent-kwin-config-");
         assert_eq!(config_dirs.len(), 1);
-        assert!(config_dirs[0].join("kwalletrc").is_file());
+        let wallet = fs::read_to_string(config_dirs[0].join("kwalletrc")).unwrap();
+        assert!(wallet.contains("Enabled=false"));
         session.stop();
     }
 
@@ -1230,6 +1251,16 @@ mod tests {
         assert_eq!(get(&env, "WAYLAND_DISPLAY"), Some(SOCKET_NAME));
         assert_eq!(get(&env, "DBUS_SESSION_BUS_ADDRESS"), Some("unix:path=/session"));
         assert_eq!(get(&env, "QT_QPA_PLATFORM"), Some("offscreen"));
+
+        // An explicit display is a deliberate choice; the session bus is not negotiable.
+        let displays = BTreeMap::from(
+            [("DISPLAY", ":9"), ("WAYLAND_DISPLAY", "wayland-other")]
+                .map(|(name, value)| (name.to_owned(), value.to_owned())),
+        );
+        let env = virtual_app_vars(host.clone(), &info, &displays);
+        assert_eq!(get(&env, "DISPLAY"), Some(":9"));
+        assert_eq!(get(&env, "WAYLAND_DISPLAY"), Some("wayland-other"));
+        assert_eq!(get(&env, "DBUS_SESSION_BUS_ADDRESS"), Some("unix:path=/session"));
 
         // On the user's own desktop the caller decides.
         let env = live_app_vars(host, &info, &extra);

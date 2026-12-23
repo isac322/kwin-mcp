@@ -3,7 +3,7 @@
 Every expectation is checked against an oracle the test owns: ``atspi_oracle``
 walks the accessibility bus in its own process, ``kwin_oracle`` reads KWin's
 window list with test-owned scripts, and the session bus is watched with
-``dbus-monitor`` for the worker's poll cadence. A tool's own report is never
+``dbus-monitor`` for the poll cadence. A tool's own report is never
 the evidence for itself.
 
 The element scenes come from KCalc, ``window_zoo`` and a small GTK fixture
@@ -17,8 +17,7 @@ Deviations from the QA items, forced by the image or by the design S:
   AT-SPI role ``button``: the items' ``query:'7'`` / ``role:'push button'``
   become ``query:'seven'`` / ``role:'button'`` where they must select the key
   (``query:'7'`` is still exercised as written in QA-ELEM-005).
-- Long text is cut at 200 characters with ``…`` (U+2026), the 0.11 marker the
-  worker keeps, not ``...``.
+- Long text is cut at 200 characters with ``…`` (U+2026), the 0.11 marker, not ``...``.
 - Every KWin session registers KWin itself as the AT-SPI application ``kwin``,
   so "no accessible applications" needs a test-owned compositor whose KWin runs
   without Qt accessibility (``live_kwin(accessible_kwin=False)``).
@@ -42,7 +41,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import pytest
 from _asserts import element_count
@@ -52,15 +51,15 @@ from session_harness import live_kwin
 from window_zoo import APP_ID as ZOO_APP
 from window_zoo import DEEP_BUTTON, DEEP_LABELS, MAIN_CAPTION, ZooProcess, zoo_env
 
-from kwin_mcp.models import ElementPoint, Locator, RefAddr, StrictAddr, Wait, WindowSelector
+from driver.models import ElementPoint, Locator, RefAddr, StrictAddr, Wait, WindowSelector
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
 
     from atspi_oracle import AtspiNode
 
-    from kwin_mcp.core import AutomationEngine
-    from kwin_mcp.models import AppLaunchResult, ElementList, SessionInfo, UIElement
+    from driver.core import AutomationEngine
+    from driver.models import AppLaunchResult, ElementList, SessionInfo, UIElement
 
 E2E_DIR = Path(__file__).resolve().parent
 GUI_PROBE = E2E_DIR / "gui_probe.py"
@@ -79,7 +78,7 @@ FIXTURE_CAPTION = "EQ Fixture"
 VANISH_CAPTION = "EQ Vanish"
 VANISH_BUTTON = "Vanish Button"
 DESCRIPTION = "zebra-description-only"
-# Every reason the worker gives for a null rect (0.11's codes plus the app node's own).
+# Every reason given for a null rect (0.11's codes plus the app node's own).
 UNAVAILABLE_REASONS = frozenset(
     {
         "no-extents",
@@ -390,7 +389,7 @@ def _launch_kwrite(
     wait_for_app("kwrite")
 
 
-# ── ported 0.11 contracts ─────────────────────────────────────────────────
+# ── 0.11 contracts ─────────────────────────────────────────────────
 
 
 def test_element_query_tree_role_filter_narrows_rendered_elements(
@@ -582,24 +581,6 @@ def test_element_query_depth_one_reports_when_no_accessible_apps_exist(
             assert output.render() == "(no accessible applications found)"
         finally:
             engine.session_stop()
-
-
-def test_element_query_wait_longer_than_the_atspi_request_timeout_times_out_softly(
-    kcalc_session: AutomationEngine,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A wait longer than the per-request bound returns its own timeout, not a worker kill."""
-    from kwin_mcp import core
-
-    monkeypatch.setattr(core, "_ATSPI_TIMEOUT_S", 1.0)
-    generation = kcalc_session._atspi_generation
-
-    result = kcalc_session.element_query(Locator(query="zzz"), wait=Wait(timeout_ms=2500))
-
-    assert result.wait is not None and not result.wait.satisfied, result.render()
-    assert result.wait.elapsed_ms >= 2500, result.wait
-    assert result.render().startswith("NOT SATISFIED: Timeout after 2500 ms"), result.render()
-    assert kcalc_session._atspi_generation == generation
 
 
 @pytest.mark.qa("QA-ELEM-008")
@@ -1042,7 +1023,9 @@ def test_wait_defaults(kcalc_session: AutomationEngine) -> None:
     unloadScript to the next poll's first loadScript.
     """
     info = _info(kcalc_session)
-    kcalc_session.element_query(Locator(app="kcalc", query="seven"))  # worker up
+    kcalc_session.element_query(
+        Locator(app="kcalc", query="seven")
+    )  # connects to the accessibility bus
     monitor = subprocess.Popen(
         [
             "dbus-monitor",
@@ -1162,7 +1145,7 @@ def test_invalid_state_diagnostics_preserve_valid_absence(kcalc_session: Automat
                 engine.element_query(locator, wait=wait)
             assert repr(state) in str(exc.value)
             assert f"Did you mean {suggestion!r}?" in str(exc.value)
-            assert engine._atspi_generation == generation, "invalid locator restarted the worker"
+            assert engine._atspi_generation == generation, "invalid locator reset the refs"
         with pytest.raises(RuntimeError, match="Unknown AT-SPI state nick"):
             engine.element_act(StrictAddr(strict=locator), "Press")
         assert engine._atspi_generation == generation
@@ -1192,50 +1175,6 @@ def test_invalid_state_diagnostics_preserve_valid_absence(kcalc_session: Automat
     assert engine._atspi_generation == generation
 
 
-@pytest.mark.qa("QA-ELEM-017")
-def test_timeout_ms_zero_polls_once(
-    kcalc_session: AutomationEngine, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    kcalc_session.element_query(Locator(app="kcalc", query="seven"))  # worker up
-    run_atspi = kcalc_session._run_atspi
-    requests: list[str] = []
-
-    def counting(op: str, **kwargs: Any) -> dict[str, Any]:
-        requests.append(op)
-        return run_atspi(op, **kwargs)
-
-    monkeypatch.setattr(kcalc_session, "_run_atspi", counting)
-    present = Locator(app="kcalc", query="seven", role="button")
-    absent = Locator(app="kcalc", query="never")
-    for timeout_ms in (0, -5, -999999):
-        for locator, satisfied in ((present, True), (absent, False)):
-            requests.clear()
-            started = time.monotonic()
-            result = kcalc_session.element_query(locator, wait=Wait(timeout_ms=timeout_ms))
-            wall_s = time.monotonic() - started
-            assert requests == ["wait"], requests
-            assert result.wait is not None and result.wait.satisfied is satisfied, result.render()
-            assert result.wait.timeout_ms == timeout_ms
-            assert wall_s < 1.0 and result.wait.elapsed_ms < 1000, (timeout_ms, wall_s)
-            assert bool(result.elements) is satisfied
-            if not satisfied:
-                assert result.render().startswith(
-                    f"NOT SATISFIED: Timeout after {timeout_ms} ms"
-                ), result.render()
-
-    worker = kcalc_session._atspi_proc
-    assert worker is not None
-    cpu_before = _cpu_seconds(worker.pid) + _cpu_seconds(os.getpid())
-    started = time.monotonic()
-    result = kcalc_session.element_query(absent, wait=Wait(timeout_ms=300, poll_interval_ms=-53))
-    wall_s = time.monotonic() - started
-    cpu_s = _cpu_seconds(worker.pid) + _cpu_seconds(os.getpid()) - cpu_before
-    assert result.wait is not None and not result.wait.satisfied
-    # A15: at most 3x the stated 300 ms (the last poll may run past the deadline).
-    assert result.wait.elapsed_ms >= 300 and wall_s <= 0.9, (result.wait, wall_s)
-    assert cpu_s < 0.5 * wall_s, (cpu_s, wall_s)
-
-
 @pytest.mark.qa("QA-ELEM-018")
 def test_windows_changed_repoll(
     engine: AutomationEngine, start_session: Callable[..., SessionInfo], fixture_script: Path
@@ -1245,8 +1184,8 @@ def test_windows_changed_repoll(
     with fixture_app(info, fixture_script) as app:
         # 200 extra labels stretch each walk, so the window burst below lands between
         # the walk's two KWin snapshots.
-        app.expect("window:EQ Labels", start=app.send("labels 200"))
-        _wait_for(engine, Locator(app=FIXTURE, query="EQ Label 0199"))
+        app.expect("window:EQ Labels", start=app.send("labels 2000"))
+        _wait_for(engine, Locator(app=FIXTURE, query="EQ Label 1999"))
         _wait_for(engine, target)
         walk_started = time.monotonic()
         settled = engine.element_query(target)

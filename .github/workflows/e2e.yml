@@ -68,15 +68,13 @@ jobs:
           install -d shard-status
           install -d "${{ runner.temp }}/e2e-image"
 
-      - &download_image
-        name: Download the KWin test image
+      - name: Download the KWin test image
         uses: actions/download-artifact@v8
         with:
           name: e2e-image-${{ matrix.row.label }}
           path: ${{ runner.temp }}/e2e-image
 
-      - &load_image
-        name: Load the KWin test image
+      - name: Load the KWin test image
         shell: bash
         run: |
           set -o pipefail
@@ -95,9 +93,9 @@ jobs:
             --workdir /workspace \
             kwin-mcp-e2e \
             /bin/sh -c '
-              /opt/kwin-mcp-venv/bin/ruff check --no-cache src tests &&
-              /opt/kwin-mcp-venv/bin/ruff format --check --no-cache src tests &&
-              /opt/kwin-mcp-venv/bin/ty check src tests
+              /opt/kwin-mcp-venv/bin/ruff check --no-cache python scripts tests &&
+              /opt/kwin-mcp-venv/bin/ruff format --check --no-cache python scripts tests &&
+              /opt/kwin-mcp-venv/bin/ty check python tests
             '
 
       # The aggregator proves the shards partition the suite: their
@@ -125,8 +123,7 @@ jobs:
       # path. KWin >= 6.8 also needs the host's udmabuf allocator for its
       # virtual software render device; only the actual E2E container gets it
       # when needed.
-      - &udmabuf
-        name: Prepare the udmabuf software allocator when required
+      - name: Prepare the udmabuf software allocator when required
         shell: bash
         run: |
           set -euo pipefail
@@ -208,6 +205,25 @@ jobs:
                 --junitxml=/artifacts/junit.xml \
             2>&1 | tee "$E2E_ARTIFACT_DIR/pytest.log"
 
+      # Kills processes and expects none to be left, so it needs a container of its own.
+      - name: Run the fault and isolation checks
+        if: ${{ !cancelled() && matrix.shard == 1 }}
+        shell: bash
+        run: |
+          set -o pipefail
+          docker_args=()
+          if [[ "${KWIN_MCP_NEEDS_UDMABUF:-0}" == 1 ]]; then
+            docker_args+=(--device=/dev/udmabuf:/dev/udmabuf:rw)
+            docker_args+=(--group-add "$(stat -c '%g' /dev/udmabuf)")
+            docker_args+=(--env KWIN_MCP_E2E_SCREENSHOT=1)
+          fi
+          timeout --signal=INT --kill-after=1m 10m \
+            docker run --rm "${docker_args[@]}" \
+              --volume "$PWD/$E2E_ARTIFACT_DIR:/artifacts" \
+              kwin-mcp-e2e \
+              /opt/kwin-mcp-venv/bin/python tests/faults.py /opt/kwin-mcp-venv/bin/agent-kwin \
+              2>&1 | tee "$E2E_ARTIFACT_DIR/faults.log"
+
       - name: Collect container diagnostics
         if: failure()
         shell: bash
@@ -253,8 +269,38 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  wheel:
+    name: Build the wheel (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-26.04
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the wheel
+        run: |
+          docker build --file docker/e2e.Dockerfile --target wheel \
+            --output type=local,dest=wheel .
+
+      - name: Upload the wheel
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-wheel-${{ matrix.arch }}
+          path: wheel/*.whl
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
   build-image:
     name: Build E2E image (${{ matrix.row.label }})
+    needs: wheel
     strategy:
       fail-fast: false
       matrix:
@@ -264,8 +310,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Download the wheel
+        uses: actions/download-artifact@v8
+        with:
+          name: e2e-wheel-${{ contains(matrix.row.label, 'arm64') && 'arm64' || 'amd64' }}
+          path: wheel
+
       - name: Build the KWin test image
-        run: docker build --file "${{ matrix.row.dockerfile }}" --tag kwin-mcp-e2e .
+        run: |
+          docker build --file "${{ matrix.row.dockerfile }}" \
+            --build-context wheel=wheel --tag kwin-mcp-e2e .
 
       - name: Export the KWin test image
         shell: bash
@@ -378,159 +432,3 @@ jobs:
           --jobs-file "${{ runner.temp }}/e2e-jobs.json"
           --label "${{ matrix.row.label }}"
           --shards 5
-
-  # The Rust rewrite (crates/agent-kwin) runs the same suite on the same images.
-  agent-kwin-binary:
-    name: Build agent-kwin (${{ matrix.arch }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-26.04
-          - arch: arm64
-            runner: ubuntu-26.04-arm
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Build the release binary
-        run: |
-          docker build --file docker/agent-kwin.Dockerfile --target agent-kwin-builder \
-            --output type=local,dest=agent-kwin-binary .
-
-      - name: Upload the release binary
-        uses: actions/upload-artifact@v7
-        with:
-          name: agent-kwin-${{ matrix.arch }}
-          path: agent-kwin-binary/agent-kwin
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 7
-
-  agent-kwin-shard:
-    name: agent-kwin E2E (${{ matrix.row.label }}, ${{ matrix.shard }}/5)
-    needs: [build-image, agent-kwin-binary]
-    if: ${{ !cancelled() }}
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5]
-        row: *e2e_rows
-    runs-on: ${{ matrix.row.runner }}
-    timeout-minutes: 40
-    env:
-      E2E_ARTIFACT_DIR: artifacts/agent-kwin/${{ matrix.row.label }}-s${{ matrix.shard }}
-      E2E_CONTAINER_NAME: agent-kwin-e2e-${{ matrix.row.label }}-s${{ matrix.shard }}
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Create the artifact directories
-        run: |
-          install -d -m 0777 "$E2E_ARTIFACT_DIR"
-          install -d "${{ runner.temp }}/e2e-image"
-
-      - *download_image
-      - *load_image
-
-      - name: Download the release binary
-        uses: actions/download-artifact@v8
-        with:
-          name: agent-kwin-${{ contains(matrix.row.label, 'arm64') && 'arm64' || 'amd64' }}
-          path: agent-kwin-binary
-
-      - name: Add the binary and its test suite to the image
-        run: |
-          docker build --file docker/agent-kwin.Dockerfile \
-            --build-context agent-kwin-builder=agent-kwin-binary \
-            --build-arg E2E_IMAGE=kwin-mcp-e2e --tag agent-kwin-e2e .
-
-      - *udmabuf
-
-      - name: Write the common container arguments
-        shell: bash
-        run: |
-          args=(--volume "$PWD/$E2E_ARTIFACT_DIR:/artifacts")
-          if [[ "${KWIN_MCP_NEEDS_UDMABUF:-0}" == 1 ]]; then
-            args+=(--device=/dev/udmabuf:/dev/udmabuf:rw)
-            args+=(--group-add "$(stat -c '%g' /dev/udmabuf)")
-            args+=(--env KWIN_MCP_E2E_SCREENSHOT=1)
-          fi
-          printf '%s\n' "${args[@]}" > "${{ runner.temp }}/docker-args"
-
-      - name: Require every excluded test to exist
-        if: matrix.shard == 1
-        shell: bash
-        run: |
-          set -o pipefail
-          docker run --rm --env KWIN_MCP_ARTIFACT_DIR= --env AGENT_KWIN_CHECK_EXCLUDED=1 \
-            agent-kwin-e2e /app/crates/agent-kwin/parity/run-e2e.sh --collect-only -q | tail -n 3
-
-      - name: Run the end-to-end tests against agent-kwin
-        shell: bash
-        run: |
-          set -o pipefail
-          mapfile -t docker_args < "${{ runner.temp }}/docker-args"
-          timeout --signal=INT --kill-after=1m 25m \
-            docker run "${docker_args[@]}" \
-              --name "$E2E_CONTAINER_NAME" \
-              --env KWIN_MCP_E2E_STRICT_SKIPS=1 \
-              --env KWIN_MCP_E2E_REQUIRE=layer-shell \
-              agent-kwin-e2e \
-              /app/crates/agent-kwin/parity/run-e2e.sh -v \
-                -m "not slow" \
-                --kwin-shard="${{ matrix.shard }}/5" \
-                --junitxml=/artifacts/junit.xml \
-              2>&1 | tee "$E2E_ARTIFACT_DIR/pytest.log"
-
-      - name: Run the fault and isolation checks
-        if: ${{ !cancelled() && matrix.shard == 1 }}
-        shell: bash
-        run: |
-          set -o pipefail
-          mapfile -t docker_args < "${{ runner.temp }}/docker-args"
-          timeout --signal=INT --kill-after=1m 10m \
-            docker run --rm "${docker_args[@]}" agent-kwin-e2e \
-              /opt/kwin-mcp-venv/bin/python \
-              /app/crates/agent-kwin/parity/faults.py /opt/agent-kwin/agent-kwin \
-              2>&1 | tee "$E2E_ARTIFACT_DIR/faults.log"
-
-      - name: Compare every reply with kwin-mcp
-        if: ${{ !cancelled() && matrix.shard == 1 }}
-        shell: bash
-        run: |
-          set -o pipefail
-          mapfile -t docker_args < "${{ runner.temp }}/docker-args"
-          timeout --signal=INT --kill-after=1m 10m \
-            docker run --rm "${docker_args[@]}" agent-kwin-e2e \
-              /opt/kwin-mcp-venv/bin/python \
-              /app/crates/agent-kwin/parity/differential.py \
-              kwin-mcp "/opt/agent-kwin/agent-kwin mcp" \
-              2>&1 | tee "$E2E_ARTIFACT_DIR/differential.log"
-
-      - name: Remove the test container
-        if: always()
-        run: docker rm --force "$E2E_CONTAINER_NAME" || true
-
-      - name: Normalize artifact permissions
-        if: always()
-        run: sudo chmod -R a+rX "$E2E_ARTIFACT_DIR"
-
-      - name: Upload the agent-kwin artifacts
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: agent-kwin-e2e-${{ matrix.row.label }}-s${{ matrix.shard }}-attempt-${{ github.run_attempt }}
-          path: ${{ env.E2E_ARTIFACT_DIR }}
-          if-no-files-found: warn
-
-  # One stable check name for all rows and shards.
-  agent-kwin:
-    name: agent-kwin E2E
-    needs: [build-image, agent-kwin-binary, agent-kwin-shard]
-    if: always()
-    runs-on: ubuntu-26.04
-    steps:
-      - name: Require every row and shard to have succeeded
-        run: test "${{ join(needs.*.result, ' ') }}" = "success success success"

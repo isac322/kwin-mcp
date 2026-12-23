@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import re
 from pathlib import Path
@@ -10,29 +9,19 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from jsonschema import Draft202012Validator
-from mcp.server.mcpserver.exceptions import ToolError
 
-from kwin_mcp.server import KwinServer, ServerFlags, build_server
-
+from ._server import Server, published
 from .schema_subset_rules import RULES, resolve, violations, walk
 
 if TYPE_CHECKING:
-    from ._fakes import FakeEngine
     from .schema_subset_rules import Schema
 
 NEGATIVE_FIXTURES = Path(__file__).parent / "fixtures" / "schema_subset_negative"
 
 
-def _listing() -> dict[str, dict[str, Any]]:
-    tools = asyncio.run(build_server().list_tools())
-    return {
-        tool.name: tool.model_dump(mode="json", by_alias=True, exclude_none=True) for tool in tools
-    }
-
-
 @pytest.fixture(scope="module")
 def listing() -> dict[str, dict[str, Any]]:
-    return _listing()
+    return {tool["name"]: tool for tool in published()}
 
 
 def _inputs(listing: dict[str, dict[str, Any]]) -> dict[str, Schema]:
@@ -165,20 +154,14 @@ def test_output_count_schema_is_positive_with_no_upper_bound(
 
 
 @pytest.mark.parametrize("value", [0, -1, True, False, 1.5, 2.0, "2", None])
-def test_output_count_server_rejects_invalid_values_before_engine_dispatch(
-    fake_engine: FakeEngine, monkeypatch: pytest.MonkeyPatch, value: object
-) -> None:
-    calls: list[object] = []
-
-    def forbidden(**kwargs: object) -> None:
-        calls.append(kwargs)
-        pytest.fail("invalid output_count reached the engine")
-
-    monkeypatch.setattr(fake_engine.engine, "session_start", forbidden)
-    server = KwinServer(fake_engine.engine, ServerFlags())
-    with pytest.raises(ToolError, match="validation error"):
-        asyncio.run(server.call_tool("session_start", {"output_count": value}))
-    assert calls == []
+def test_output_count_server_rejects_invalid_values_before_engine_dispatch(value: object) -> None:
+    with Server() as server:
+        text = server.error("session_start", {"output_count": value})
+    # The engine words the same refusal without "validation error".
+    assert text.startswith(
+        "Error executing tool session_start: 1 validation error for session_startArguments\n"
+        "output_count\n"
+    )
 
 
 _DI_NAME = re.compile(
@@ -332,9 +315,7 @@ _REJECTED_NESTED: list[tuple[str, dict[str, Any]]] = [
 
 
 @pytest.mark.qa("QA-GATE-010")
-def test_additional_properties_false_everywhere(
-    listing: dict[str, dict[str, Any]], fake_engine: FakeEngine, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_additional_properties_false_everywhere(listing: dict[str, dict[str, Any]]) -> None:
     """Every input object is closed, and the validator itself rejects nested extra keys."""
     for name, schema in _inputs(listing).items():
         for pointer, sub in walk(schema):
@@ -345,23 +326,12 @@ def test_additional_properties_false_everywhere(
                 assert (name, pointer) == ("app_launch", "/properties/env")
                 assert sub["additionalProperties"] == {"type": "string"}
 
-    calls: list[str] = []
-    for tool in {tool for tool, _ in _REJECTED_NESTED}:
-
-        def record(*_args: object, _tool: str = tool, **_kwargs: object) -> object:
-            calls.append(_tool)
-            msg = "the engine must not be reached"
-            raise AssertionError(msg)
-
-        monkeypatch.setattr(fake_engine.engine, tool, record)
-    server = KwinServer(fake_engine.engine, ServerFlags())
-    for tool, arguments in _REJECTED_NESTED:
-        with pytest.raises(ToolError) as exc_info:
-            asyncio.run(server.call_tool(tool, arguments))
-        assert str(exc_info.value).startswith(f"Error executing tool {tool}: "), arguments
-        assert "validation error" in str(exc_info.value), arguments
-    assert calls == []
-    assert fake_engine.eis.events == []
+    # A call that reached the engine would report the missing session instead.
+    with Server() as server:
+        for tool, arguments in _REJECTED_NESTED:
+            text = server.error(tool, arguments)
+            assert text.startswith(f"Error executing tool {tool}: "), arguments
+            assert "validation error" in text, arguments
 
 
 @pytest.mark.qa("QA-CLT-007")

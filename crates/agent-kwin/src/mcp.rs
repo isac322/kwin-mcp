@@ -1232,6 +1232,8 @@ fn finish(engine: &EngineThread, code: i32, failure: &str) -> ! {
 
 #[cfg(test)]
 mod tests {
+    use tokio::io::{AsyncBufReadExt, BufReader, Lines, ReadHalf, WriteHalf};
+
     use super::*;
 
     fn parse(args: &[&str]) -> Result<ServerFlags, UsageError> {
@@ -1397,6 +1399,152 @@ mod tests {
             assert!(parse_pid(pid).is_err(), "{pid}");
         }
         assert_eq!(parse_pid("4194304"), Ok(4_194_304));
+    }
+
+    #[test]
+    fn queued_work_runs_in_order_on_the_engine_thread() {
+        let engine = EngineThread::spawn(0);
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let queued: Vec<_> = (0..3)
+            .map(|index| {
+                let ran = Arc::clone(&ran);
+                engine.run(move |_| {
+                    // Later work would overtake the first if it ran anywhere else.
+                    thread::sleep(Duration::from_millis(if index == 0 { 50 } else { 0 }));
+                    lock(&ran).push((index, thread::current().name().map(str::to_owned)));
+                })
+            })
+            .collect();
+        let runtime = Builder::new_current_thread().build().expect("a runtime");
+        for work in queued {
+            assert_eq!(runtime.block_on(work), Ok(()));
+        }
+        let name = Some("agent-kwin-tool".to_owned());
+        assert_eq!(*lock(&ran), [(0, name.clone()), (1, name.clone()), (2, name)]);
+    }
+
+    fn server(engine: EngineThread) -> (Server, watch::Sender<bool>) {
+        let (hang_up, hung_up) = watch::channel(false);
+        (Server::new(ServerFlags::default(), Arc::new(engine), hung_up), hang_up)
+    }
+
+    /// The test's end of a connection to a server.
+    struct Client {
+        lines: Lines<BufReader<ReadHalf<DuplexStream>>>,
+        output: WriteHalf<DuplexStream>,
+    }
+
+    impl Client {
+        /// Serve `handler` to a client that can show a form.
+        async fn connect(handler: impl ServerHandler) -> Self {
+            let (ours, theirs) = tokio::io::duplex(PIPE_BYTES);
+            tokio::spawn(async move {
+                let service = handler.serve(tokio::io::split(theirs)).await.expect("a handshake");
+                service.waiting().await.expect("the service ends")
+            });
+            let (input, output) = tokio::io::split(ours);
+            let mut client = Self { lines: BufReader::new(input).lines(), output };
+            client
+                .send(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {"elicitation": {"form": {}}},
+                    "clientInfo": {"name": "test", "version": "1"},
+                }}))
+                .await;
+            assert_eq!(client.receive().await["id"], 1);
+            client.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await;
+            client
+        }
+
+        async fn send(&mut self, message: Value) {
+            self.output.write_all(format!("{message}\n").as_bytes()).await.expect("a write");
+        }
+
+        async fn receive(&mut self) -> Value {
+            let line = self.lines.next_line().await.expect("a read").expect("a message");
+            serde_json::from_str(&line).expect("a JSON message")
+        }
+
+        async fn call_window_close(&mut self) {
+            self.send(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                "name": "window_close", "arguments": {"window": {"id": "{k1}"}},
+            }}))
+            .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn once_shutdown_began_window_close_asks_nobody() {
+        let engine = EngineThread::spawn(0);
+        engine.stopping.store(true, Ordering::SeqCst);
+        let (server, _hang_up) = server(engine);
+        let mut client = Client::connect(server).await;
+
+        client.call_window_close().await;
+
+        // The next message is the answer, not a question.
+        let answer = client.receive().await;
+        assert_eq!(answer["id"], 2, "{answer}");
+        assert_eq!(answer["result"]["isError"], true, "{answer}");
+        assert_eq!(
+            answer["result"]["content"][0]["text"],
+            "Error executing tool window_close: Server is shutting down; tool not executed."
+        );
+    }
+
+    /// A server whose every tool call only asks the user, about a window that needs no KWin.
+    struct Asking(Server);
+
+    impl ServerHandler for Asking {
+        fn get_info(&self) -> ServerConfig {
+            self.0.get_info()
+        }
+
+        async fn call_tool(
+            &self,
+            request: CallToolRequestParams,
+            context: RequestContext<RoleServer>,
+        ) -> Result<CallToolResponse, ErrorData> {
+            let target = CloseTarget {
+                window_id: "{k1}".to_owned(),
+                app_id: "org.kde.kate".to_owned(),
+                caption: "notes.txt".to_owned(),
+                closeable: true,
+            };
+            let arguments = request.arguments.unwrap_or_default();
+            let ask = async {
+                let consent = self.0.ask_to_close(&target, arguments, None, &context).await;
+                Ok(consent.is_ok_and(|consent| consent == CloseConsent::Accepted))
+            };
+            let accepted = self.0.unless_abandoned(&context, ask).await?;
+            Ok(CallToolResult::success(vec![ContentBlock::text(accepted.to_string())]).into())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_question_waits_for_the_user_without_a_timeout() {
+        let (server, _hang_up) = server(EngineThread::spawn(0));
+        let mut client = Client::connect(Asking(server)).await;
+
+        client.call_window_close().await;
+        let question = client.receive().await;
+        assert_eq!(question["method"], "elicitation/create", "{question}");
+        assert_eq!(
+            question["params"]["message"],
+            "agent-kwin wants to close window {k1} (org.kde.kate) on your desktop. \
+             Unsaved work in that window may be lost."
+        );
+
+        // The clock is paused and jumps ahead, so every shorter deadline would fire first.
+        let day = Duration::from_secs(24 * 60 * 60);
+        let early = tokio::time::timeout(day, client.receive()).await;
+        assert!(early.is_err(), "{early:?}");
+
+        let answer = json!({"action": "accept", "content": {"confirm": true}});
+        client.send(json!({"jsonrpc": "2.0", "id": question["id"], "result": answer})).await;
+        let done = client.receive().await;
+        assert_eq!(done["id"], 2, "{done}");
+        assert_eq!(done["result"]["content"][0]["text"], "true", "{done}");
     }
 
     #[test]

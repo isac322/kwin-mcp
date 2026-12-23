@@ -15,13 +15,13 @@ import pytest
 from kwin_oracle import KWinOracle, OracleWindow
 from window_zoo import MAIN_CAPTION, ZooProcess
 
-from kwin_mcp.models import PartialRect, WindowSelector
+from driver.models import PartialRect, WindowSelector
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
-    from kwin_mcp.core import AutomationEngine
-    from kwin_mcp.models import AppLaunchResult, ElementList, SessionInfo
+    from driver.core import AutomationEngine
+    from driver.models import AppLaunchResult, ElementList, SessionInfo
 
 STATE_TIMEOUT_S = 10.0
 POLL_S = 0.2

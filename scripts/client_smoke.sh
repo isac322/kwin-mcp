@@ -27,7 +27,7 @@
 # client-stderr.log, transcript.jsonl / server-calls.jsonl / server-stderr.log (tee),
 # versions.txt, check.json and result.txt.
 #
-# --dev mounts this working tree's src/kwin_mcp, tests/ and the docker/ smoke files into
+# --dev mounts this working tree's tests/ and the docker/ smoke files into
 # the image, so an image built before them works (default image then: kwin-mcp-e2e:s).
 #
 # Environment: KWIN_MCP_SMOKE_IMAGE (default kwin-mcp-e2e, or kwin-mcp-e2e:s with --dev),
@@ -90,7 +90,6 @@ mkdir -p "$out/work"
 docker_args=(docker run -i --rm)
 if [ "$dev" -eq 1 ]; then
     docker_args+=(
-        --volume "$REPO/src/kwin_mcp:/opt/kwin-mcp-venv/lib/python3.13/site-packages/kwin_mcp:ro"
         --volume "$REPO/tests:/app/tests:ro"
         --volume "$REPO/docker/e2e-entrypoint.sh:/app/docker/e2e-entrypoint.sh:ro"
         --volume "$REPO/docker/kwin-mcp-smoke.py:/app/docker/kwin-mcp-smoke.py:ro"

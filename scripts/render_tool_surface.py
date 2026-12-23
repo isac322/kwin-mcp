@@ -14,7 +14,10 @@ import sys
 from typing import Any
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
-_DEFAULT_SNAPSHOT = "tests/unit/snapshots/tool_surface.json"
+_TOOLS_JSON = "crates/agent-kwin/src/tools.json"
+# Where a revision states its tools, first match wins: revisions from before the
+# Rust program have only the snapshot of the published listing.
+_REVISION_SOURCES = (_TOOLS_JSON, "tests/unit/snapshots/tool_surface.json")
 _UNIVERSAL_MODIFIERS = frozenset({"capture", "def:Capture", "retention", "def:Retention"})
 V1_BUDGET_LIMIT: int = 9510
 DOMAIN_OBJECTS: tuple[str, ...] = (
@@ -1086,34 +1089,41 @@ def render_html(report: dict[str, Any]) -> str:
     return re.sub(r"__(?:STYLE|TITLE|REPORT|SCRIPT)__", lambda m: values[m[0]], _HTML_DOCUMENT)
 
 
+def _git_show(spec: str) -> str | None:
+    """The file ``<revision>:<path>``, or None when the revision does not have it."""
+    result = subprocess.run(
+        ["git", "show", spec],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "LC_ALL": "C"},
+    )
+    if result.returncode == 0:
+        return result.stdout
+    stderr = result.stderr.lower()
+    if "exists on disk, but not in" in stderr or "does not exist in" in stderr:
+        return None
+    raise subprocess.CalledProcessError(
+        result.returncode, result.args, output=result.stdout, stderr=result.stderr
+    )
+
+
 def _load_tools(value: str) -> list[dict[str, Any]]:
-    path = pathlib.Path(value)
-    if not path.exists() and value == _DEFAULT_SNAPSHOT:
-        fallback = _REPO_ROOT / _DEFAULT_SNAPSHOT
-        if fallback.exists():
-            path = fallback
+    """The tools of a JSON file, a ``<revision>:<path>`` or a git revision."""
+    path = _REPO_ROOT / value if value == _TOOLS_JSON else pathlib.Path(value)
     if path.exists():
-        data = json.loads(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
     else:
-        spec = value if ":" in value else f"{value}:tests/unit/snapshots/tool_surface.json"
-        result = subprocess.run(
-            ["git", "show", spec],
-            capture_output=True,
-            text=True,
-            check=False,
-            env={**os.environ, "LC_ALL": "C"},
-        )
-        if result.returncode != 0:
-            stderr = result.stderr.lower()
-            if "exists on disk, but not in" in stderr or "does not exist in" in stderr:
-                return []
-            raise subprocess.CalledProcessError(
-                result.returncode, result.args, output=result.stdout, stderr=result.stderr
-            )
-        data = json.loads(result.stdout)
-    if not isinstance(data, list):
-        raise ValueError(f"tool surface must be a JSON list: {value}")
-    return [tool for tool in data if isinstance(tool, dict)]
+        specs = [value] if ":" in value else [f"{value}:{source}" for source in _REVISION_SOURCES]
+        found = (_git_show(spec) for spec in specs)
+        text = next((shown for shown in found if shown is not None), None)
+        if text is None:
+            return []
+    data = json.loads(text)
+    tools = data.get("tools") if isinstance(data, dict) else data
+    if not isinstance(tools, list):
+        raise ValueError(f"tool surface must be a JSON list or an object with 'tools': {value}")
+    return [tool for tool in tools if isinstance(tool, dict)]
 
 
 def _label(value: str) -> str:
@@ -1124,8 +1134,8 @@ def _label(value: str) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Render a kwin-mcp tool-surface diff")
-    parser.add_argument("--base", default="tests/unit/snapshots/tool_surface.json")
-    parser.add_argument("--head", default="tests/unit/snapshots/tool_surface.json")
+    parser.add_argument("--base", default=_TOOLS_JSON)
+    parser.add_argument("--head", default=_TOOLS_JSON)
     parser.add_argument("--base-label")
     parser.add_argument("--head-label")
     parser.add_argument("--html-out", type=pathlib.Path)

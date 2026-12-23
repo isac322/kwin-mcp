@@ -1622,6 +1622,7 @@ mod tests {
 
     use super::*;
     use crate::kwin::RelatedWindow;
+    use crate::kwin::fake::{Answer, FakeKWin, record};
     use crate::models::{ElementPoint, WindowKind};
     use crate::schema::parse_call;
 
@@ -1696,15 +1697,44 @@ mod tests {
 
     #[test]
     fn an_element_without_a_position_is_an_error_that_says_why() {
+        for reason in ["offscreen", "not-showing", "not-visible", "desktop-unavailable"] {
+            let elements = [element("e3.4", None, Some(reason))];
+            assert_eq!(
+                runtime(aim(&at_element("e3.4", 0, 0), &elements)),
+                format!(
+                    "Element e3.4 has no screen position (unavailable: {reason}).\n\
+                     Use element_act(element={{ref}}, action) or pick another element."
+                )
+            );
+        }
         let elements = [element("e3.4", None, Some("offscreen"))];
-        assert_eq!(
-            runtime(aim(&at_element("e3.4", 0, 0), &elements)),
-            "Element e3.4 has no screen position (unavailable: offscreen).\n\
-             Use element_act(element={ref}, action) or pick another element."
-        );
         assert_eq!(
             runtime(aim(&at_element("e3.9", 0, 0), &elements)),
             "Stale ref e3.9 (element no longer exists); re-run element_query."
+        );
+    }
+
+    #[test]
+    fn unusable_refs_are_refused_before_anything_is_read() {
+        // Reading an element needs a session, and there is none.
+        let mut engine = Engine::new(0).unwrap();
+        let point = Point { x: 7, y: 9 };
+        let resolved = engine.resolve_targets([&Target::Point(point)]);
+        assert_eq!(resolved, Ok([(point, None)]));
+
+        for reference in ["", "e3", "3.1", "e3.x", "E3.1", "e3.1.2", "x e3.1"] {
+            assert_eq!(
+                invalid(engine.resolve_targets([&at_element(reference, 0, 0)])),
+                format!(
+                    "Malformed ref '{reference}': refs look like e<generation>.<n>, as \
+                     element_query returns them.\nRe-run element_query and copy a ref."
+                )
+            );
+        }
+        let targets = [&Target::Point(point), &at_element("e2.5", 0, 0)];
+        assert_eq!(
+            runtime(engine.resolve_targets(targets)),
+            "Stale ref e2.5 (AT-SPI worker restarted); re-run element_query."
         );
     }
 
@@ -1801,6 +1831,27 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_workspace_size_is_left_out() {
+        let union = Some(ScreenSize { width: 1700, height: 1400 });
+        for (reported, expected) in [(json!([-300, -200, 1700, 1400]), union), (json!(null), None)]
+        {
+            let kwin = FakeKWin::start(move |_| {
+                Answer::Report(json!({"screens": [], "virtual": reported.clone()}))
+            });
+            let mut warnings = Vec::new();
+            assert_eq!(workspace_screen_size(kwin.address(), &mut warnings), expected);
+            assert!(warnings.is_empty(), "{warnings:?}");
+        }
+
+        let kwin = FakeKWin::start(|_| Answer::Fail("query unavailable"));
+        let mut warnings = Vec::new();
+        assert_eq!(workspace_screen_size(kwin.address(), &mut warnings), None);
+        let [warning] = &warnings[..] else { panic!("one warning: {warnings:?}") };
+        assert!(warning.starts_with("workspace size unavailable ("), "{warning}");
+        assert!(warning.contains("query unavailable"), "{warning}");
+    }
+
+    #[test]
     fn without_a_session_stop_and_info_report_none() {
         let mut engine = Engine::new(0).unwrap();
         assert!(!engine.session_stop().stopped);
@@ -1860,6 +1911,162 @@ mod tests {
         ] {
             assert_eq!(invalid(execute("window_place", arguments)), expected);
         }
+    }
+
+    /// An engine in a live session on the bus of `kwin`.
+    fn connected(kwin: &FakeKWin) -> Engine {
+        let mut engine = Engine::new(0).unwrap();
+        engine.session = Some(Session::connect_live(
+            kwin.address().to_owned(),
+            "wayland-unused".to_owned(),
+            PathBuf::from("/nonexistent"),
+            Retention::default(),
+        ));
+        engine
+    }
+
+    fn place(kwin: &FakeKWin, arguments: serde_json::Value) -> Result<WindowPlaceResult> {
+        let call = parse_call("window_place", arguments.as_object().unwrap()).unwrap();
+        match connected(kwin).execute(call, CloseConsent::NotRequired)? {
+            ToolResult::WindowPlaceResult(result) => Ok(result),
+            _ => panic!("not a placement"),
+        }
+    }
+
+    fn kcalc(frame: [i64; 4], desktop: &str) -> serde_json::Value {
+        record(
+            WINDOW_ID,
+            json!({"resourceClass": "org.kde.kcalc", "caption": "KCalc", "normal": true,
+                   "frame": frame, "desktops": [desktop]}),
+        )
+    }
+
+    /// Accepts every request on KCalc at (100, 100, 400x300) on the first desktop. The window
+    /// queries after the first one, which resolves the selector, get `readback`.
+    fn placing(readback: impl Fn() -> Answer + Send + 'static) -> FakeKWin {
+        let mut resolved = false;
+        FakeKWin::start(move |script| match script {
+            "windows" if std::mem::replace(&mut resolved, true) => readback(),
+            "windows" => Answer::Report(json!([kcalc([100, 100, 400, 300], D1)])),
+            "set_geometry" => Answer::Report(json!({
+                "found": true, "app": "org.kde.kcalc", "caption": "KCalc", "moveable": true,
+                "resizeable": true, "before": [100, 100, 400, 300]
+            })),
+            "check_desktop" | "set_desktop" => Answer::Report(json!({
+                "windowFound": true, "desktopFound": true, "current": D1, "before": [D1],
+                "beforeOnAllDesktops": false
+            })),
+            "desktops" => Answer::Report(json!({
+                "desktops": [{"id": D1, "name": "Desktop 1", "current": true},
+                             {"id": D2, "name": "Desktop 2", "current": false}],
+                "current": D1, "window": null
+            })),
+            other => panic!("unexpected script {other}"),
+        })
+    }
+
+    #[test]
+    fn a_placement_checks_the_desktop_then_sets_the_frame_then_the_desktop() {
+        let kwin = placing(|| Answer::Report(json!([kcalc([10, 100, 400, 300], D2)])));
+        let arguments = json!({"window": {"id": WINDOW_ID}, "frame": {"x": 10}, "desktop": D2});
+        let result = place(&kwin, arguments).unwrap();
+        assert_eq!(result.applied, PlaceApplied { frame: Some(true), desktop: Some(true) });
+        assert!(result.pending.is_empty());
+        assert_eq!(result.observation_error, None);
+        let window = result.window.unwrap();
+        assert_eq!((window.frame.x, window.desktops), (10, vec![D2.to_owned()]));
+        assert_eq!(
+            kwin.scripts(),
+            ["windows", "check_desktop", "set_geometry", "set_desktop", "windows", "desktops"]
+        );
+    }
+
+    #[test]
+    fn a_placement_that_cannot_be_read_back_is_data() {
+        let selector = json!({"id": WINDOW_ID});
+        let kwin = placing(|| Answer::Fail("gone"));
+        let arguments = json!({"window": selector, "frame": {"x": 10, "width": 500}});
+        let result = place(&kwin, arguments).unwrap();
+        assert_eq!(result.window, None);
+        assert_eq!(result.applied, PlaceApplied { frame: Some(false), desktop: None });
+        assert_eq!(result.pending, ["x", "width"]);
+        assert_eq!(result.before.frame, Rect { x: 100, y: 100, width: 400, height: 300 });
+        let error = result.observation_error.clone().unwrap();
+        assert!(error.contains("gone"), "{error}");
+        let text = ToolResult::WindowPlaceResult(result).render();
+        let observed = format!("observation failed: {error} (the window may already have moved)");
+        assert!(text.contains(&observed), "{text}");
+
+        let kwin = placing(|| Answer::Fail("gone"));
+        let arguments = json!({"window": selector, "frame": {"y": 20}, "desktop": D2});
+        let result = place(&kwin, arguments).unwrap();
+        assert_eq!(result.window, None);
+        assert!(result.observation_error.is_some());
+        assert_eq!(result.applied, PlaceApplied { frame: Some(false), desktop: Some(false) });
+        assert_eq!(result.pending, ["y"]);
+        assert_eq!(result.requested_desktop.as_deref(), Some(D2));
+        assert_eq!(result.before.desktops, [D1]);
+
+        // The window vanished: that is an observation, not a failure to observe.
+        let kwin = placing(|| Answer::Report(json!([])));
+        let result = place(&kwin, json!({"window": selector, "frame": {"x": 10}})).unwrap();
+        assert_eq!((&result.window, &result.observation_error), (&None, &None));
+        assert_eq!(result.applied.frame, Some(false));
+        let text = ToolResult::WindowPlaceResult(result).render();
+        assert!(text.contains("observed: window no longer exists"), "{text}");
+    }
+
+    #[test]
+    fn a_refused_placement_assigns_nothing() {
+        let related =
+            json!([{"id": "{dlg}", "app": "a", "caption": "About KCalc", "desktops": [D1]}]);
+        for (reply, expected) in [
+            (json!({"refused": "unsupported"}), "Refused: a window with an unresolvable"),
+            (json!({"refused": "related", "related": related}), "Refused: KWin would also move 1"),
+            (json!({"desktopFound": false}), "No virtual desktop with id"),
+        ] {
+            let kwin = FakeKWin::start(move |script| match script {
+                "windows" => Answer::Report(json!([kcalc([100, 100, 400, 300], D1)])),
+                "desktops" => {
+                    Answer::Report(json!({"desktops": [], "current": D1, "window": null}))
+                }
+                "check_desktop" => {
+                    let mut checked = json!({
+                        "windowFound": true, "desktopFound": true, "current": D1,
+                        "before": [D1], "beforeOnAllDesktops": false
+                    });
+                    for (name, value) in reply.as_object().unwrap() {
+                        checked[name] = value.clone();
+                    }
+                    Answer::Report(checked)
+                }
+                other => panic!("unexpected script {other}"),
+            });
+            let arguments = json!({"window": {"id": WINDOW_ID}, "frame": {"x": 0}, "desktop": D2});
+            let error = runtime(place(&kwin, arguments));
+            assert!(error.starts_with(expected), "{error}");
+            let scripts = kwin.scripts();
+            assert_eq!(scripts[..2], ["windows", "check_desktop"]);
+            assert!(!scripts.iter().any(|script| script.starts_with("set_")), "{scripts:?}");
+        }
+
+        // An ambiguous selector does not even get that far.
+        let twin = record("{k2}", json!({"resourceClass": "org.kde.kcalc", "normal": true}));
+        let windows = json!([kcalc([100, 100, 400, 300], D1), twin]);
+        let kwin = FakeKWin::start(move |_| Answer::Report(windows.clone()));
+        let arguments = json!({"window": {"app_id": "kcalc"}, "frame": {"x": 0}});
+        let error = invalid(place(&kwin, arguments));
+        assert!(error.starts_with("2 windows match {app_id='kcalc'}: "), "{error}");
+        assert_eq!(kwin.scripts(), ["windows"]);
+    }
+
+    #[test]
+    fn a_failed_desktop_query_is_an_error() {
+        let kwin = FakeKWin::start(|_| Answer::Report(json!({})));
+        assert_eq!(
+            runtime(connected(&kwin).desktop_list()),
+            "Virtual desktops unavailable: KWin returned a malformed desktop list: {}"
+        );
     }
 
     #[test]

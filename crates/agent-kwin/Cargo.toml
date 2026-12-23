@@ -57,6 +57,9 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 x11rb = { version = "0.14", features = ["image", "xfixes"] }
 zbus = { version = "6.8", default-features = false, features = ["tokio", "proxy"] }
 
+[dev-dependencies]
+tokio = { version = "1.55", features = ["test-util"] }
+
 [profile.release]
 lto = "thin"
 strip = true

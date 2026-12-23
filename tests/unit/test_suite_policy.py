@@ -16,7 +16,6 @@ import pytest
 from _suite_policy import (
     FIRST_TEST,
     KNOWN_LIMIT_PREFIXES,
-    PLANNED_TEST_FILES,
     assign_shards,
     default_weight,
     is_known_limit,
@@ -325,7 +324,7 @@ def test_module_basenames_are_unique_across_tests() -> None:
         seen[path.stem] = path
 
 
-def test_durations_json_is_a_sorted_flat_map_of_existing_or_planned_files() -> None:
+def test_durations_json_is_a_sorted_flat_map_of_existing_files() -> None:
     text = DURATIONS.read_text(encoding="utf-8")
     durations = json.loads(text)
     assert isinstance(durations, dict)
@@ -334,14 +333,9 @@ def test_durations_json_is_a_sorted_flat_map_of_existing_or_planned_files() -> N
     for key, seconds in durations.items():
         path = key.partition("::")[0]
         assert path.startswith("tests/") and path.endswith(".py"), key
-        assert (REPO_ROOT / path).is_file() or path in PLANNED_TEST_FILES, key
+        assert (REPO_ROOT / path).is_file(), key
         assert isinstance(seconds, int | float) and seconds >= 0, key
         assert round(float(seconds), 1) == seconds, key
-
-
-def test_planned_files_are_test_modules_under_tests() -> None:
-    for path in PLANNED_TEST_FILES:
-        assert re.fullmatch(r"tests/(e2e|unit)/test_[a-z0-9_]+\.py", path), path
 
 
 @pytest.mark.parametrize("module", ORACLE_MODULES)
@@ -353,7 +347,22 @@ def test_oracle_modules_share_no_code_with_the_product(module: str) -> None:
             imported.extend(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module is not None:
             imported.append(node.module)
-    assert not [name for name in imported if name.split(".")[0] == "kwin_mcp"], imported
+    # ``driver`` is the suite's client of the program under test.
+    product = {"driver", "kwin_mcp"}
+    assert not [name for name in imported if name.split(".")[0] in product], imported
+
+
+def test_no_test_imports_the_python_package() -> None:
+    """``python/kwin_mcp`` only starts the binary; the tests start the binary themselves."""
+    importing = re.compile(r"^\s*(?:from|import) kwin_mcp\b", re.MULTILINE)
+    package = {path.name for path in (REPO_ROOT / "python" / "kwin_mcp").glob("*.py")}
+    assert package == {"__init__.py", "__main__.py"}
+    offenders = [
+        path.relative_to(REPO_ROOT).as_posix()
+        for path in sorted(TESTS.rglob("*.py"))
+        if importing.search(path.read_text(encoding="utf-8"))
+    ]
+    assert offenders == []
 
 
 def test_tool_surface_name_sets() -> None:

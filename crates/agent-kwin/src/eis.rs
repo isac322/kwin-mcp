@@ -977,6 +977,20 @@ mod tests {
     }
 
     #[test]
+    fn polling_an_idle_connection_does_not_wait() {
+        let (kwin, mut client) = connected();
+        let started = Instant::now();
+        for _ in 0..200 {
+            client.poll();
+        }
+        // Even a wait of 5 ms per poll would take a second.
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+        assert!(!client.disconnected());
+        assert!(client.take_lost_roles().is_empty());
+        assert!(kwin.take_log(&mut client).is_empty());
+    }
+
+    #[test]
     fn a_closed_connection_fails_every_sender() {
         let (kwin, mut client) = connected();
         kwin.run(Command::Disconnect);

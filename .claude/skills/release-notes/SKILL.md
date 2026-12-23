@@ -88,7 +88,7 @@ kwin-mcp vX.Y.Z <one-line summary of what was fixed/improved>.
 
 - **Language**: Always English
 - **First sentence**: Must convey the value proposition (what the user gains)
-- **Technology names**: Always use exact names — AT-SPI2, libei, EIS, KWin ScreenShot2, D-Bus, PyGObject, wl-clipboard, wtype
+- **Technology names**: Always use exact names — AT-SPI2, libei, EIS, KWin ScreenShot2, D-Bus, Wayland, Rust
 - **Tool names**: Use backtick code format with bare names (e.g. `pointer_click`, `element_query`). Hosts add their own prefix (`mcp__kwin-mcp__*` for Claude Code, `kwin-mcp_*` for OpenCode) — never hardcode prefixes in release notes
 - **Tool counts**: Include total tool count when relevant (e.g. "29 MCP tools"). When the count changes, update `check_docs_seo.py § TOOL_COUNT_CANONICAL`, `README.md` tool tables, and `integrations/claude-code/skills/kwin-desktop-automation/SKILL.md` before tagging the release
 - **Plugin sync**: If the release changes tools or version, run `python3 scripts/sync_plugin_version.py` so the bundled Claude Code and OpenCode plugins stay in sync

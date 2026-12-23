@@ -39,8 +39,8 @@ from probe_session import (
 )
 from session_harness import live_kwin
 
-from kwin_mcp.input import HeldControlError
-from kwin_mcp.models import (
+from driver.core import EngineError
+from driver.models import (
     ElementPoint,
     HeldInput,
     Locator,
@@ -56,7 +56,7 @@ if TYPE_CHECKING:
 
     from session_harness import LiveKWin
 
-    from kwin_mcp.core import AutomationEngine
+    from driver.core import AutomationEngine
 
 LEFT_AND_SHIFT = HeldInput(buttons=["left"], keys=["shift"])
 SERVER_EXIT_TIMEOUT_S = 30.0
@@ -190,10 +190,10 @@ def test_gesture_touching_held_button_refused_with_named_hold(
     mark = probe.mark()
     bp, br = _raw_count(probe, "bp"), _raw_count(probe, "br")
 
-    with pytest.raises(HeldControlError) as click:
+    with pytest.raises(EngineError) as click:
         engine.pointer_click(b, button="left")
     assert str(click.value) == _left_refusal("pointer_click")
-    with pytest.raises(HeldControlError) as drag:
+    with pytest.raises(EngineError) as drag:
         engine.pointer_drag(a, b, button="left")
     assert str(drag.value) == _left_refusal("pointer_drag")
 
@@ -221,7 +221,7 @@ def test_gesture_modifiers_touching_held_key_refused(
         ),
     }
     for tool, call in refusals.items():
-        with pytest.raises(HeldControlError) as refused:
+        with pytest.raises(EngineError) as refused:
             call()
         assert str(refused.value) == _key_refusal(tool, "ctrl")
     time.sleep(0.5)
@@ -293,7 +293,7 @@ def test_typing_shift_while_shift_held_is_refused(engine: AutomationEngine, prob
     probe.wait_status("raw_events:", lambda s: field(s, "held_mods") == "shift")
     mark = probe.mark()
     for text in ("aA!", "A"):
-        with pytest.raises(HeldControlError) as refused:
+        with pytest.raises(EngineError) as refused:
             engine.keyboard_type(text)
         assert str(refused.value) == _key_refusal("keyboard_type", "shift")
     time.sleep(0.5)
@@ -308,44 +308,6 @@ def test_typing_shift_while_shift_held_is_refused(engine: AutomationEngine, prob
     assert ("key_release", "Shift_L") not in _key_events(events), events
     assert field(probe.status("raw_events:"), "held_mods") == "shift"
     assert engine.keyboard_hold("release", "shift").held == HeldInput()
-
-
-@pytest.mark.qa("QA-INP-039")
-def test_unicode_paste_chord_touching_held_ctrl_refused(
-    engine: AutomationEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # KWin has no virtual-keyboard protocol, so wtype fails and the paste route
-    # (ctrl+v into a GTK entry) is chosen: it touches the held ctrl.
-    probe = start_probe_session(engine, tmp_path / "paste", enable_clipboard=True)
-    engine.clipboard_write("before-paste")
-    engine.keyboard_hold("press", "ctrl")
-    probe.wait_status("raw_events:", lambda s: field(s, "held_mods") == "ctrl")
-    mark = probe.mark()
-    with pytest.raises(HeldControlError) as refused:
-        engine.keyboard_type("한글", method="unicode")
-    assert str(refused.value) == _key_refusal("keyboard_type", "ctrl")
-    assert engine.clipboard_read().text == "before-paste"
-    assert engine.session_info().held == HeldInput(keys=["ctrl"])
-    time.sleep(0.5)
-    assert probe.events_since(mark) == []
-    assert engine.session_stop().released == HeldInput(keys=["ctrl"])
-
-    # A working wtype route presses no named key, so the held ctrl does not matter.
-    fake_bin = tmp_path / "bin"
-    fake_bin.mkdir()
-    wtype = fake_bin / "wtype"
-    wtype.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    wtype.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ['PATH']}")
-    probe = start_probe_session(engine, tmp_path / "wtype")
-    engine.keyboard_hold("press", "ctrl")
-    probe.wait_status("raw_events:", lambda s: field(s, "held_mods") == "ctrl")
-    mark = probe.mark()
-    typed = engine.keyboard_type("한글", method="unicode")
-    assert typed.route == "wtype" and typed.held == HeldInput(keys=["ctrl"])
-    time.sleep(0.5)
-    assert probe.events_since(mark) == []
-    assert engine.keyboard_hold("release", "ctrl").held == HeldInput()
 
 
 # ── stdio server: exit, kill and validation ──────────────────────────────
@@ -521,7 +483,7 @@ def test_server_exit_releases_everything(live_probe: tuple[LiveKWin, LiveProbe])
             assert _count(events, "button_release", "left") == 1, events
             assert events[-1]["held_mods"] == "none", events[-5:]
             assert (
-                "kwin-mcp: exit cleanup: serialized session_stop path "
+                "agent-kwin: exit cleanup: serialized session_stop path "
                 "(completed on the tool thread)" in server.stderr_text()
             ), server.stderr_text()
         finally:

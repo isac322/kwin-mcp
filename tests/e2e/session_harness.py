@@ -9,7 +9,7 @@ un-launched session has zero accessible applications.
 ``LiveKWin`` fields: ``dbus_address``, ``wayland_display``, ``socket_path``,
 ``process``. Methods:
     ``oracle(*, timeout_s=10.0) -> KWinOracle``: a test-owned KWin script reader
-    on this compositor's bus (never ``kwin_mcp``).
+    on this compositor's bus (never the program under test).
     ``wait_for_windows(predicate, *, timeout_s=15.0, interval_s=0.2)
     -> list[OracleWindow]``: polls ``KWinOracle.windows()`` until
     ``predicate(windows)`` holds; ``AssertionError`` on timeout.

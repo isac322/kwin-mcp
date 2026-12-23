@@ -22,7 +22,6 @@ import json
 import re
 import shlex
 import subprocess
-import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -32,7 +31,7 @@ from _asserts import assert_render_roundtrip
 from atspi_oracle import AtspiOracle
 from mcp_harness import running_mcp_server
 
-from kwin_mcp.models import ElementList, SessionInfo
+from driver.models import ElementList, SessionInfo
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -241,7 +240,7 @@ async def test_not_satisfied_first_line() -> None:
         ]
     )
     cli = subprocess.run(
-        [sys.executable, "-m", "kwin_mcp.cli"],
+        ["kwin-mcp-cli"],
         input=commands,
         capture_output=True,
         text=True,

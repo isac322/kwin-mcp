@@ -1,6 +1,6 @@
 """The kwin-mcp 1.0 tool-name contract, shared by the unit and end-to-end trees.
 
-Both sets are written out here instead of being read from ``kwin_mcp.server`` so
+Both sets are written out here instead of being read from the program so
 that a test comparing the server's ``tools/list`` against them is checking the
 server, not the server against itself.
 """

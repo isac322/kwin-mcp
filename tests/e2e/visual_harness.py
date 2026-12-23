@@ -72,7 +72,7 @@ class NestedVisualKWin:
         """Override inherited X11 forcing when the compositor is native virtual."""
         return {
             "DISPLAY": self.x_display,
-            "KWIN_MCP_X11_SCREENSHOT": "1" if self.x_display else "0",
+            "AGENT_KWIN_X11_SCREENSHOT": "1" if self.x_display else "0",
         }
 
 

@@ -32,20 +32,24 @@ RUN printf '%s\n' \
         'Acquire::http::Pipeline-Depth "0";' \
         > /etc/apt/apt.conf.d/99debian-snapshot
 
-FROM debian-snapshot AS wheel-builder
+# Keep the Rust image in sync with the `checks` job in .github/workflows/rust.yml. It is Debian
+# trixie in every variant, so all of them install the same wheel.
+FROM rust:1.100.1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819 AS wheel-builder
 
 COPY --from=uv-bin /uv /usr/local/bin/uv
-RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        ca-certificates \
-        python3 \
-    && rm -rf /var/lib/apt/lists/*
-
 WORKDIR /build
-COPY pyproject.toml README.md ./
-COPY src/ ./src/
+COPY pyproject.toml README.md LICENSE ./
+COPY python/ ./python/
+COPY crates/agent-kwin/ ./crates/agent-kwin/
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv build --wheel --out-dir /build/dist
+    --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/build/crates/agent-kwin/target \
+    uv tool run --managed-python maturin@1.17.0 build --release --locked --compatibility pypi --out /build/dist
+
+# CI builds this stage once per architecture and passes the result to every variant with
+# --build-context wheel=DIR, which replaces the stage.
+FROM scratch AS wheel
+COPY --from=wheel-builder /build/dist/ /
 
 FROM debian-snapshot AS runtime-base
 
@@ -122,7 +126,7 @@ RUN apt-get update \
 
 # CI lints and type-checks in this image, so the tools have the versions of uv.lock.
 COPY pyproject.toml uv.lock /tmp/lock/
-COPY --from=wheel-builder /build/dist/ /tmp/wheels/
+COPY --from=wheel / /tmp/wheels/
 RUN --mount=type=cache,target=/root/.cache/uv \
     python3 -m venv --system-site-packages /opt/kwin-mcp-venv \
     && uv pip install \
@@ -157,9 +161,9 @@ COPY --from=venv-builder /opt/kwin-mcp-venv/ /opt/kwin-mcp-venv/
 COPY --chown=1000:1000 pyproject.toml /app/pyproject.toml
 COPY --chown=1000:1000 tests/ /app/tests/
 COPY --chown=1000:1000 README.md CHANGELOG.md CONTRIBUTING.md ROADMAP.md /app/
-# Read-only references for the docs/listing checks; the package itself is the
-# installed wheel in /opt/kwin-mcp-venv.
-COPY --chown=1000:1000 src/ /app/src/
+# Read-only references for the docs checks; the program itself is the installed wheel.
+COPY --chown=1000:1000 crates/agent-kwin/ /app/crates/agent-kwin/
+COPY --chown=1000:1000 python/ /app/python/
 COPY --chown=1000:1000 docker/README.md /app/docker/README.md
 COPY --chown=1000:1000 scripts/ /app/scripts/
 COPY --chown=1000:1000 integrations/ /app/integrations/

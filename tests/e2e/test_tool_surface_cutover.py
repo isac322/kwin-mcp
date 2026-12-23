@@ -2,15 +2,13 @@
 
 The expected names come from ``tests/tool_surface.py`` and the per-name replacement
 calls from the design's capability table (S §5.1), written out here, never read
-from ``kwin_mcp.server``.
+from the server.
 """
 
 from __future__ import annotations
 
 import pytest
 from mcp_harness import REMOVED_TOOL_NAMES, TOOL_NAMES, running_mcp_server, text_of
-
-from kwin_mcp.server import build_server
 
 pytestmark = pytest.mark.anyio
 
@@ -74,15 +72,11 @@ async def test_exactly_29_tools_no_old_names() -> None:
     assert frozenset(REPLACEMENTS) == frozenset(REMOVED_TOOL_NAMES)
 
     async with running_mcp_server() as client:
-        stdio_names = [tool.name for tool in await client.list_tools()]
-    in_process_names = [tool.name for tool in await build_server().list_tools()]
-
-    for names in (stdio_names, in_process_names):
-        assert len(names) == 29, names
-        assert len(set(names)) == len(names), names
-        assert set(names) == set(TOOL_NAMES), set(names) ^ set(TOOL_NAMES)
-        assert not set(names) & set(REMOVED_TOOL_NAMES), set(names) & set(REMOVED_TOOL_NAMES)
-    assert stdio_names == in_process_names
+        names = [tool.name for tool in await client.list_tools()]
+    assert len(names) == 29, names
+    assert set(names) == set(TOOL_NAMES), set(names) ^ set(TOOL_NAMES)
+    assert not set(names) & set(REMOVED_TOOL_NAMES), set(names) & set(REMOVED_TOOL_NAMES)
+    assert len(set(names)) == len(names), names
 
 
 @pytest.mark.qa("QA-GATE-008")

@@ -105,7 +105,7 @@ SKILL_MIRRORS: list[str] = [
 ]
 
 TOOL_COUNT_CANONICAL = 29
-SERVER_PY = "src/kwin_mcp/server.py"
+TOOLS_JSON = "crates/agent-kwin/src/tools.json"
 
 # Files that state the tool count, with the phrase each must contain. Every other
 # count phrase in them ("<N> MCP tools", "<N> capabilities", "all <N> tools",
@@ -265,26 +265,20 @@ def check_skill_identical() -> list[CheckResult]:
 
 
 # ---------------------------------------------------------------------------
-# Tool count check (auto-detect from server.py @_tool decorators)
+# Tool count check (the listing embedded in the binary)
 # ---------------------------------------------------------------------------
 
 
 def check_tool_count() -> CheckResult:
-    result = CheckResult(file=f"tool count vs {SERVER_PY}")
-    server = ROOT / SERVER_PY
-    if not server.exists():
-        result.missing = [f"<{SERVER_PY} not found>"]
+    result = CheckResult(file=f"tool count vs {TOOLS_JSON}")
+    listing = ROOT / TOOLS_JSON
+    if not listing.exists():
+        result.missing = [f"<{TOOLS_JSON} not found>"]
         return result
-    actual = len(
-        re.findall(
-            r"^\s*@_tool\(",
-            server.read_text(encoding="utf-8"),
-            re.MULTILINE,
-        )
-    )
+    actual = len(json.loads(listing.read_text(encoding="utf-8"))["tools"])
     if actual != TOOL_COUNT_CANONICAL:
         result.missing = [
-            f"server.py has {actual} @_tool(...) functions"
+            f"tools.json has {actual} tools"
             f" but TOOL_COUNT_CANONICAL = {TOOL_COUNT_CANONICAL};"
             f" update check_docs_seo.py § TOOL_COUNT_CANONICAL, README.md tool tables,"
             f" and integrations/claude-code/skills/kwin-desktop-automation/SKILL.md"

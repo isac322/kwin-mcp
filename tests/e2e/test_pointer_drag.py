@@ -8,7 +8,6 @@ and the KWrite selection read back through the session clipboard.
 from __future__ import annotations
 
 import itertools
-import os
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -16,7 +15,6 @@ from typing import TYPE_CHECKING
 import pytest
 from atspi_oracle import AtspiOracle
 from probe_session import (
-    BUTTON_KINDS,
     POINTER_KINDS,
     PROBE_APP,
     Probe,
@@ -26,21 +24,18 @@ from probe_session import (
     field,
     int_field,
     interval_ms,
-    launch_probe,
     load_golden,
     of_kind,
     start_probe_session,
 )
-from visual_harness import nested_visual_kwin
 
-from kwin_mcp import input as kwin_input
-from kwin_mcp.models import ElementPoint, HeldInput, Locator, Point, Waypoint
+from driver.models import ElementPoint, Locator, Point, Waypoint
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from kwin_mcp.core import AutomationEngine
-    from kwin_mcp.models import ElementList
+    from driver.core import AutomationEngine
+    from driver.models import ElementList
 
 DOCUMENT = Path("/tmp/kwin-mcp-drag.txt")
 FIRST_LINE = "line 000 ---------------------------"
@@ -165,122 +160,6 @@ def test_dwell_ms_pauses_at_to(engine: AutomationEngine, probe: Probe) -> None:
     (release,) = of_kind(events, "button_release")
     assert (last_motion["x"], last_motion["y"]) == (400, 300)
     assert_interval(last_motion, release, at_least_ms=400)
-
-
-@pytest.mark.qa("QA-INP-024")
-@pytest.mark.visual
-def test_button_and_modifiers_released_in_finally_on_error(
-    engine: AutomationEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The drag fails after its press at a post-motion boundary; the
-    # button and modifier it pressed must still come up and nothing stays latched.
-    # A mid-path EIS loss cannot show this: KWin keeps an emulated button down after
-    # the client disconnects or its pointer device is replaced (QA-INP-030/046).
-    with nested_visual_kwin() as visual:
-        for key, value in visual.capture_env.items():
-            monkeypatch.setenv(key, value)
-        info = engine.session_connect(
-            dbus_address=visual.dbus_address, wayland_display=visual.wayland_display
-        )
-        assert info.input_backend == "eis", info.render()
-        probe = launch_probe(engine, tmp_path)
-        mark = probe.park()
-
-        if visual.capture_backend == "x11-scrot":
-            # A fake xdotool whose first mirror (the move to `from`) works and every
-            # later one (the final mirror at `to`) fails.
-            fake_bin = tmp_path / "bin"
-            fake_bin.mkdir()
-            xdotool = fake_bin / "xdotool"
-            xdotool.write_text(
-                '#!/bin/sh\nmarker="$0.called"\n'
-                'if [ -e "$marker" ]; then echo "synthetic final mirror failure" >&2; exit 73; fi\n'
-                ': > "$marker"\n',
-                encoding="utf-8",
-            )
-            xdotool.chmod(0o755)
-            real_path = os.environ["PATH"]
-            monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{real_path}")
-            with pytest.raises(
-                RuntimeError, match=r"xdotool failed to mirror the screenshot cursor"
-            ):
-                engine.pointer_drag(
-                    probe.to_global(100, 300), probe.to_global(400, 300), modifiers="ctrl"
-                )
-            monkeypatch.setenv("PATH", real_path)
-        else:
-            assert visual.capture_backend == "screenshot2", visual.capture_backend
-            # Keep initial positioning real, then fail only after two real drag
-            # motions following the real button press. Raising outside the motion
-            # provider keeps EIS healthy so finally must deliver the real releases.
-            backend = engine._input
-            assert backend is not None
-            client = backend._client
-            real_button = client.pointer_button
-            real_motion = client.pointer_move_absolute
-            armed = False
-            motion_calls = 0
-            failure = RuntimeError("controlled native post-motion boundary failure")
-
-            def arm_after_press(button: int, state: int) -> None:
-                nonlocal armed
-                real_button(button, state)
-                if state == kwin_input._PRESSED:
-                    armed = True
-
-            def fail_after_second_drag_motion(x: float, y: float) -> None:
-                nonlocal motion_calls
-                real_motion(x, y)
-                if armed:
-                    motion_calls += 1
-                    if motion_calls == 2:
-                        raise failure
-
-            with monkeypatch.context() as patch:
-                patch.setattr(client, "pointer_button", arm_after_press)
-                patch.setattr(client, "pointer_move_absolute", fail_after_second_drag_motion)
-                with pytest.raises(RuntimeError) as raised:
-                    engine.pointer_drag(
-                        probe.to_global(100, 300), probe.to_global(400, 300), modifiers="ctrl"
-                    )
-                assert raised.value is failure
-                assert motion_calls == 2
-                assert not client.disconnected
-
-        probe.wait_events(
-            lambda evs: bool(of_kind(evs, "button_release")) and bool(of_kind(evs, "key_release")),
-            since=mark,
-        )
-        events = probe.settle(since=mark)
-        order = [
-            (e["kind"], e.get("key") or e.get("button"))
-            for e in events
-            if e["kind"] in BUTTON_KINDS or e["kind"] in {"key_press", "key_release"}
-        ]
-        # ctrl down before the press; release, then ctrl up, after it.
-        assert order == [
-            ("key_press", "Control_L"),
-            ("button_press", "left"),
-            ("button_release", "left"),
-            ("key_release", "Control_L"),
-        ], order
-        probe.wait_status("raw_events:", lambda s: field(s, "held_mods") == "none")
-        probe.wait_status("hold_status:", lambda s: field(s, "held") == "none")
-        assert engine.session_info().held == HeldInput()
-
-        # Nothing is latched: typed text stays lower-case, a click carries no modifier.
-        engine.keyboard_type("lowercase-clean")
-        deadline = time.monotonic() + 5.0
-        while probe.entry_text() != "lowercase-clean":
-            assert time.monotonic() < deadline, probe.entry_text()
-            time.sleep(0.1)
-        before = probe.status("click_status:")
-        engine.pointer_click(probe.center("Click Target"), button="right")
-        clicked = probe.wait_status("click_status:", lambda s: s != before)
-        assert (field(clicked, "button"), field(clicked, "modifiers")) == ("right", "none")
-        assert int_field(clicked, "count") == 1 and int_field(clicked, "hold_ms") < 500
-        stopped = engine.session_stop()
-        assert stopped.stopped and stopped.released == HeldInput()
 
 
 @pytest.mark.qa("QA-INP-026")

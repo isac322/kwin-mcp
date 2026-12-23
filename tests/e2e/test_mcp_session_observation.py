@@ -82,7 +82,7 @@ async def test_installed_server_observes_virtual_session_and_apps(
             session_running = True
             assert started["kind"] == "virtual", started
             assert started["screen"] == {"width": SCREEN_WIDTH, "height": SCREEN_HEIGHT}
-            assert start_text.startswith("Session started. Wayland socket: wayland-mcp-"), (
+            assert start_text.startswith("Session started. Wayland socket: wayland-agent-kwin-"), (
                 start_text
             )
 

@@ -1,11 +1,11 @@
-"""Verify the E2E image runs the installed kwin-mcp 1.0.0 distribution."""
+"""Verify the kwin-mcp wheel installed in the E2E image: its files, metadata and executables."""
 
 from __future__ import annotations
 
-import importlib
 import importlib.metadata
 import os
 import subprocess
+import time
 import tomllib
 from pathlib import Path
 
@@ -13,47 +13,14 @@ import pytest
 from mcp_harness import running_mcp_server
 from tool_surface import TOOL_NAMES
 
-from kwin_mcp import server
+from driver.server import published_tools
 
-VENV_ROOT = Path("/opt/kwin-mcp-venv")
-VENV_BIN = VENV_ROOT / "bin"
+VENV_BIN = Path("/opt/kwin-mcp-venv/bin")
 PYPROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
-RELEASE_VERSION = "1.0.0"
 STABLE_CLASSIFIER = "Development Status :: 5 - Production/Stable"
 ALPHA_CLASSIFIER = "Development Status :: 3 - Alpha"
-EXPECTED_ENTRY_POINTS = {
-    "kwin-mcp": ("kwin_mcp.server", "main"),
-    "kwin-mcp-cli": ("kwin_mcp.cli", "main"),
-}
-# Every module of the 1.0 package, plus the typing marker; results.py was removed in 1.0.
-PACKAGE_FILES = (
-    *tuple(
-        f"kwin_mcp/{module}.py"
-        for module in (
-            "__init__",
-            "__main__",
-            "server",
-            "cli",
-            "core",
-            "models",
-            "session",
-            "screenshot",
-            "accessibility",
-            "input",
-            "clipboard",
-            "progress",
-            "geometry",
-            "dbus_args",
-        )
-    ),
-    "kwin_mcp/py.typed",
-)
-REMOVED_PACKAGE_FILES = ("kwin_mcp/results.py",)
-RUNTIME_IMPORTS = (
-    "mcp.server.mcpserver",
-    "dbus.mainloop.glib",
-    "PIL.Image",
-)
+EXECUTABLES = ("agent-kwin", "kwin-mcp", "kwin-mcp-cli")
+PACKAGE_FILES = ("kwin_mcp/__init__.py", "kwin_mcp/__main__.py", "kwin_mcp/py.typed")
 SERVER_FLAGS = (
     "--default-live-session",
     "--screenshot-images",
@@ -62,6 +29,7 @@ SERVER_FLAGS = (
 )
 DOCUMENTATION_LINE = "Documentation: https://github.com/isac322/kwin-mcp#readme\n"
 SERVER_HELP_COMMANDS = (
+    (VENV_BIN / "agent-kwin", "mcp", "--help"),
     (VENV_BIN / "kwin-mcp", "--help"),
     (VENV_BIN / "kwin-mcp", "-h"),
     (VENV_BIN / "python", "-m", "kwin_mcp", "--help"),
@@ -73,15 +41,14 @@ SERVER_HELP_COMMANDS = (
     (VENV_BIN / "kwin-mcp", "--live-consent=bogus", "--help"),
 )
 # Arguments the server rejects as a usage error (exit 2) before it starts serving,
-# with the stable fragment of argparse's error line.
+# with the stable fragment of the error line.
 SERVER_USAGE_ERRORS = (
     (("--bogus-flag",), "unrecognized arguments: --bogus-flag"),
     (("extra",), "unrecognized arguments: extra"),
     # An abbreviation of --default-live-session must not switch on live mode.
     (("--default",), "unrecognized arguments: --default"),
-    # Superscript two: str.isdigit() accepts it, int() raises ValueError.
+    # Digits outside ASCII are not a pixel count.
     (("--screenshot-max-edge", "\u00b2"), "needs a pixel count"),
-    # Arabic-Indic three: int() accepts it, but it is not an ASCII pixel count.
     (("--screenshot-max-edge", "\u0663"), "needs a pixel count"),
     (("--screenshot-max-edge=-1",), "needs a pixel count"),
     (("--screenshot-max-edge", "0x10"), "needs a pixel count"),
@@ -98,46 +65,38 @@ SERVER_USAGE_ERRORS = (
 )
 
 
+@pytest.fixture
+def anyio_backend() -> str:
+    """The MCP stdio client runs on asyncio."""
+    return "asyncio"
+
+
 def _pyproject_project() -> dict[str, object]:
     return tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["project"]
 
 
-def test_kwin_mcp_is_loaded_from_the_runtime_venv() -> None:
-    package = importlib.import_module("kwin_mcp")
-    package_path = Path(package.__file__).resolve()
-
-    assert package_path.is_relative_to(VENV_ROOT.resolve()), package_path
-    assert "site-packages" in package_path.parts, package_path
-
-
-def test_distribution_metadata_owns_the_imported_package() -> None:
-    package = importlib.import_module("kwin_mcp")
-    distribution = importlib.metadata.distribution("kwin-mcp")
-
-    assert distribution.metadata["Name"] == "kwin-mcp"
-    assert distribution.version
-    assert (
-        Path(str(distribution.locate_file("kwin_mcp"))).resolve()
-        == Path(package.__file__).resolve().parent
-    )
-
-
 @pytest.mark.qa("QA-PKG-001")
 def test_wheel_contents() -> None:
-    """The installed wheel's RECORD lists every 1.0 module and nothing removed or cached."""
+    """The wheel is the three executables and the ``python -m kwin_mcp`` package, nothing else."""
     distribution = importlib.metadata.distribution("kwin-mcp")
     assert distribution.files is not None
-    installed = {file.as_posix() for file in distribution.files}
+    installed = {
+        Path(os.path.normpath(str(distribution.locate_file(file)))): file.as_posix()
+        for file in distribution.files
+        if "__pycache__" not in file.parts
+    }
 
-    missing = [path for path in PACKAGE_FILES if path not in installed]
-    assert missing == []
-    assert [path for path in REMOVED_PACKAGE_FILES if path in installed] == []
-    assert [path for path in installed if "__pycache__" in path and "kwin_mcp" in path] == []
-    assert [path for path in installed if path.startswith("tests/")] == []
+    for name in EXECUTABLES:
+        program = installed.pop(VENV_BIN / name, None)
+        assert program is not None, f"{name} is not in RECORD: {sorted(installed.values())}"
+        assert os.access(VENV_BIN / name, os.X_OK), name
+        assert (VENV_BIN / name).read_bytes()[:4] == b"\x7fELF", f"{name} is not a native program"
+    others = [path for path in installed.values() if ".dist-info/" not in path]
+    assert sorted(others) == sorted(PACKAGE_FILES)
+
     metadata = distribution.metadata
     assert metadata["Requires-Python"] == ">=3.12"
-    requirements = [req.replace(" ", "") for req in distribution.requires or []]
-    assert any(req.startswith("mcp") and "<3" in req and ">=2.2.0" in req for req in requirements)
+    assert metadata.get_all("Requires-Dist") is None
     summary = metadata["Summary"]
     assert len(summary) <= 120
     for term in ("MCP server", "Linux", "GUI automation", "KDE Plasma", "Wayland"):
@@ -153,53 +112,94 @@ def test_classifier_production_stable() -> None:
     assert classifiers == _pyproject_project()["classifiers"]
 
 
-@pytest.mark.parametrize("module_name", RUNTIME_IMPORTS)
-def test_runtime_dependency_is_importable(module_name: str) -> None:
-    assert importlib.import_module(module_name) is not None
-
-
-def test_atspi_runtime_dependency_is_usable() -> None:
-    gi = importlib.import_module("gi")
-    gi.require_version("Atspi", "2.0")
-
-    atspi = importlib.import_module("gi.repository.Atspi")
-
-    assert atspi.Accessible is not None
-
-
-def test_console_entry_points_are_installed_and_load_expected_callables() -> None:
-    distribution = importlib.metadata.distribution("kwin-mcp")
-    entry_points = {
-        entry_point.name: entry_point
-        for entry_point in distribution.entry_points
-        if entry_point.group == "console_scripts"
-    }
-
-    assert EXPECTED_ENTRY_POINTS.keys() <= entry_points.keys()
-    for command, (module_name, attribute_name) in EXPECTED_ENTRY_POINTS.items():
-        script = VENV_BIN / command
-        expected_callable = getattr(importlib.import_module(module_name), attribute_name)
-
-        assert script.is_file(), script
-        assert os.access(script, os.X_OK), script
-        assert entry_points[command].value == f"{module_name}:{attribute_name}"
-        assert entry_points[command].load() is expected_callable
-
-
 @pytest.mark.qa("QA-PKG-002")
 @pytest.mark.anyio
 async def test_console_entry_points_and_version() -> None:
-    """Installed metadata, pyproject.toml and the server's serverInfo agree on 1.0.0."""
+    """The package metadata, pyproject.toml, --version and serverInfo agree."""
     installed_version = importlib.metadata.version("kwin-mcp")
+    assert installed_version == _pyproject_project()["version"]
+
+    result = subprocess.run(
+        [VENV_BIN / "agent-kwin", "--version"], capture_output=True, text=True, timeout=10
+    )
+    assert (result.returncode, result.stdout) == (0, f"agent-kwin {installed_version}\n"), result
 
     async with running_mcp_server() as client:
         server_info = client.initialize_result.server_info
-        listing = await client.session.list_tools()
-
-    assert installed_version == _pyproject_project()["version"] == RELEASE_VERSION
-    assert server_info.name == "kwin-mcp"
     assert server_info.version == installed_version
-    assert sorted(tool.name for tool in listing.tools) == sorted(TOOL_NAMES)
+
+
+@pytest.mark.qa("QA-PKG-002")
+@pytest.mark.parametrize("launcher", ["kwin-mcp", "module", "symlink"])
+def test_every_launcher_serves_the_29_tools(
+    launcher: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # agent-kwin is found next to the launcher, not on the PATH.
+    monkeypatch.setenv("PATH", "/usr/bin")
+    link = tmp_path / "linked-kwin-mcp"
+    link.symlink_to(VENV_BIN / "kwin-mcp")
+    command = {
+        "kwin-mcp": [str(VENV_BIN / "kwin-mcp")],
+        "module": [str(VENV_BIN / "python"), "-m", "kwin_mcp"],
+        "symlink": [str(link)],
+    }[launcher]
+
+    tools = published_tools(command=command)
+
+    assert len(tools) == 29
+    assert [tool["name"] for tool in tools] == list(TOOL_NAMES)
+
+
+@pytest.mark.qa("QA-PKG-002")
+def test_cli_launcher_runs_the_repl() -> None:
+    result = subprocess.run(
+        [VENV_BIN / "kwin-mcp-cli"],
+        input="session_info\nquit\n",
+        capture_output=True,
+        env={**os.environ, "PATH": "/usr/bin"},
+        text=True,
+        timeout=10,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "No session running." in result.stdout, result
+
+
+@pytest.mark.parametrize("name", ["ATSPI_DIRECT_START", "X11_SCREENSHOT"])
+@pytest.mark.parametrize("launcher", ["kwin-mcp", "kwin-mcp-cli"])
+@pytest.mark.parametrize(
+    ("former", "current", "expected"),
+    [("1", None, "1"), ("1", "0", "0"), ("1", "", ""), (None, "1", "1"), (None, None, None)],
+    ids=["former", "current-wins", "empty-current-wins", "current", "neither"],
+)
+def test_former_environment_names_reach_agent_kwin(
+    name: str, launcher: str, former: str | None, current: str | None, expected: str | None
+) -> None:
+    variables = {f"KWIN_MCP_{name}": former, f"AGENT_KWIN_{name}": current}
+    environment = {key: value for key, value in os.environ.items() if key not in variables}
+    environment |= {key: value for key, value in variables.items() if value is not None}
+
+    process = subprocess.Popen(
+        [VENV_BIN / launcher],
+        env=environment,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        # The launcher replaces itself, so the process keeps its pid.
+        proc = Path("/proc") / str(process.pid)
+        program = VENV_BIN / "agent-kwin"
+        deadline = time.monotonic() + 10
+        while (proc / "exe").resolve() != program.resolve():
+            assert time.monotonic() < deadline, f"{launcher} did not start {program}"
+            time.sleep(0.01)
+        entries = (proc / "environ").read_bytes().decode().split("\0")
+    finally:
+        process.communicate(timeout=10)
+
+    received = dict(entry.split("=", 1) for entry in entries if entry)
+    assert received.get(f"AGENT_KWIN_{name}") == expected
 
 
 def test_cli_help_runs_without_a_kwin_executable_on_path() -> None:
@@ -216,7 +216,7 @@ def test_cli_help_runs_without_a_kwin_executable_on_path() -> None:
     )
 
     assert result.returncode == 0, result.stderr
-    assert "usage:" in result.stdout
+    assert "Usage:" in result.stdout
     assert "--default-live-session" in result.stdout
 
 
@@ -259,6 +259,7 @@ def _run_server_with_stdin_open(argv: list[str]) -> tuple[int, str, str]:
     "command",
     SERVER_HELP_COMMANDS,
     ids=(
+        "agent-kwin-mcp--help",
         "kwin-mcp--help",
         "kwin-mcp-h",
         "python-m-kwin_mcp--help",
@@ -272,14 +273,10 @@ def _run_server_with_stdin_open(argv: list[str]) -> tuple[int, str, str]:
 def test_server_help_prints_usage_without_starting_the_stdio_server(
     command: tuple[Path | str, ...],
 ) -> None:
-    usage = server._USAGE
-
     returncode, stdout, stderr = _run_server_with_stdin_open([str(arg) for arg in command])
 
     assert returncode == 0, stderr
-    # Byte-equal to the shipped text that the forbidden-string scan checks.
-    assert stdout == usage
-    assert stdout.startswith("usage: kwin-mcp")
+    assert stdout.startswith("usage: agent-kwin mcp")
     assert "-h, --help" in stdout
     for flag in SERVER_FLAGS:
         assert flag in stdout, flag
@@ -311,10 +308,9 @@ def test_server_rejects_invalid_arguments_with_a_usage_error(
     returncode, stdout, stderr = _run_server_with_stdin_open([str(VENV_BIN / "kwin-mcp"), *args])
 
     assert returncode == 2, stderr
-    assert stderr.startswith("usage: kwin-mcp "), stderr
-    assert "kwin-mcp: error: " in stderr, stderr
+    assert stderr.startswith("usage: agent-kwin mcp "), stderr
+    assert "agent-kwin mcp: error: " in stderr, stderr
     assert message in stderr, stderr
-    assert "Traceback" not in stderr, stderr
     # Rejected before the server starts: no MCP output and no exit-cleanup report.
     assert stdout == ""
     assert "exit cleanup" not in stderr, stderr

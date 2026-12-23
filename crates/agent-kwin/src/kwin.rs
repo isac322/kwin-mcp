@@ -975,11 +975,129 @@ pub fn select_one(windows: Vec<Window>, selector: &WindowSelector) -> Result<Win
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod fake {
+    use std::sync::{Arc, Mutex, mpsc};
+
+    use zbus::message::{Message, Type};
+
     use super::*;
+    use crate::bus::test_bus::PrivateBus;
+
+    const TIMEOUT: Duration = Duration::from_secs(10);
+
+    /// What KWin does with one script.
+    pub(crate) enum Answer {
+        Report(Value),
+        /// Refuse to load it.
+        Fail(&'static str),
+        /// Run it without ever reporting back.
+        Silent,
+    }
+
+    /// A KWin whose scripting engine gives canned answers, on a bus of its own.
+    pub(crate) struct FakeKWin {
+        bus: PrivateBus,
+        scripts: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl FakeKWin {
+        /// `answer` gets the name of each script: see [`script_name`].
+        pub(crate) fn start(answer: impl FnMut(&'static str) -> Answer + Send + 'static) -> Self {
+            let bus = PrivateBus::start();
+            let scripts = Arc::new(Mutex::new(Vec::new()));
+            let (sender, ready) = mpsc::channel();
+            let (address, log) = (bus.address.clone(), scripts.clone());
+            std::thread::spawn(move || serve(&address, &log, &sender, answer));
+            ready.recv_timeout(TIMEOUT).expect("the fake KWin starts");
+            Self { bus, scripts }
+        }
+
+        pub(crate) fn address(&self) -> &str {
+            &self.bus.address
+        }
+
+        /// The names of the scripts loaded so far, in order.
+        pub(crate) fn scripts(&self) -> Vec<&'static str> {
+            self.scripts.lock().expect("no panic").clone()
+        }
+    }
+
+    fn script_name(source: &str) -> &'static str {
+        [
+            ("var out = [];", "windows"),
+            ("workspace.activeWindow = w;", "activate"),
+            ("w.frameGeometry = geometry;", "set_geometry"),
+            ("w.closeWindow();", "close"),
+            ("var desktops = [];", "desktops"),
+            ("var screens = [];", "outputs"),
+            ("var checkOnly = true;", "check_desktop"),
+            ("var checkOnly = false;", "set_desktop"),
+        ]
+        .into_iter()
+        .find_map(|(mark, name)| source.contains(mark).then_some(name))
+        .expect("a known script")
+    }
+
+    fn serve(
+        address: &str,
+        scripts: &Mutex<Vec<&'static str>>,
+        ready: &mpsc::Sender<()>,
+        mut answer: impl FnMut(&'static str) -> Answer,
+    ) {
+        let bus = Bus::connect(address, TIMEOUT).expect("connect the fake KWin");
+        let connection = bus.connection();
+        let mut calls = MessageStream::from(connection);
+        let dbus = "org.freedesktop.DBus";
+        let name = (KWIN_SERVICE, 4_u32);
+        bus.call(dbus, "/org/freedesktop/DBus", dbus, "RequestName", &name, TIMEOUT)
+            .expect("own the name");
+        ready.send(()).expect("the test waits");
+        // Ends with an error when the test stops the bus.
+        let _ = bus.block_on(Duration::from_secs(600), async {
+            let mut report = None;
+            while let Some(message) = calls.next().await {
+                let message = message?;
+                if message.message_type() != Type::MethodCall {
+                    continue;
+                }
+                let header = message.header();
+                match header.member().expect("calls have a member").as_str() {
+                    "loadScript" => {
+                        let path: String = message.body().deserialize()?;
+                        let source = std::fs::read_to_string(path).expect("a readable script");
+                        let name = script_name(&source);
+                        scripts.lock().expect("no panic").push(name);
+                        report = match answer(name) {
+                            Answer::Report(payload) => Some((source, payload.to_string())),
+                            Answer::Silent => None,
+                            Answer::Fail(text) => {
+                                let error = "org.freedesktop.DBus.Error.Failed";
+                                let error = Message::error(&header, error).build(&text)?;
+                                connection.send(&error).await?;
+                                continue;
+                            }
+                        };
+                        connection.reply(&header, &0_i32).await?;
+                    }
+                    "start" => {
+                        connection.reply(&header, &()).await?;
+                        if let Some((source, payload)) = report.take() {
+                            let (_, call) = source.split_once("callDBus(\"").expect("a report");
+                            let (sink, _) = call.split_once('"').expect("a quoted name");
+                            connection
+                                .call_method(Some(sink), SINK_PATH, Some(sink), "Report", &payload)
+                                .await?;
+                        }
+                    }
+                    _ => connection.reply(&header, &true).await?,
+                }
+            }
+            Ok(())
+        });
+    }
 
     /// One `windowList()` entry as the script reports it, with `overrides` applied.
-    fn record(id: &str, overrides: Value) -> Value {
+    pub(crate) fn record(id: &str, overrides: Value) -> Value {
         let mut record = json!({
             "pid": 100, "id": id, "resourceClass": "x11-app", "caption": id,
             "normal": false, "dialog": false, "utility": false, "popup": false,
@@ -994,6 +1112,108 @@ mod tests {
             record[name] = value.clone();
         }
         record
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fake::{Answer, FakeKWin, record};
+    use super::*;
+
+    #[test]
+    fn listed_windows_leave_out_deleted_ones() {
+        let kwin = FakeKWin::start(|_| {
+            Answer::Report(json!([
+                record("{main}", json!({"normal": true, "active": true})),
+                record("{closing}", json!({"normal": true, "deleted": true})),
+                record(
+                    "{wallpaper}",
+                    json!({
+                        "desktop": true, "moveable": false, "onAllDesktops": true, "desktops": []
+                    })
+                ),
+                record("{menu}", json!({"popup": true, "closeable": false, "resizeable": false})),
+            ]))
+        });
+        let client = KWin::new(kwin.address());
+        assert_eq!(client.collect_windows().unwrap().len(), 4);
+
+        let windows: Vec<Window> = client.windows().unwrap().iter().map(window_from_kwin).collect();
+        let main = Window {
+            id: "{main}".to_owned(),
+            app_id: "x11-app".to_owned(),
+            caption: "{main}".to_owned(),
+            kind: WindowKind::Normal,
+            active: true,
+            frame: Rect { x: 10, y: 20, width: 400, height: 300 },
+            client: Rect { x: 12, y: 50, width: 400, height: 270 },
+            moveable: true,
+            resizeable: true,
+            closeable: true,
+            desktops: vec!["d1".to_owned()],
+            on_all_desktops: false,
+        };
+        let wallpaper = Window {
+            id: "{wallpaper}".to_owned(),
+            caption: "{wallpaper}".to_owned(),
+            kind: WindowKind::Shell,
+            active: false,
+            moveable: false,
+            desktops: Vec::new(),
+            on_all_desktops: true,
+            ..main.clone()
+        };
+        let menu = Window {
+            id: "{menu}".to_owned(),
+            caption: "{menu}".to_owned(),
+            kind: WindowKind::Popup,
+            active: false,
+            closeable: false,
+            resizeable: false,
+            ..main.clone()
+        };
+        assert_eq!(windows, [main, wallpaper, menu]);
+        // Reading is read-only.
+        assert_eq!(kwin.scripts(), ["windows", "windows"]);
+    }
+
+    #[test]
+    fn a_script_that_never_reports_is_an_error_after_its_own_timeout() {
+        let kwin = FakeKWin::start(|_| Answer::Silent);
+        let started = Instant::now();
+        let error = KWin::new(kwin.address()).windows().unwrap_err();
+        assert_eq!(error, Error::runtime("KWin did not answer the script within 5s"));
+        assert!((REPLY_TIMEOUT..QUERY_TIMEOUT).contains(&started.elapsed()));
+    }
+
+    /// No E2E session has an X11 group transient, so the guard is checked in the script itself.
+    #[test]
+    fn the_desktop_script_checks_group_transients_before_everything_else() {
+        let script = render_script(
+            SET_DESKTOP_SCRIPT_TEMPLATE,
+            &[
+                ("window_id", json!("{parent}")),
+                ("desktop_id", json!("d2")),
+                ("check_only", json!(false)),
+            ],
+        );
+        let position = |text: &str| {
+            assert_eq!(script.matches(text).count(), 1, "{text}");
+            script.find(text).unwrap()
+        };
+        let steps = [
+            // Every window counts, not only the ones related to the target.
+            "for (var u = 0; u < windows.length; u++)",
+            "if (windows[u].transient && !windows[u].transientFor) {",
+            "result.refused = \"unsupported\";",
+            "} else if (result.before.length !== 1 || result.before[0] !== String(desktop.id)) {",
+            "var refused = refusal(w, String(desktop.id), windows);",
+            "} else if (!checkOnly) {",
+            "w.desktops = [desktop];",
+        ];
+        assert!(steps.map(position).is_sorted(), "{script}");
+        // Windows of every kind can be moved.
+        assert!(!script.contains("normalWindow"));
     }
 
     fn parse_one(record: Value) -> KWinWindow {
@@ -1165,7 +1385,7 @@ mod tests {
     fn selector_matching_rules() {
         let all: Vec<String> = pool().into_iter().map(|window| window.id).collect();
         let all: Vec<&str> = all.iter().map(String::as_str).collect();
-        let cases: [(Value, &[&str]); 12] = [
+        let cases: [(Value, &[&str]); 17] = [
             (json!({}), &all),
             (json!({"id": "{kcalc-about}"}), &["{kcalc-about}"]),
             (json!({"id": "{KCALC}"}), &[]),
@@ -1174,6 +1394,11 @@ mod tests {
             (json!({"caption": "same"}), &["{twin-a}", "{twin-b}"]),
             (json!({"active": true}), &["{zoo-main}"]),
             (json!({"active": false}), &all[1..]),
+            (json!({"kind": ["normal"]}), &["{zoo-main}", "{kcalc}", "{twin-a}", "{twin-b}"]),
+            (json!({"kind": ["shell"]}), &["{panel}"]),
+            (json!({"kind": ["other"]}), &["{splash}"]),
+            (json!({"app_id": "window-zoo", "active": false}), &["{zoo-menu}", "{zoo-tools}"]),
+            (json!({"app_id": "zz-none"}), &[]),
             (json!({"kind": ["dialog", "utility"]}), &["{zoo-tools}", "{kcalc-about}"]),
             (json!({"app_id": "window-zoo", "kind": ["normal"]}), &["{zoo-main}"]),
             (json!({"app_id": "kcalc", "caption": "about"}), &["{kcalc-about}"]),
@@ -1189,8 +1414,15 @@ mod tests {
 
     #[test]
     fn select_one_returns_the_only_match_or_teaches() {
-        let found = select_one(pool(), &selector(json!({"kind": ["utility"]}))).unwrap();
-        assert_eq!(found.id, "{zoo-tools}");
+        for (fields, expected) in [
+            (json!({"id": "{kcalc-about}"}), "{kcalc-about}"),
+            (json!({"app_id": "window-zoo", "kind": ["normal"]}), "{zoo-main}"),
+            (json!({"active": true}), "{zoo-main}"),
+            (json!({"kind": ["utility"]}), "{zoo-tools}"),
+        ] {
+            let found = select_one(pool(), &selector(fields.clone())).unwrap();
+            assert_eq!(found.id, expected, "{fields}");
+        }
 
         for (fields, expected) in [
             (
@@ -1198,6 +1430,12 @@ mod tests {
                 "3 windows match {app_id='window-zoo'}: \
                  {zoo-main} window-zoo \"Zoo\" (normal); {zoo-menu} window-zoo \"\" (popup); \
                  {zoo-tools} window-zoo \"Tools\" (utility)\n\
+                 Narrow the selector: add kind:[\"normal\"] or use id.",
+            ),
+            (
+                json!({"app_id": "twin", "caption": "Same Caption", "kind": ["normal"]}),
+                "2 windows match {app_id='twin', caption='Same Caption', kind=['normal']}: \
+                 {twin-a} twin \"Same Caption\" (normal); {twin-b} twin \"Same Caption\" (normal)\n\
                  Narrow the selector: add kind:[\"normal\"] or use id.",
             ),
             (
@@ -1218,6 +1456,17 @@ mod tests {
             let error = select_one(pool(), &selector(fields)).unwrap_err();
             assert_eq!(error, Error::invalid(expected));
         }
+    }
+
+    #[test]
+    fn a_selector_is_described_by_its_set_fields_in_order() {
+        let every =
+            json!({"kind": ["normal"], "active": true, "caption": "c", "app_id": "a", "id": "i"});
+        assert_eq!(
+            describe_selector(&selector(every)),
+            "{id='i', app_id='a', caption='c', active=True, kind=['normal']}"
+        );
+        assert_eq!(describe_selector(&WindowSelector::default()), "{}");
     }
 
     #[test]

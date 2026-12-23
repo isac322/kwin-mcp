@@ -26,8 +26,8 @@ import pytest
 from _asserts import assert_render_roundtrip
 from kwin_oracle import KWinOracle
 
-from kwin_mcp.core import AutomationEngine
-from kwin_mcp.models import DbusReply, TypedArg
+from driver.core import AutomationEngine
+from driver.models import DbusReply, TypedArg
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -221,7 +221,12 @@ def _serve(record_path: Path, service_name: str, introspectable: bool) -> None:
 def _spawn_service(
     record_path: Path, dbus_address: str, service_name: str, introspectable: bool
 ) -> subprocess.Popen[str]:
-    env = {**os.environ, "DBUS_SESSION_BUS_ADDRESS": dbus_address}
+    env = {
+        **os.environ,
+        "DBUS_SESSION_BUS_ADDRESS": dbus_address,
+        # Run as a script, the file has only its own directory on sys.path, not the driver's.
+        "PYTHONPATH": str(Path(__file__).parents[1]),
+    }
     child = subprocess.Popen(
         [
             sys.executable,

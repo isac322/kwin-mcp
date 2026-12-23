@@ -36,8 +36,8 @@ from probe_session import (
     start_probe_session,
 )
 
-from kwin_mcp.core import AutomationEngine
-from kwin_mcp.models import (
+from driver.core import AutomationEngine
+from driver.models import (
     ElementList,
     Locator,
     Point,
@@ -55,7 +55,7 @@ if TYPE_CHECKING:
     from mcp_harness import McpTestClient
     from probe_session import Event, Probe
 
-    from kwin_mcp.models import UIElement
+    from driver.models import UIElement
 
 SCREEN_WIDTH = 1280
 SCREEN_HEIGHT = 800
@@ -260,7 +260,7 @@ def _drag_rect(probe: Probe) -> tuple[Point, Point]:
 
 def test_touch_swipe_rejects_zero_fingers_without_a_session() -> None:
     """The engine checks ``fingers`` before it needs an input backend (KWin-free)."""
-    with pytest.raises(ValueError, match="touch_swipe fingers must be at least 1, got 0"):
+    with pytest.raises(ValueError, match=r"fingers\n  Input should be greater than or equal to 1"):
         AutomationEngine().touch_swipe(Point(x=10, y=10), Point(x=100, y=100), fingers=0)
 
 
@@ -463,7 +463,7 @@ def test_fingers_unbounded_above(engine: AutomationEngine, tmp_path: Path) -> No
         for slot, sequence in _per_slot(touches).items():
             assert sequence[-1]["kind"] in {"touch_end", "touch_cancel"}, (slot, sequence)
 
-    with pytest.raises(ValueError, match="touch_swipe fingers must be at least 1, got 0"):
+    with pytest.raises(ValueError, match=r"fingers\n  Input should be greater than or equal to 1"):
         engine.touch_swipe(start, end, fingers=0)
 
 

@@ -10,9 +10,7 @@ Engine tests share one module-scoped KCalc session; the stdio tests
 
 from __future__ import annotations
 
-import asyncio
 import functools
-import inspect
 import itertools
 import json
 import re
@@ -28,13 +26,12 @@ import pytest
 from _asserts import frame_png, has_kcalc_binary
 from kwin_oracle import KWinOracle
 from kwin_oracle import Rect as OracleRect
-from mcp_harness import TOOL_NAMES, ProgressLog, running_mcp_server
+from mcp_harness import ProgressLog, running_mcp_server
 from PIL import Image, ImageChops
-from visual_harness import _apply_output_scale, nested_visual_kwin
+from visual_harness import nested_visual_kwin
 
-from kwin_mcp import screenshot
-from kwin_mcp.core import AutomationEngine
-from kwin_mcp.models import (
+from driver.core import AutomationEngine
+from driver.models import (
     Capture,
     Frame,
     Locator,
@@ -47,7 +44,7 @@ from kwin_mcp.models import (
     Window,
     WindowSelector,
 )
-from kwin_mcp.server import build_server
+from driver.server import published_tools
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterator
@@ -93,7 +90,7 @@ CARRIERS = (
 
 @dataclass
 class KCalcScene:
-    """One nested KWin with KCalc, driven in-process by one engine."""
+    """One nested KWin with KCalc, driven by one engine."""
 
     engine: AutomationEngine
     visual: NestedVisualKWin
@@ -191,10 +188,9 @@ def _material_difference(first: Image.Image, second: Image.Image) -> int:
 @functools.cache
 def _capture_parameters() -> dict[str, bool]:
     """Whether each published tool's input schema has a ``capture`` property."""
-    tools = asyncio.run(build_server().list_tools())
-    listing = [t.model_dump(mode="json", by_alias=True, exclude_none=True) for t in tools]
     return {
-        tool["name"]: "capture" in tool["inputSchema"].get("properties", {}) for tool in listing
+        tool["name"]: "capture" in tool["inputSchema"].get("properties", {})
+        for tool in published_tools()
     }
 
 
@@ -251,7 +247,7 @@ def _run_carrier(scene: KCalcScene, name: str, capture: Capture) -> Any:
 
 @contextmanager
 def _probe_window(scene: KCalcScene) -> Generator[Window]:
-    """A second, closeable window (the interaction probe) for window_close."""
+    """A second, closeable window (the interaction probe)."""
     launched = scene.engine.app_launch(PROBE_COMMAND, env=PROBE_ENV)
     deadline = time.monotonic() + 15
     while True:
@@ -267,27 +263,17 @@ def _probe_window(scene: KCalcScene) -> Generator[Window]:
 
 
 @pytest.mark.qa("QA-CAP-015")
-@pytest.mark.parametrize("carrier", CARRIERS)
+# test_capture_native.py covers window_close, which needs a client that answers the confirmation.
+@pytest.mark.parametrize("carrier", [name for name in CARRIERS if name != "window_close"])
 def test_capture_on_all_15_carriers(scene: KCalcScene, carrier: str) -> None:
     published = _capture_parameters()
     carriers = {name for name, has in published.items() if has}
     assert carriers == set(CARRIERS), sorted(carriers)
     for name in ("clipboard_write", "app_launch", "screen_capture", "element_query"):
         assert not published[name], name
-    for name in TOOL_NAMES:
-        parameters = inspect.signature(getattr(scene.engine, name)).parameters
-        has_engine_capture = "capture" in parameters
-        assert has_engine_capture == (name in CARRIERS), name
 
     capture = Capture(delays_ms=[0])
-    if carrier == "window_close":
-        with _probe_window(scene) as probe:
-            # The MCP server passes the user's confirmation as consent="accepted"
-            # (server.window_close -> engine._close); a live session refuses without it.
-            result = scene.engine._close(WindowSelector(id=probe.id), capture, "accepted")
-            assert result.requested, result
-            assert result.window_id == probe.id, result
-    elif carrier == "window_focus":
+    if carrier == "window_focus":
         window = scene.kcalc_window()
         title = (
             window.frame.x,
@@ -342,6 +328,8 @@ def test_capture_options_match_screen_capture(scene: KCalcScene) -> None:
     region = Rect(x=10, y=20, width=300, height=200)
     cursor = Point(x=100, y=100)
     engine.pointer_move(cursor)
+    # The button an earlier test left the pointer on fades out of its hover colour.
+    time.sleep(0.5)
 
     burst = engine.keyboard_press(
         "a", capture=Capture(delays_ms=[0], region=region, max_edge=100, include_cursor=True)
@@ -401,154 +389,6 @@ def test_empty_delays_means_no_frames(scene: KCalcScene) -> None:
     assert none.frames == [], none
     assert none.warnings == [], none
     assert scene.frame_files() == before
-
-
-# ── QA-CAP-014: a failure after commit is a warning ──────────────────────
-
-
-@pytest.mark.qa("QA-CAP-014")
-def test_capture_failure_after_commit_is_warning_not_error(
-    scene: KCalcScene, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    real_scrot = screenshot._capture_via_scrot
-    real_raw_frame = screenshot._capture_raw_frame
-    provider_calls: list[object] = []
-    failure = f"{scene.visual.capture_backend} failed after the first frame in this test"
-
-    def scrot_fails_after_first(output_path: Path, *, include_cursor: bool = False) -> None:
-        provider_calls.append(output_path)
-        if len(provider_calls) > 1:
-            raise RuntimeError(failure)
-        real_scrot(output_path, include_cursor=include_cursor)
-
-    def screenshot2_fails_after_first(iface: Any, options: Any) -> screenshot._RawFrame:
-        provider_calls.append(iface)
-        if len(provider_calls) > 1:
-            raise RuntimeError(failure)
-        return real_raw_frame(iface, options)
-
-    def unavailable(*_args: object, **_kwargs: object) -> None:
-        msg = "unavailable in this test"
-        raise RuntimeError(msg)
-
-    scene.clear()
-    before = scene.frame_files()
-    if scene.visual.capture_backend == "x11-scrot":
-        monkeypatch.setattr(screenshot, "_capture_via_scrot", scrot_fails_after_first)
-        monkeypatch.setattr(screenshot, "_capture_raw_frame", unavailable)
-        provider_name = "X11/scrot"
-    else:
-        assert scene.visual.capture_backend == "screenshot2", scene.visual.capture_backend
-        monkeypatch.setattr(screenshot, "_capture_raw_frame", screenshot2_fails_after_first)
-        provider_name = "ScreenShot2"
-    monkeypatch.setattr(screenshot, "_capture_via_spectacle", unavailable)
-
-    pressed = scene.engine.keyboard_press("7", capture=Capture(delays_ms=[0, 200]))
-    assert len(provider_calls) == 2, provider_calls
-    assert pressed.frames == [], pressed
-    [warning] = pressed.warnings
-    assert warning.startswith(
-        f"frame capture failed after the action: Frame burst capture failed: {provider_name} ("
-    ), warning
-    assert failure in warning, warning
-    assert f"Warning: {warning}" in pressed.render().splitlines(), pressed.render()
-    # The press committed exactly once: KCalc shows 7 (binary 111), not 77.
-    scene.wait_binary("111")
-
-    provider_calls.clear()
-    acted = scene.engine.element_act(
-        StrictAddr(strict=Locator(app="kcalc", query="Seven", role="button")),
-        "Press",
-        capture=Capture(delays_ms=[0, 200]),
-    )
-    assert acted.dispatch in {"confirmed", "sent_unconfirmed"}, acted
-    assert acted.frames == [], acted
-    [warning] = acted.warnings
-    assert failure in warning, warning
-    # One activation: 77 = binary 1001101.
-    scene.wait_binary("1001101")
-    # The failed burst published nothing.
-    assert {p for p in scene.frame_files() - before if p.suffix == ".png"} == set()
-
-
-# ── QA-CAP-016: a topology shift mid-burst ───────────────────────────────
-
-
-@pytest.mark.qa("QA-CAP-016")
-@pytest.mark.slow
-@pytest.mark.timeout(600)
-def test_topology_shift_mid_burst(monkeypatch: pytest.MonkeyPatch) -> None:
-    with nested_visual_kwin() as visual:
-        for key, value in visual.capture_env.items():
-            monkeypatch.setenv(key, value)
-        home = visual.artifact_dir / "home"
-        isolated_home = {
-            "HOME": str(home),
-            "XDG_CONFIG_HOME": str(home / ".config"),
-            "XDG_DATA_HOME": str(home / ".local" / "share"),
-            "XDG_STATE_HOME": str(home / ".local" / "state"),
-        }
-        real_scrot = screenshot._capture_via_scrot
-        real_raw_frame = screenshot._capture_raw_frame
-        calls: list[float] = []
-
-        def rescale_on_second_frame() -> None:
-            calls.append(time.monotonic())
-            if len(calls) == 2:
-                # KWin's output scale changes while the second frame is captured.
-                _apply_output_scale(
-                    dbus_address=visual.dbus_address,
-                    wayland_display=visual.wayland_display,
-                    scale=1.25,
-                    log_path=visual.artifact_dir / "kscreen-doctor-mid-burst.log",
-                    isolated_home=isolated_home,
-                )
-
-        def scrot_with_rescale(output_path: Path, *, include_cursor: bool = False) -> None:
-            rescale_on_second_frame()
-            real_scrot(output_path, include_cursor=include_cursor)
-
-        def screenshot2_with_rescale(iface: Any, options: Any) -> screenshot._RawFrame:
-            rescale_on_second_frame()
-            return real_raw_frame(iface, options)
-
-        def unavailable(*_args: object, **_kwargs: object) -> None:
-            msg = "unavailable in this test"
-            raise RuntimeError(msg)
-
-        if visual.capture_backend == "x11-scrot":
-            monkeypatch.setattr(screenshot, "_capture_via_scrot", scrot_with_rescale)
-            changed = "output topology or windows changed"
-        else:
-            assert visual.capture_backend == "screenshot2", visual.capture_backend
-            monkeypatch.setattr(screenshot, "_capture_raw_frame", screenshot2_with_rescale)
-            changed = "output topology changed"
-        # Spectacle would recapture both frames at the new, stable scale.
-        monkeypatch.setattr(screenshot, "_capture_via_spectacle", unavailable)
-        engine = AutomationEngine()
-        try:
-            engine.session_connect(
-                dbus_address=visual.dbus_address, wayland_display=visual.wayland_display
-            )
-            result = engine.keyboard_press("shift", capture=Capture(delays_ms=[0, 500]))
-            first, second = result.frames
-            _assert_frame(first, 0)
-            _assert_frame(second, 500)
-        finally:
-            engine.session_stop()
-    assert not result.warnings, result
-    assert calls[1] - calls[0] >= 0.45, calls
-    assert first.mapping is not None, first
-    assert second.mapping is None, second
-    # The exact reason is the guard: on ScreenShot2 a frame taken at 1.25 is
-    # unavailable even without the before/after topology check.
-    assert second.coordinate_space == (
-        f"Coordinate space: unavailable ({changed} while this frame was captured); "
-        f"backend {visual.capture_backend}"
-    ), second.coordinate_space
-    text = result.render()
-    assert f"    {second.coordinate_space}" in text.splitlines(), text
-    assert "scale unavailable" in text, text
 
 
 # ── stdio tests ──────────────────────────────────────────────────────────
@@ -763,71 +603,3 @@ async def test_negative_and_huge_delays() -> None:
     assert timings["burst"] >= 2.7, timings
     # A15: the stated 2.9 s lower bound minus 10 %.
     assert timings["info"] >= 0.9 * 2.9, timings
-
-
-# ── ScreenShot2 burst scheduling (QA-CAP-010, boundary stubs) ────────────
-#
-# The scheduling-only check isolates the I/O boundary (the D-Bus connection,
-# per-frame topology read, and raw frame fetch). The real
-# ``_capture_frame_burst_dbus`` loop runs, and the oracle is the mtime each
-# frame's PNG gets inside the loop; real compositor pixels are covered above.
-
-_STUB_SIZE = (64, 64)
-_STUB_TOPOLOGY = screenshot.WorkspaceTopology(
-    outputs=(screenshot.OutputGeometry("stub", 0, 0, 64, 64, 1.0),),
-    virtual=(0, 0, 64, 64),
-)
-_STUB_FRAME = screenshot._RawFrame(
-    data=bytes(_STUB_SIZE[0] * _STUB_SIZE[1] * 4),
-    width=_STUB_SIZE[0],
-    height=_STUB_SIZE[1],
-    stride=_STUB_SIZE[0] * 4,
-    format=4,
-    scale=1.0,
-)
-
-
-class _StubBus:
-    """D-Bus connection stand-in; only the object lookup is ever called."""
-
-    def get_object(self, *_args: object, **_kwargs: object) -> object:
-        return object()
-
-
-@pytest.mark.qa("QA-CAP-010")
-def test_screenshot2_burst_delays_run_from_burst_start(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """Frame delays are offsets from the burst's start, not gaps between frames.
-
-    Two 300 ms frames are captured back to back: the second adds no wait. A
-    loop that re-reads the start time per frame lands [0,300,300,1200] at
-    ~0/300/600/1800 ms instead of ~0/300/300/1200 ms and fails the bounds.
-    """
-    monkeypatch.delenv("KWIN_MCP_X11_SCREENSHOT", raising=False)
-    monkeypatch.delenv("DISPLAY", raising=False)
-    monkeypatch.setattr(screenshot.dbus.bus, "BusConnection", lambda _address: _StubBus())
-    monkeypatch.setattr(screenshot.dbus, "Interface", lambda _obj, _name: object())
-    monkeypatch.setattr(screenshot, "query_topology", lambda _address: _STUB_TOPOLOGY)
-    monkeypatch.setattr(screenshot, "_capture_raw_frame", lambda _iface, _opts: _STUB_FRAME)
-
-    delays = [0, 300, 300, 1200]
-    started = time.monotonic()
-    started_wall = time.time()
-    frames = screenshot.capture_frame_burst("unix:path=/nonexistent", tmp_path, delays)
-    elapsed = time.monotonic() - started
-
-    assert [delay for delay, _, _ in frames] == delays
-    assert [mapping.backend for _, _, mapping in frames] == ["screenshot2"] * len(delays)
-    mtimes = [path.stat().st_mtime for _, path, _ in frames]
-    # No frame is written before its offset from the call: a loop that skipped the
-    # wait would write every frame at once (20 ms covers file-time rounding). The
-    # first frame's own encoding time lies inside each later offset, so the bound
-    # is taken from the call, not from the first frame.
-    for delay, mtime in zip(delays, mtimes, strict=True):
-        assert mtime - started_wall >= delay / 1000 - 0.02, (started_wall, delays, mtimes)
-    assert elapsed >= 1.2, elapsed
-    # The two equal delays ran back to back; a per-frame start adds 0.3 s.
-    assert mtimes[2] - mtimes[1] <= 0.2, mtimes
-    # The last frame lands at ~1.2 s; a per-frame start sums the delays to >= 1.8 s.
-    assert elapsed <= 1.5, elapsed

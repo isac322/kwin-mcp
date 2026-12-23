@@ -1,5 +1,5 @@
 {
- "note": "Hand-written valid and invalid arguments per tool for the raw-vs-compact schema equivalence gate. The test adds mechanical mutations of every valid sample (dropped keys, extra keys, swapped types, nulls).",
+ "note": "Hand-written valid and invalid arguments per tool for the schema equivalence gate. The accepted ones are sent to a real server, so no address may name a real desktop. The test adds mechanical mutations of every valid sample (dropped keys, extra keys, swapped types, nulls).",
  "valid": {
   "session_start": [
    {},
@@ -18,7 +18,7 @@
   "session_connect": [
    {},
    {
-    "dbus_address": "unix:path=/run/user/1000/bus",
+    "dbus_address": "unix:path=/nonexistent/bus",
     "wayland_display": "wayland-0",
     "enable_accessibility": true,
     "retention": {

@@ -6,11 +6,14 @@ import copy
 import importlib.util
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+from ._server import published
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SNAPSHOT = REPO_ROOT / "tests" / "unit" / "snapshots" / "tool_surface.json"
@@ -364,20 +367,33 @@ def test_cli_writes_html_markdown_and_json_files(
     assert surface_module.main(["--base", str(base_path), "--head", str(head_path), "--check"]) == 1
     assert surface_module.main(["--check"]) == 0
 
-    def fake_run(
-        args: list[str], **_kwargs: Any
-    ) -> surface_module.subprocess.CompletedProcess[str]:
+    snapshot = "tests/unit/snapshots/tool_surface.json"
+    files = {
+        f"snapshot-only:{snapshot}": baseline,
+        # A revision with both files is described by the embedded listing.
+        "both:crates/agent-kwin/src/tools.json": {"tools": baseline[:3]},
+        f"both:{snapshot}": baseline,
+    }
+
+    def fake_run(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         spec = args[-1]
-        if spec.startswith("missing-base:"):
-            return surface_module.subprocess.CompletedProcess(
-                args,
-                128,
-                "",
-                "fatal: path 'tests/unit/snapshots/tool_surface.json' "
-                "does not exist in 'missing-base'",
-            )
-        return surface_module.subprocess.CompletedProcess(args, 0, json.dumps(baseline), "")
+        revision, _, path = spec.partition(":")
+        if revision == "no-such-revision":
+            stderr = f"fatal: invalid object name '{revision}'."
+            return subprocess.CompletedProcess(args, 128, "", stderr)
+        if spec not in files:
+            stderr = f"fatal: path '{path}' does not exist in '{revision}'"
+            return subprocess.CompletedProcess(args, 128, "", stderr)
+        return subprocess.CompletedProcess(args, 0, json.dumps(files[spec]), "")
 
     monkeypatch.setattr(surface_module.subprocess, "run", fake_run)
     assert surface_module._load_tools("missing-base") == []
-    assert len(surface_module._load_tools("origin/main")) == 29
+    assert surface_module._load_tools("snapshot-only") == baseline
+    assert surface_module._load_tools("both") == baseline[:3]
+    with pytest.raises(subprocess.CalledProcessError):
+        surface_module._load_tools("no-such-revision")
+
+
+def test_embedded_listing_is_the_published_listing(surface_module: Any) -> None:
+    """The grid reads tools.json, so that file must be what a client receives."""
+    assert surface_module._load_tools(surface_module._TOOLS_JSON) == published()

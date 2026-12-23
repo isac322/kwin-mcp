@@ -1,7 +1,7 @@
 """pointer_click end to end: buttons, multi-click counts, hold_ms, the motion nudge, modifiers.
 
 The oracle is the interaction probe's raw event log (``probe_session``) plus KCalc's
-display for the ported 0.11 "hits seven, then zero" case.
+display for the 0.11 "hits seven, then zero" case.
 """
 
 from __future__ import annotations
@@ -26,13 +26,13 @@ from probe_session import (
     wait_for_kcalc_binary,
 )
 
-from kwin_mcp.models import HeldInput, Point
+from driver.models import HeldInput, Point
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from kwin_mcp.core import AutomationEngine
-    from kwin_mcp.models import MouseButtonName
+    from driver.core import AutomationEngine
+    from driver.models import MouseButtonName
 
 # Press length kwin-mcp uses for every click but a held last one.
 CLICK_PRESS_MS = 25.0
@@ -95,7 +95,7 @@ def test_click_point_hits_kcalc_seven(
     # 'back' is not a button: refused before any event. The cast states the
     # deliberately invalid value the engine's own validation must reject.
     mark = probe.park()
-    with pytest.raises(ValueError, match="back"):
+    with pytest.raises(ValueError, match="button\n  Input should be 'left', 'right' or 'middle'"):
         engine.pointer_click(target, button=cast("MouseButtonName", "back"))
     time.sleep(0.5)
     assert probe.events_since(mark) == []
@@ -129,7 +129,7 @@ def test_count_two_three_reach_probe(engine: AutomationEngine, probe: Probe) -> 
         assert field(status, "button") == "left", status
 
     mark = probe.park()
-    with pytest.raises(ValueError, match=r"count must be 1, 2 or 3, got 4\."):
+    with pytest.raises(ValueError, match=r"count\n  Input should be less than or equal to 3"):
         engine.pointer_click(target, count=4)
     time.sleep(0.5)
     assert probe.events_since(mark) == []

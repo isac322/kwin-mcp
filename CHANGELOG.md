@@ -7,53 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
-
-- Document that forcibly killed servers can leave virtual-session processes and temporary directories behind until manually removed.
-
-### Added
-
-- Preview of `agent-kwin`, a Rust rewrite in `crates/agent-kwin`, to build from source; it is not released, and the Python package stays the published product. One binary provides the same 29 tools as an MCP server (`agent-kwin mcp`), a REPL (`agent-kwin repl`) and one-shot commands such as `agent-kwin session start` and `agent-kwin pointer click 100,200`, which share a session through a background daemon. It needs no Python, `wl-clipboard`, `wtype` or `wayland-utils`. See its [README](crates/agent-kwin/README.md) for the differences.
-- `session_start(output_count=1)` creates any positive number of virtual KWin outputs. `screen_width` and `screen_height` apply to each output; with multiple outputs, `session.screen` reports the KWin workspace union instead of one output's size.
-
-### Fixed
-- Locator documentation now uses the AT-SPI `button` role reported by current desktop environments instead of the misleading `push button` example.
-- Locator queries, waits, and strict actions now reject unknown state nicks against the installed AT-SPI `StateType`, with spelling suggestions when available, instead of treating typos as non-matches or successful absent waits. State nicks remain case-sensitive; arbitrary provider-defined, non-localized role names remain supported without an allowlist.
-
-- Reading a `kwin://screenshots/{name}` or `kwin://apps/{pid}/log` resource whose name is malformed or names no screenshot or launched app now fails with `-32602` (Invalid params), the code MCP 2026-07-28 uses for a resource that is not found, instead of `-32603` (Internal error). Reading a well-formed URI without a running session still fails with `-32603` and the usual `No session running` text.
-- Element coordinates are withheld when AT-SPI does not report both `visible` and `showing`, or when the matched KWin window is on another virtual desktop. Hidden and off-desktop elements keep their refs and semantic actions; pointer and touch targets recheck the same policy at action time. Desktop membership and the current desktop are read with window geometry and included in the before/after stability check.
-- The hidden-menu E2E test uses the action name exposed by AT-SPI, covering providers that report either `ShowMenu` or `Show Menu`.
-- `app_launch` refuses a NUL byte in the command or an env value, and an env name that is empty or contains `=` or NUL, with an error naming the field, before the session is looked up. NUL bytes and `=` used to fail as a bare `embedded null byte` or `illegal environment variable name`, most of them after creating an empty app log; an empty name reached the program as a malformed `=value` entry.
-- `window_focus`, `window_place` and `window_close` refuse a selector of only empty strings, such as `{"caption": ""}`, like `{}`. It used to match the only open window, and `window_close` closed it.
-- Integer fields inside tool arguments, such as `target.x` or `capture.delays_ms`, refuse `true`/`false`, as top-level integers and `frame` already did, instead of reading them as 1 and 0.
-- The `screen_capture` `region` and `max_edge` and the `window_list` `filter` descriptions say what omitting the field does instead of naming `null`, which their published schemas do not list.
-- The Unicode held-Ctrl test waits for the probe to observe the initial key press in both the rejected-paste and successful-wtype paths before checking for additional input events.
-- The E2E `app_launch` test waits for the launched program's argv before checking it. `Popen` returns while `execve` is still running, so under CPU load `/proc/<pid>/cmdline` sometimes read empty and the test failed about once in 100 runs.
-- ScreenShot2 captures mask pixels outside the observed output rectangles as transparent RGBA while preserving opaque in-output pixels and `coverage: full` for complete workspace captures.
-- The E2E input-option matrix counts the physical press/release pairs received for the tested click-option cases independently of GTK's multi-click settings, avoiding false failures when GTK groups clicks across calls.
-- E2E CI shares stable, same-run image and shard-status artifacts across partial reruns. Each row checks its latest build and shard job results before validating coverage, so an older success cannot hide a newer failure. Diagnostic archives remain attempt-specific.
-- The OpenCode integration uses the V2 `Plugin.define` and `plugins` configuration to register the `kwin-mcp` MCP server and bundled `kwin-desktop-automation` skill automatically while preserving existing user entries. OpenCode V1 is unsupported.
-- E2E row aggregation now checks only its own five shard statuses and collected/full test counts, so an unrelated row failure no longer causes a false failure in a healthy row.
-- E2E CI detects the installed KWin version and passes `/dev/udmabuf` read/write with its matching host group to actual KWin 6.8 and later test containers; quality and collection containers remain device-free.
-- Visual QA keeps Xvfb/scrot on KWin 6.3 and 6.7 and uses private `--virtual` ScreenShot2 capture on KWin 6.8 and later, with an automatically enabled exact-backend probe and an independent Spectacle PNG comparison at scale 1. Existing semantic pixel, cursor, scaling, crop, retention, and mapping-failure checks remain, and the slow physical-X11 cases stay on the Debian lane.
-- Native provider-unavailable checks unload the real screenshot plugin through `org.kde.KWin /Plugins`, verify capture failure without a PNG, then reload the plugin and verify provider recovery.
-- Native visual-test sessions unset `DISPLAY` instead of passing an empty value, so AT-SPI starts without an X server; legacy Xvfb sessions keep their allocated display.
-- GTK interaction-probe test-fixture status labels keep a stable width as event text changes, preserving CLI/engine coordinate comparisons.
-
 ## [1.0.0] - 2026-10-15
 
-kwin-mcp 1.0.0 replaces the 37-tool surface of 0.12 with 29 orthogonal MCP tools: one tool per object and operation (session, app, screen, element, window, desktop, pointer, keyboard, touch, clipboard, D-Bus, Wayland), shared argument types, typed structured output on every tool, and the same lossless text as before. **This is a breaking release.** It is a clean cutover with no aliases: 9 tool names are kept (all with changed parameters or outputs), 28 are removed and 20 are new. Calling a removed tool returns an error that names its 1.0 replacement, and an argument that no longer exists returns an error that names the new argument. The [tool migration table](#tool-migration-table) and the [parameter migration table](#parameter-migration-table) below map every old call.
+kwin-mcp is now a native program. The package installs `agent-kwin`, a Rust binary that is an MCP server, a REPL and a command-line tool, and that needs no Python bindings, compilers or helper programs. Clients that run `uvx kwin-mcp` or `kwin-mcp` need no configuration change.
+
+It also replaces the 37-tool surface of 0.12 with 29 orthogonal MCP tools: one tool per object and operation (session, app, screen, element, window, desktop, pointer, keyboard, touch, clipboard, D-Bus, Wayland), shared argument types, typed structured output on every tool, and the same lossless text as before. **This is a breaking release.** It is a clean cutover with no aliases: 9 tool names are kept (all with changed parameters or outputs), 28 are removed and 20 are new. Calling a removed tool returns an error that names its 1.0 replacement, and an argument that no longer exists returns an error that names the new argument. The [tool migration table](#tool-migration-table) and the [parameter migration table](#parameter-migration-table) below map every old call.
 
 ### Added
 
 - New tools: `session_info` (the current session, its backends, every launched app and the held input), `app_launch`, `app_log`, `screen_capture`, `element_query`, `element_act`, `window_list`, `desktop_list`, `window_focus`, `window_place`, `pointer_click`, `pointer_move`, `pointer_scroll`, `pointer_drag`, `pointer_hold`, `keyboard_press`, `keyboard_hold`, `clipboard_read`, `clipboard_write` and `wayland_list`. Nineteen of them replace removed tools; `session_info` is new.
-- Element refs: every element that `element_query` returns carries a `ref` such as `e3.17`. Pass it as `target={ref}` to any pointer or touch tool (the pointer goes to the centre of the element's live rectangle plus an optional `dx`/`dy` offset) or as `element={ref}` to `element_act`. A ref stays valid until the AT-SPI worker restarts or the session stops; a stale ref is an error that says to re-run `element_query`.
+- `agent-kwin`, the program behind the package: `agent-kwin mcp` is the MCP server (also `kwin-mcp`), and `agent-kwin repl` the REPL (also `kwin-mcp-cli`). See its [README](crates/agent-kwin/README.md).
+- One-shot shell commands for every tool, such as `agent-kwin session start` and `agent-kwin pointer click 100,200`. A background daemon holds the session between commands, `--session NAME` or `AGENT_KWIN_SESSION` selects one of several sessions, and `--json` prints structured results.
+- `agent-kwin session list` shows the sessions of the one-shot commands, `agent-kwin session stop --all` ends them, and `--idle-timeout 30m` on `session start` or `session connect` ends a session that no command uses.
+- Prebuilt wheels for x86_64 and aarch64 Linux with glibc 2.39 or later. Other platforms build the source distribution, which needs Rust 1.89 or later.
+- `session_start(output_count=1)` creates any positive number of virtual KWin outputs. `screen_width` and `screen_height` apply to each output; with multiple outputs, `session.screen` reports the KWin workspace union instead of one output's size.
+- Element refs: every element that `element_query` returns carries a `ref` such as `e3.17`. Pass it as `target={ref}` to any pointer or touch tool (the pointer goes to the centre of the element's live rectangle plus an optional `dx`/`dy` offset) or as `element={ref}` to `element_act`. A ref stays valid until the session stops or the connection to the accessibility bus is lost; a stale ref is an error that says to re-run `element_query`.
 - Elements report `app`, `window_id` (the KWin window id, usable as `window={id}`) and `child_count`; windows report `kind` (`normal`, `dialog`, `utility`, `popup`, `shell` or `other`), `closeable`, `moveable`, `resizeable`, `desktops` and `on_all_desktops`.
 - `element_query(wait={until:"absent"})` waits for elements to disappear; `wait={until:"present"}` (the default) waits for them to appear.
 - `pointer_drag(dwell_ms)` pauses at the drop target before releasing, for drop targets that need hover.
 - `capture={delays_ms:[...]}` frame bursts are available on all 15 tools that change what is on screen: the five `pointer_*` tools, the three `keyboard_*` tools, the three `touch_*` tools, `element_act`, `window_focus`, `window_place` and `window_close`. `pointer_scroll`, the hold tools, `element_act` and the window tools are new to it.
-- `wayland_list` returns the parsed protocol globals (`interface`, `version`, `name`) next to the raw `wayland-info` lines.
-- `window_close` works on a live desktop: kwin-mcp asks the user to confirm through MCP form elicitation first (`kwin-mcp wants to close window <id> (<app>) on your desktop. Unsaved work in that window may be lost.`). The result reports the outcome in `consent` and `refusal`. A client without form elicitation gets a non-error refusal. Virtual sessions close without asking.
+- `wayland_list` returns the parsed protocol globals (`interface`, `version`, `name`) next to the raw lines in the format of `wayland-info`.
+- `window_close` works on a live desktop: kwin-mcp asks the user to confirm through MCP form elicitation first (`agent-kwin wants to close window <id> (<app>) on your desktop. Unsaved work in that window may be lost.`). The result reports the outcome in `consent` and `refusal`. A client without form elicitation gets a non-error refusal. Virtual sessions close without asking.
 - `--live-consent {elicit,refuse}` server flag: `elicit` (the default) asks as above; `refuse` never asks and refuses every live `window_close`, for headless clients.
 - Every tool declares an MCP `outputSchema` and returns `structuredContent`; the text content is the same rendering that `kwin-mcp-cli` prints.
 - `--screenshot-images` attaches an MCP `image` block for every frame of every tool that returns frames: `screen_capture` and all 15 `capture` carriers.
@@ -63,7 +37,7 @@ kwin-mcp 1.0.0 replaces the 37-tool surface of 0.12 with 29 orthogonal MCP tools
 ### Changed
 
 - The 9 kept tools take new parameters or return new outputs:
-  - `session_start` takes `screen_width`, `screen_height`, `enable_clipboard`, `home` and `retention`, and no longer launches an app.
+  - `session_start` takes `screen_width`, `screen_height`, `enable_clipboard`, `home`, `retention` and `output_count`, and no longer launches an app.
   - `session_connect` takes `dbus_address`, `wayland_display`, `enable_accessibility` and `retention`.
   - `session_stop` returns `stopped`, `kind`, `kept` and the input it `released`.
   - `keyboard_type` takes `text`, `method` (`keys` or `unicode`) and `capture`.
@@ -76,6 +50,12 @@ kwin-mcp 1.0.0 replaces the 37-tool surface of 0.12 with 29 orthogonal MCP tools
 - Tool errors have two lines: what failed, then a remedy the agent can copy. The text still starts with `Error executing tool <name>: `.
 - Tool annotations are set per tool, with no worst-case merging: 8 tools are read-only, `pointer_move` and `window_focus` are non-destructive and idempotent, and `session_start` is non-destructive.
 - The package version is 1.0.0 and the PyPI classifier is `Development Status :: 5 - Production/Stable`. Later incompatible tool changes will need 2.0.0.
+- The system packages to install are KWin with its EIS plugin, `dbus-daemon`, `at-spi2-core`, the Qt Wayland plugin for Qt apps, and optionally Spectacle. An error about a missing program names its package.
+- The environment variables are `AGENT_KWIN_ATSPI_DIRECT_START` and `AGENT_KWIN_X11_SCREENSHOT`. The `kwin-mcp` and `kwin-mcp-cli` commands still accept `KWIN_MCP_ATSPI_DIRECT_START` and `KWIN_MCP_X11_SCREENSHOT`.
+- Temporary directories are named `/tmp/agent-kwin-*`, the MCP server reports the name `agent-kwin`, and the REPL prompt is `agent-kwin>`.
+- `keyboard_type(method="unicode")` uses a built-in virtual-keyboard client before it falls back to the clipboard paste. The result still calls that route `wtype`.
+- Locator queries, waits and strict actions reject unknown AT-SPI state names, with a spelling suggestion when available, instead of treating a typo as an element that does not match.
+- The OpenCode plugin uses the V2 `Plugin.define` and `plugins` configuration and keeps existing user entries. OpenCode V1 is no longer supported.
 
 #### Behavior changes
 
@@ -106,20 +86,28 @@ These changes are intentional. Each one keeps the capability; only the call shap
 23. **`keyboard_type` refuses text that needs a held key.** For example, typing `A` while `keyboard_hold` holds `shift` is refused instead of releasing your `shift` in the middle of the text. Release the key with `keyboard_hold(phase="release")` first.
 24. **Held input survives an EIS device replacement.** When KWin replaces its EIS pointer or keyboard device (an output or keyboard-layout change) while kwin-mcp holds a button or key, the app never receives a release for it, so it stays held and the next result warns `KWin replaced the EIS <role> device: held <controls> stays pressed`. A held button keeps dragging; for a held key KWin resets its modifier state, so the warning adds that new keys no longer see it as a modifier. Reporting sends no input, so `session_info` stays read-only. The release from `pointer_hold`/`keyboard_hold(phase="release")`, `session_stop` or server exit goes through the replacement device and reaches the app on KWin 6.3.6 and 6.7.5 alike.
 
+### Fixed
+
+- Element coordinates are withheld when AT-SPI does not report both `visible` and `showing`, or when the matched KWin window is on another virtual desktop. Such elements keep their refs and actions.
+- ScreenShot2 captures show the area outside every output as transparent instead of undefined pixels.
+- `app_launch` refuses a NUL byte in the command or an env value, and an env name that is empty or contains `=` or NUL, with an error that names the field.
+- Several virtual sessions of one user no longer replace each other's accessibility bus socket.
+
 ### Removed
 
 - 28 tool names, each replaced by a 1.0 call (see the table below): `screenshot`, `accessibility_tree`, `find_ui_elements`, `wait_for_element`, `list_windows`, `invoke_ui_action`, `mouse_click`, `mouse_move`, `mouse_scroll`, `mouse_drag`, `mouse_button_down`, `mouse_button_up`, `keyboard_type_unicode`, `keyboard_key`, `keyboard_key_down`, `keyboard_key_up`, `touch_multi_swipe`, `clipboard_get`, `clipboard_set`, `launch_app`, `read_app_log`, `focus_window`, `window_geometry`, `active_window`, `window_set_geometry`, `window_set_desktop`, `virtual_desktops` and `wayland_info`.
-- The `results.py` module; result models now live in `models.py`, and every model renders its own text.
+- The Python implementation. The `kwin_mcp` package only provides `python -m kwin_mcp`; its modules, such as `kwin_mcp.core` and `kwin_mcp.cli`, are gone.
+- The dependencies on `mcp`, PyGObject, dbus-python and Pillow, on `libei`, and on the programs `wl-clipboard`, `wtype`, `wayland-utils`, `dbus-send`, `scrot` and `xdotool`.
 
 #### Tool migration table
 
 Every tool name of 0.11 and 0.12, with the 1.0 call that does the same thing. `{x,y}` is a point in global logical pixels; any `target` also accepts `{ref, dx, dy}` from `element_query`.
 
-**Capabilities carried forward from 0.12.0 and PR #111.** 0.12.0 shipped `virtual_desktops` and `window_set_desktop` (37 tools total), `invoke_ui_action(exact_name, spoken_name, fallback_action_names)`, and `KWIN_MCP_ATSPI_DIRECT_START=1`. The desktop tools become `desktop_list` and `window_place(window={id}, desktop)`. The direct AT-SPI startup opt-in remains unchanged for virtual sessions.
+**Capabilities carried forward from 0.12.0 and PR #111.** 0.12.0 shipped `virtual_desktops` and `window_set_desktop` (37 tools total), `invoke_ui_action(exact_name, spoken_name, fallback_action_names)`, and `KWIN_MCP_ATSPI_DIRECT_START=1`. The desktop tools become `desktop_list` and `window_place(window={id}, desktop)`. The direct AT-SPI startup opt-in for virtual sessions is now `AGENT_KWIN_ATSPI_DIRECT_START=1`; the `kwin-mcp` and `kwin-mcp-cli` commands accept both names.
 
 Use `Locator(match="substring"|"exact"|"spoken")` in `element_query(locator=...)`, including its `wait`, or `element_act(element={strict: ...})`. `"substring"` preserves the default case-insensitive search over name, role, and description. `"exact"` replaces `exact_name=true`: names only, equal after case folding and whitespace collapsing, with punctuation significant. `"spoken"` replaces `spoken_name=true`: names only, NFC and case folding, normalized whitespace, and trailing `. , ! ? ; : …` ignored; a multi-word query can also match a joined label (`save as` matches `SaveAs`). Other punctuation remains significant, and this is not fuzzy matching. The enum makes exact and spoken matching mutually exclusive.
 
-`element_act(action="Press|click")` replaces `action_name` plus `fallback_action_names`: `"|"`-separated fallback names prefer `Press`, then `click` (the in-process Python engine also accepts `action=["Press", "click"]`). Each matching element counts once even if it exposes multiple requested actions; distinct matching elements remain ambiguous. The result's `action` names the action actually dispatched, and fallback selection never retries an already dispatched action.
+`element_act(action="Press|click")` replaces `action_name` plus `fallback_action_names`: `"|"`-separated fallback names prefer `Press`, then `click`. Each matching element counts once even if it exposes multiple requested actions; distinct matching elements remain ambiguous. The result's `action` names the action actually dispatched, and fallback selection never retries an already dispatched action.
 
 PR #111, merged after 0.12.0, added typed `active_window` structured output. Use `window_list(filter={active:true})` for the same single-query observation, including dialogs and other window kinds; it returns a typed window list (empty when none is active), rather than the old `{window: object|null}` wrapper. A failed query or missing session remains a tool error.
 

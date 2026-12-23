@@ -163,6 +163,7 @@ mod tests {
             [".", ",", "!", "?", ";", ":", "…", "?!...", ",;:", "!!!", " . . .", " , ?", " … ."]
         {
             assert_eq!(words(&format!("Save As{tail}")), ["save", "as"], "{tail:?}");
+            assert!(matches(&format!("save as{tail}"), "Save As"), "{tail:?}");
         }
     }
 

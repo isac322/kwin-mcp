@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import time
 from typing import TYPE_CHECKING
 
@@ -17,15 +16,14 @@ from _suite_policy import require_or_skip
 from kwin_oracle import KWinOracle, OracleWindow
 from window_zoo import MAIN_CAPTION, ZooProcess
 
-import kwin_mcp.core as core
-from kwin_mcp.models import WindowSelector
+from driver.models import WindowSelector
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from pathlib import Path
 
-    from kwin_mcp.core import AutomationEngine
-    from kwin_mcp.models import AppLaunchResult, ElementList, SessionInfo, WindowFocusResult
+    from driver.core import AutomationEngine
+    from driver.models import AppLaunchResult, ElementList, SessionInfo, WindowFocusResult
 
 STATE_TIMEOUT_S = 10.0
 POLL_S = 0.2
@@ -144,7 +142,7 @@ def zoo(kcalc_session: AutomationEngine, oracle: KWinOracle) -> Iterator[ZooProc
         yield app
 
 
-# ── ported from test_window_control.py / test_window_geometry.py ─────────
+# ── activation ───────────────────────────────────────────────────────────
 
 
 def test_window_focus_activates_the_requested_window(
@@ -166,24 +164,6 @@ def test_window_focus_activates_the_requested_window(
     [listed] = kcalc_session.window_list(WindowSelector(app_id="kcalc")).windows
     assert listed.active is True, listed
     assert result.render().startswith(f"Focused: {kcalc.resource_class} {kcalc.caption}\n")
-
-
-def test_window_focus_reports_kwin_query_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    engine = core.AutomationEngine()
-    monkeypatch.setattr(engine, "_require_session", lambda: object())
-    monkeypatch.setattr(engine, "_session_env", lambda: {})
-
-    def time_out(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
-        raise subprocess.TimeoutExpired(cmd="kwin_mcp.geometry", timeout=30)
-
-    monkeypatch.setattr(core.subprocess, "run", time_out)
-
-    # The selector is resolved against KWin's window list first, so the
-    # timed-out query is that list.
-    with pytest.raises(
-        RuntimeError, match=r"^Window list unavailable: KWin query timed out after 30s$"
-    ):
-        engine.window_focus(WindowSelector(app_id="kcalc"))
 
 
 # ── QA list ──────────────────────────────────────────────────────────────

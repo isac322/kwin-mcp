@@ -901,6 +901,8 @@ fn request_step(
 #[cfg(test)]
 mod tests {
 
+    use std::collections::BTreeMap;
+    use std::process::Command;
     use std::sync::{Arc, Mutex, MutexGuard};
 
     use super::*;
@@ -1116,10 +1118,57 @@ mod tests {
              button='left', target={x, y}); keyboard_hold(phase='release', keys='ctrl+shift'), \
              then retry."
         );
-        // Only the controls a gesture touches matter.
-        assert_eq!(backend.check_not_held("pointer_click", &[Right], &[]), Ok(()));
-        assert!(backend.check_not_held("keyboard_type", &[], &text_keycodes("aA!")).is_err());
-        assert_eq!(backend.check_not_held("keyboard_type", &[], &text_keycodes("b")), Ok(()));
+        assert_eq!(
+            refusal(backend.check_not_held("pointer_drag", &[Right], &[CTRL])),
+            "pointer_drag refused: ctrl is held by keyboard_hold; release it first.\n\
+             Release with keyboard_hold(phase='release', keys='ctrl'), then retry."
+        );
+    }
+
+    #[test]
+    fn a_gesture_is_refused_only_for_the_held_controls_it_touches() {
+        let modifiers = |chord| modifier_keycodes(Some(chord)).unwrap();
+        let chord = |chord| chord_keycodes(chord).unwrap();
+        // The buttons and keys of a gesture, and the held controls that refuse it.
+        let gestures: [(&[MouseButtonName], Vec<u32>, &[&str]); 10] = [
+            (&[Left], vec![], &["left"]),
+            (&[Right], modifiers("ctrl"), &["right", "ctrl"]),
+            (&[Left], modifiers("shift"), &["left", "shift"]),
+            (&[], vec![], &[]),
+            (&[], chord("ctrl+shift+t"), &["ctrl", "shift"]),
+            (&[], chord("a"), &[]),
+            (&[], text_keycodes("Ab"), &["shift"]),
+            (&[], text_keycodes("aA!"), &["shift"]),
+            (&[], text_keycodes("b"), &[]),
+            (&[], chord("ctrl+v"), &["ctrl"]),
+        ];
+        for (control, button) in
+            [("left", Some(Left)), ("right", Some(Right)), ("ctrl", None), ("shift", None)]
+        {
+            let (mut backend, fake) = setup();
+            let holder = match button {
+                Some(button) => {
+                    backend.mouse_button_down(1, 1, button).unwrap();
+                    "pointer_hold"
+                }
+                None => {
+                    backend.keyboard_key_down(control).unwrap();
+                    "keyboard_hold"
+                }
+            };
+            fake.take();
+            for (buttons, keycodes, refused_by) in &gestures {
+                let result = backend.check_not_held("gesture", buttons, keycodes);
+                let context = format!("{control} held: {buttons:?} {keycodes:?}");
+                if refused_by.contains(&control) {
+                    let expected = format!("gesture refused: {control} is held by {holder};");
+                    assert!(refusal(result).starts_with(&expected), "{context}");
+                } else {
+                    assert_eq!(result, Ok(()), "{context}");
+                }
+            }
+            assert!(fake.take().is_empty());
+        }
     }
 
     #[test]
@@ -1190,6 +1239,9 @@ mod tests {
         backend.keyboard_key_down("shift").unwrap();
         backend.keyboard_key_up("shift").unwrap();
         assert_eq!(fake.take(), [Key(SHIFT, true), Key(SHIFT, false)]);
+        // The drag goes on until its release.
+        backend.mouse_hold_move(30, 30, Left).unwrap();
+        assert_eq!(fake.take(), [Motion(30.0, 30.0)]);
         assert_eq!(backend.mouse_button_up(40, 40, Left), Ok(true));
         assert_eq!(
             fake.take(),
@@ -1215,6 +1267,30 @@ mod tests {
         assert_eq!(fake.state().syncs, 1);
         assert!(backend.release_all().is_empty());
         assert_eq!(fake.state().syncs, 1);
+    }
+
+    #[test]
+    fn release_all_presses_replaced_controls_first() {
+        let (mut backend, fake) = setup();
+        backend.mouse_button_down(10, 10, Left).unwrap();
+        backend.keyboard_key_down("shift").unwrap();
+        fake.state().lost_roles = vec![Role::Pointer, Role::Keyboard];
+        assert_eq!(backend.revalidate().len(), 2);
+        fake.take();
+        // A failed release keeps the control marked as replaced.
+        fake.fail_on(|event| matches!(event, Key(_, false) | Button(_, false)));
+        assert_eq!(backend.keyboard_key_up("shift"), Err(boom()));
+        assert_eq!(backend.mouse_button_up(40, 40, Left), Err(boom()));
+        assert_eq!(backend.held(), held(&["left"], &["shift"]));
+
+        fake.state().fault = None;
+        fake.take();
+        assert_eq!(backend.release_all(), held(&["left"], &["shift"]));
+        assert_eq!(
+            fake.take(),
+            [Key(SHIFT, true), Key(SHIFT, false), Button(BTN_LEFT, true), Button(BTN_LEFT, false),]
+        );
+        assert!(backend.held().is_empty());
     }
 
     #[test]
@@ -1320,6 +1396,41 @@ mod tests {
     }
 
     #[test]
+    fn typing_reports_progress_once_per_interval_and_at_the_end() {
+        // A key press this slow makes every character, or every second one, due for a report.
+        for (press_ms, text, expected) in
+            [(510, "abc", &[1, 2, 3][..]), (260, "abcde", &[2, 4, 5][..])]
+        {
+            let (mut backend, fake) = setup();
+            fake.fail_on(move |event| {
+                if matches!(event, Key(_, true)) {
+                    sleep(Duration::from_millis(press_ms));
+                }
+                false
+            });
+            let reports = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&reports);
+            progress::scope(
+                Box::new(move |value, total, message| {
+                    let message = message.map(str::to_owned);
+                    sink.lock().unwrap().push((value, total, message));
+                }),
+                || backend.keyboard_type(text),
+            )
+            .unwrap();
+            let total = text.len();
+            let expected: Vec<_> = expected
+                .iter()
+                .map(|&typed| {
+                    let message = format!("Typed {typed}/{total} characters");
+                    (f64::from(typed), Some(total as f64), Some(message))
+                })
+                .collect();
+            assert_eq!(*reports.lock().unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn touch_gestures_place_and_move_every_finger() {
         let (mut backend, fake) = setup();
         backend.touch_tap(5, 6, 0).unwrap();
@@ -1387,6 +1498,42 @@ mod tests {
         assert!(backend.held().is_empty());
     }
 
+    /// Aborting is final for the whole process, so the gestures run in a child process.
+    #[test]
+    fn aborted_holds_release_what_they_pressed() {
+        const NAME: &str = "input::tests::aborted_holds_release_what_they_pressed";
+        const CHILD: &str = "AGENT_KWIN_TEST_ABORTED_HOLDS";
+        if std::env::var_os(CHILD).is_none() {
+            let child = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&child.stdout);
+            assert!(child.status.success() && stdout.contains("1 passed"), "{stdout}");
+            return;
+        }
+        abort_waits();
+        let (mut backend, fake) = setup();
+        let click = backend.mouse_click(10, 10, Left, 1, Some("ctrl+shift"), 60_000);
+        assert!(matches!(click, Err(Error::Aborted(_))), "{click:?}");
+        assert_eq!(
+            fake.take()[2..],
+            [
+                Key(CTRL, true),
+                Key(SHIFT, true),
+                Button(BTN_LEFT, true),
+                Button(BTN_LEFT, false),
+                Key(SHIFT, false),
+                Key(CTRL, false),
+            ]
+        );
+        let tap = backend.touch_tap(5, 6, 60_000);
+        assert!(matches!(tap, Err(Error::Aborted(_))), "{tap:?}");
+        assert_eq!(fake.take(), [TouchDown(0, 5.0, 6.0), TouchUp(0)]);
+        assert!(backend.held().is_empty());
+    }
+
     // -- Paste chord ------------------------------------------------------
 
     #[test]
@@ -1396,12 +1543,57 @@ mod tests {
             (Some(""), Some("ctrl+v")),
             (Some("org.kde.konsole"), Some("ctrl+shift+v")),
             (Some("Alacritty"), Some("ctrl+shift+v")),
+            (Some("xterm"), None),
             (Some("XTerm"), None),
+            (Some("urxvt"), None),
             (Some("rxvt-unicode"), None),
             (Some("my-terminal-app"), None),
             (None, None),
         ] {
             assert_eq!(paste_chord(class), expected, "{class:?}");
         }
+    }
+
+    /// A session whose compositor is gone, so typing falls through to the clipboard route.
+    fn session_without_compositor() -> SessionEnv {
+        let display = ("WAYLAND_DISPLAY".into(), "/nonexistent/wayland-0".into());
+        SessionEnv::new(BTreeMap::from([display]))
+    }
+
+    #[test]
+    fn a_target_without_a_paste_chord_gets_no_input() {
+        for class in [Some("xterm"), Some("rxvt-unicode"), None] {
+            let (mut backend, fake) = setup();
+            let route = backend.keyboard_type_unicode(
+                "한글",
+                &session_without_compositor(),
+                &mut || class.map(str::to_owned),
+                &mut |_, chord| panic!("{chord} for {class:?}"),
+            );
+            assert!(matches!(route, Ok(None)), "{class:?}: {route:?}");
+            assert!(fake.take().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_refused_paste_chord_ends_the_call_before_any_input() {
+        let (mut backend, fake) = setup();
+        backend.keyboard_key_down("shift").unwrap();
+        fake.take();
+        let mut chords = Vec::new();
+        let refused = backend.keyboard_type_unicode(
+            "한글",
+            &session_without_compositor(),
+            &mut || Some("org.kde.konsole".to_owned()),
+            &mut |backend, chord| {
+                chords.push(chord.to_owned());
+                backend.check_not_held("keyboard_type", &[], &chord_keycodes(chord)?)
+            },
+        );
+        let error = refused.unwrap_err().to_string();
+        assert!(error.contains("shift is held by keyboard_hold"), "{error}");
+        assert_eq!(chords, ["ctrl+shift+v"]);
+        assert!(fake.take().is_empty());
+        assert_eq!(backend.held(), held(&[], &["shift"]));
     }
 }

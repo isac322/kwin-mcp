@@ -27,14 +27,14 @@ from test_eis_device_replacement import (
     disconnect_eis,
 )
 
-from kwin_mcp.input import HeldControlError
-from kwin_mcp.models import HeldInput
+from driver.core import EngineError
+from driver.models import HeldInput
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from kwin_mcp.core import AutomationEngine
-    from kwin_mcp.models import SessionInfoResult
+    from driver.core import AutomationEngine
+    from driver.models import SessionInfoResult
 
 KEYBOARD_REPLACED = (
     "KWin replaced the EIS keyboard device: held shift stays pressed until released, "
@@ -200,7 +200,7 @@ def test_device_replacement_keeps_held_and_warns(
         keys=["shift"]
     )
     _wait_release(probe, mark, "button_release", "button", "left")
-    with pytest.raises(HeldControlError, match="left is not held"):
+    with pytest.raises(EngineError, match="left is not held"):
         engine.pointer_hold("move", probe.center("Click Target"))
     mark = probe.mark()
     assert engine.keyboard_hold("release", "shift").held == HeldInput()

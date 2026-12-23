@@ -27,14 +27,14 @@ from typing import TYPE_CHECKING, TypedDict
 import pytest
 from _asserts import element_count
 
-from kwin_mcp.core import AutomationEngine
-from kwin_mcp.models import Locator, Wait
+from driver.core import AutomationEngine
+from driver.models import Locator, Wait
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from typing import Unpack
 
-    from kwin_mcp.models import AppLaunchResult, ElementList, HomeMode, Retention, SessionInfo
+    from driver.models import AppLaunchResult, ElementList, HomeMode, Retention, SessionInfo
 
 SCREEN_WIDTH = 1280
 SCREEN_HEIGHT = 800
@@ -53,6 +53,14 @@ class _SessionStartKwargs(TypedDict, total=False):
 def screen_size() -> tuple[int, int]:
     """Resolution of the virtual sessions started by the session fixtures."""
     return SCREEN_WIDTH, SCREEN_HEIGHT
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _no_server_outlives_its_module() -> Iterator[None]:
+    """Some tests look for the only server process among the children of pytest."""
+    yield
+    for automation in list(AutomationEngine.instances):
+        automation.close()
 
 
 @pytest.fixture

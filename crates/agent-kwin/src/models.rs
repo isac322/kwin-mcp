@@ -1708,8 +1708,9 @@ mod tests {
     use serde_json::{from_value, json};
 
     use super::*;
+    use crate::schema::parse_call;
 
-    /// `structured` and `text` are what the Python models dumped and rendered for the same result.
+    /// `structured` is the published content of a result and `text` its rendering.
     #[track_caller]
     fn golden<T: DeserializeOwned>(wrap: fn(T) -> ToolResult, structured: &str, text: &str) {
         let result = wrap(serde_json::from_str(structured).unwrap());
@@ -1740,6 +1741,19 @@ mod tests {
             (json!({"match": "exact", "query": "..."}), None),
             (json!({"match": "spoken", "query": "Save"}), None),
             (json!({"match": "exact"}), Some("match requires query")),
+            (json!({"match": "spoken", "query": null}), Some("match requires query")),
+            (
+                json!({"match": "exact", "query": ""}),
+                Some("exact matching requires a non-blank query"),
+            ),
+            (
+                json!({"match": "spoken", "query": " \t\n"}),
+                Some("spoken matching requires a query containing words"),
+            ),
+            (
+                json!({"match": "spoken", "query": "?! \u{2026}"}),
+                Some("spoken matching requires a query containing words"),
+            ),
             (
                 json!({"match": "exact", "query": " \u{1f}"}),
                 Some("exact matching requires a non-blank query"),
@@ -1752,6 +1766,106 @@ mod tests {
             let result = from_value::<Locator>(locator.clone()).unwrap().validate();
             assert_eq!(result.err().map(|error| error.to_string()).as_deref(), error, "{locator}");
         }
+        assert!(from_value::<Locator>(json!({"match": "unknown", "query": "Seven"})).is_err());
+    }
+
+    /// Lax validation would turn true/false into 1/0 and act on that position or delay.
+    #[test]
+    fn integer_fields_refuse_booleans_and_sizes_are_positive() {
+        let point = json!({"x": 1, "y": 2});
+        let window = json!({"id": "w"});
+        let boolean = "Value error, must be an integer, got";
+        for (tool, arguments, expected) in [
+            (
+                "pointer_move",
+                json!({"target": {"x": true, "y": 0}}),
+                format!("target.Point.x\n  {boolean} True"),
+            ),
+            (
+                "pointer_move",
+                json!({"target": {"ref": "e1.1", "dx": false}}),
+                format!("target.ElementPoint.dx\n  {boolean} False"),
+            ),
+            (
+                "screen_capture",
+                json!({"region": {"x": 0, "y": 0, "width": true, "height": 1}}),
+                format!("region.width\n  {boolean} True"),
+            ),
+            (
+                "pointer_drag",
+                json!({"from": point, "to": point,
+                       "waypoints": [{"x": 0, "y": 0, "dwell_ms": true}]}),
+                format!("waypoints.0.dwell_ms\n  {boolean} True"),
+            ),
+            (
+                "pointer_move",
+                json!({"target": point, "capture": {"delays_ms": [0, true]}}),
+                format!("capture.delays_ms.1\n  {boolean} True"),
+            ),
+            (
+                "pointer_move",
+                json!({"target": point, "capture": {"delays_ms": [0], "max_edge": true}}),
+                format!("capture.max_edge\n  {boolean} True"),
+            ),
+            (
+                "element_query",
+                json!({"wait": {"timeout_ms": false}}),
+                format!("wait.timeout_ms\n  {boolean} False"),
+            ),
+            (
+                "window_place",
+                json!({"window": window, "frame": {"width": 0}}),
+                "frame.width\n  Input should be greater than 0".to_owned(),
+            ),
+            (
+                "window_place",
+                json!({"window": window, "frame": {"height": -5}}),
+                "frame.height\n  Input should be greater than 0".to_owned(),
+            ),
+        ] {
+            let error = parse_call(tool, arguments.as_object().unwrap()).unwrap_err().to_string();
+            assert!(error.contains(&expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn element_headers_name_the_set_locator_fields() {
+        let element = json!({
+            "ref": "e2.1", "role": "push button", "name": "7", "description": "", "states": [],
+            "depth": 1, "app": "kcalc", "window_id": null, "child_count": 0, "rect": null,
+            "unavailable": "unmapped", "actions": [], "text": "", "value": null, "value_max": null
+        });
+        for (locator, fields) in [
+            (json!({"query": "7"}), "query='7'"),
+            (json!({"states": ["focused"]}), "states=['focused']"),
+            (json!({"query": "x", "states": []}), "query='x'"),
+            (json!({"query": "it's", "states": ["a", "b"]}), "query='it's', states=['a', 'b']"),
+            (json!({"app": "kcalc", "role": "push button"}), "role='push button', app='kcalc'"),
+            (
+                json!({"app": "kcalc", "query": "7", "role": "push button"}),
+                "query='7', role='push button', app='kcalc'",
+            ),
+        ] {
+            let list = |elements: Value| -> String {
+                let locator: Locator = from_value(locator.clone()).unwrap();
+                let elements = from_value(elements).unwrap();
+                ToolResult::ElementList(ElementList { locator, elements, wait: None }).render()
+            };
+            assert_eq!(list(json!([])), format!("No elements found matching {fields}"));
+            assert_eq!(
+                list(json!([element, element])),
+                format!(
+                    "Found 2 elements matching {fields}:\n\n\
+                     {line} [ref=e2.1, app='kcalc']\n{line} [ref=e2.1]",
+                    line = "  - [push button] \"7\" @ unavailable (unmapped)"
+                )
+            );
+        }
+        // Empty values select everything, so they keep the tree header.
+        let locator = from_value(json!({"query": "", "states": []})).unwrap();
+        let elements = from_value(json!([element])).unwrap();
+        let tree = ToolResult::ElementList(ElementList { locator, elements, wait: None }).render();
+        assert!(tree.starts_with("# Accessibility Tree (1 elements)\n\n"), "{tree}");
     }
 
     #[test]

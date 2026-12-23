@@ -1,25 +1,24 @@
-"""Release gate 4: the published (compacted) schemas accept exactly what the raw
-pydantic schemas accept.
+"""Release gate 4: the server accepts exactly what the published schemas accept.
 
-Both schemas are checked with an independent validator (jsonschema, Draft 2020-12),
-never with pydantic. The corpus is ``fixtures/schema_samples.json`` (hand-written valid
-and invalid arguments per tool) plus mechanical mutations of every valid sample:
-each key dropped, an unknown key added to every object, and every value swapped for
-null, a string, an integer, a float, a boolean, a list and an object.
+The published side is judged by an independent validator (jsonschema, Draft
+2020-12), the server side by calling a real server. The corpus is
+``fixtures/schema_samples.json`` (hand-written valid and invalid arguments per
+tool) plus mechanical mutations of every valid sample: each key dropped, an
+unknown key added to every object, and every value swapped for null, a string,
+an integer, a float, a boolean, a list and an object.
 
-Two differences are by design and the only ones allowed:
+The differences below are by design and the only ones allowed:
 
-- The raw argument model ignores unknown top-level keys, but ``KwinServer.call_tool``
-  rejects them before validation; the raw side is therefore checked with its root
-  closed (``additionalProperties: false``), which is what the server enforces.
-- An explicit ``null`` on an optional field: the raw schema states ``X | null``, the
-  published one just ``X`` (omission means null). The server still accepts the null
-  (``test_unknown_args.py::test_explicit_null_equals_omission_kwargs``).
+- An explicit ``null`` on an optional field means omission, which the schema
+  states by leaving the field out of ``required``.
+- Clients send scalars as text or numbers, so the server coerces them
+  (``_COERCED_SAMPLES`` and the number 1 for a boolean).
+- A window frame needs at least one field, which the client schema subset has
+  no keyword for.
 """
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import json
 from pathlib import Path
@@ -29,7 +28,8 @@ import pytest
 from jsonschema import Draft202012Validator
 from tool_surface import TOOL_NAMES
 
-from kwin_mcp.server import build_server, raw_schemas
+from ._server import Server, published
+from .schema_subset_rules import walk
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -37,6 +37,15 @@ if TYPE_CHECKING:
 SAMPLES = json.loads(
     (Path(__file__).parent / "fixtures" / "schema_samples.json").read_text(encoding="utf-8")
 )
+
+# Invalid samples that the server reads as the scalar they spell.
+_COERCED_SAMPLES: list[tuple[str, dict[str, Any]]] = [
+    ("session_connect", {"enable_accessibility": "yes"}),
+    ("window_place", {"window": {"id": "w"}, "frame": {"x": "1"}}),
+]
+
+_EMPTY_FRAME = "frame\n  Value error, frame needs at least one of x, y, width or height"
+
 _REPLACEMENTS: tuple[object, ...] = (None, "s", 1, 1.5, True, [], {})
 
 type Path_ = tuple[str | int, ...]
@@ -71,75 +80,69 @@ def _at(value: Any, path: Path_) -> Any:
     return value
 
 
-def _mutations(sample: dict[str, Any]) -> Iterator[tuple[dict[str, Any], str | None]]:
-    """Mutated copies of ``sample``; the tag names the field set to null, if any."""
+def _mutations(sample: dict[str, Any], lax: set[tuple[str, str]]) -> Iterator[tuple[Any, bool]]:
+    """Mutated copies of ``sample``, and whether the server may be laxer than the schema."""
     for key in sample:
-        yield {k: v for k, v in sample.items() if k != key}, None
+        yield {k: v for k, v in sample.items() if k != key}, False
     for path in _objects(sample):
         mutated = copy.deepcopy(sample)
         _at(mutated, path)["bogus_key"] = 1
-        yield mutated, None
+        yield mutated, False
     for path in _leaves(sample):
         for replacement in _REPLACEMENTS:
             mutated = copy.deepcopy(sample)
             _at(mutated, path[:-1])[path[-1]] = copy.deepcopy(replacement)
-            tag = str(path[-1]) if replacement is None else None
-            yield mutated, tag
+            yield mutated, (str(path[-1]), json.dumps(replacement)) in lax
 
 
-def _nullable_optional_fields(schema: dict[str, Any]) -> set[str]:
-    """Names of the properties the raw schema declares as ``X | null`` defaulting to null."""
-    names: set[str] = set()
-    pending: list[object] = [schema]
-    while pending:
-        node = pending.pop()
-        if isinstance(node, dict):
-            for name, sub in node.get("properties", {}).items():
-                arms = sub.get("anyOf", []) if isinstance(sub, dict) else []
-                if {"type": "null"} in arms and sub.get("default", 0) is None:
-                    names.add(name)
-            pending.extend(node.values())
-        elif isinstance(node, list):
-            pending.extend(node)
-    return names
+def _lax_replacements(schema: dict[str, Any]) -> set[tuple[str, str]]:
+    """(property, JSON value) pairs that the server accepts beyond the schema."""
+    lax: set[tuple[str, str]] = set()
+    for _pointer, node in walk(schema):
+        for name, sub in node.get("properties", {}).items():
+            if name not in node.get("required", []) and "default" not in sub:
+                lax.add((name, "null"))
+            if sub.get("type") == "boolean":
+                lax.add((name, "1"))
+    return lax
 
 
-@pytest.fixture(scope="module")
-def schema_pairs() -> dict[str, tuple[dict[str, Any], dict[str, Any]]]:
-    raw = raw_schemas()
-    compact = {tool.name: tool.input_schema for tool in asyncio.run(build_server().list_tools())}
-    assert set(raw) == set(compact) == set(TOOL_NAMES)
-    return {name: ({**raw[name], "additionalProperties": False}, compact[name]) for name in raw}
+def _refusal(server: Server, tool: str, arguments: dict[str, Any]) -> str | None:
+    """The argument error, or None when the arguments were accepted.
+
+    Accepted calls end in "No session running." or, for the session tools, in
+    their own error: the server's environment has no desktop.
+    """
+    failed, text = server.call(tool, arguments)
+    refused = failed and ("validation error" in text or "Unknown argument" in text)
+    return text if refused else None
 
 
 @pytest.mark.qa("QA-SURF-015")
-def test_raw_and_compact_schemas_accept_the_same_corpus(
-    schema_pairs: dict[str, tuple[dict[str, Any], dict[str, Any]]],
-) -> None:
+def test_server_and_published_schemas_accept_the_same_corpus() -> None:
     assert set(SAMPLES["valid"]) == set(TOOL_NAMES)
     checked = 0
-    for name, (raw, compact) in schema_pairs.items():
-        assert list(raw.get("properties", {})) == list(compact.get("properties", {})), name
-        assert raw.get("required", []) == compact.get("required", []), name
-        raw_validator = Draft202012Validator(raw)
-        compact_validator = Draft202012Validator(compact)
-        nullable = _nullable_optional_fields(raw)
-
-        for sample in SAMPLES["valid"][name]:
-            assert raw_validator.is_valid(sample), (name, sample)
-            assert compact_validator.is_valid(sample), (name, sample)
-        for sample in SAMPLES["invalid"].get(name, []):
-            assert not raw_validator.is_valid(sample), (name, sample)
-            assert not compact_validator.is_valid(sample), (name, sample)
-
-        for base in SAMPLES["valid"][name]:
-            for sample, null_field in _mutations(base):
-                checked += 1
-                raw_ok = raw_validator.is_valid(sample)
-                compact_ok = compact_validator.is_valid(sample)
-                if raw_ok == compact_ok:
-                    continue
-                # The one allowed difference: null on an optional nullable field.
-                assert (raw_ok, compact_ok) == (True, False), (name, sample)
-                assert null_field in nullable, (name, sample)
+    coerced: list[tuple[str, dict[str, Any]]] = []
+    with Server() as server:
+        for tool in published():
+            name, schema = tool["name"], tool["inputSchema"]
+            validator = Draft202012Validator(schema)
+            for sample in SAMPLES["invalid"].get(name, []):
+                assert not validator.is_valid(sample), (name, sample)
+                if _refusal(server, name, sample) is None:
+                    coerced.append((name, sample))
+            lax = _lax_replacements(schema)
+            for base in SAMPLES["valid"][name]:
+                assert validator.is_valid(base), (name, base)
+                assert _refusal(server, name, base) is None, (name, base)
+                for sample, may_be_lax in _mutations(base, lax):
+                    checked += 1
+                    refusal = _refusal(server, name, sample)
+                    if validator.is_valid(sample) == (refusal is None):
+                        continue
+                    if refusal is None:
+                        assert may_be_lax, (name, sample)
+                    else:
+                        assert _EMPTY_FRAME in refusal, (name, sample, refusal)
+    assert coerced == _COERCED_SAMPLES
     assert checked > 1_000

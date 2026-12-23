@@ -18,13 +18,13 @@ from _suite_policy import require_or_skip
 from kwin_oracle import KWinOracle, OracleWindow
 from window_zoo import APP_ID, MAIN_CAPTION, ZooProcess
 
-from kwin_mcp.models import Locator, PartialRect, Window, WindowSelector
+from driver.models import Locator, PartialRect, Window, WindowSelector
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from kwin_mcp.core import AutomationEngine
-    from kwin_mcp.models import SessionInfo
+    from driver.core import AutomationEngine
+    from driver.models import SessionInfo
 
 STATE_TIMEOUT_S = 10.0
 POLL_S = 0.2

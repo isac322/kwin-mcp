@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::fmt;
 use std::ops::Range;
+use std::path::Path;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -279,6 +280,7 @@ const STARTUP_TIME: Duration = Duration::from_secs(15);
 const APP_CONCURRENCY: usize = 32;
 
 const KWIN_TIMEOUT: Duration = Duration::from_secs(5);
+const PROC: &str = "/proc";
 /// Bound of one attempt; a wait adds its own timeout.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const RETRY_PAUSE: Duration = Duration::from_millis(500);
@@ -1183,7 +1185,7 @@ impl Worker {
     /// The process name behind an application, or empty.
     async fn process_name(&self, app: &Node) -> String {
         let Some(pid) = self.pid(app).await else { return String::new() };
-        let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+        let name = std::fs::read_to_string(format!("{PROC}/{pid}/comm")).unwrap_or_default();
         name.trim().to_owned()
     }
 
@@ -1295,7 +1297,7 @@ impl Worker {
         if let Some(before) = &before {
             let after = self.kwin_windows().await;
             for walk in &mut walks {
-                walk.windows.settle(before, after.as_deref());
+                walk.windows.settle(Path::new(PROC), before, after.as_deref());
             }
         }
         let mut all = Vec::new();
@@ -1542,7 +1544,7 @@ impl Worker {
         if let Some(before) = &before {
             let after = self.kwin_windows().await;
             for windows in &mut windows {
-                windows.settle(before, after.as_deref());
+                windows.settle(Path::new(PROC), before, after.as_deref());
             }
         }
         for found in results.iter_mut().flatten() {
@@ -1933,7 +1935,7 @@ impl Worker {
             let extents = if has_extents { self.extents(node).await } else { None };
             Some(Toplevel { name: name.unwrap_or_default(), extents })
         });
-        let (pids, mappings) = map_toplevels(pid, &join_all(reads).await, kwin);
+        let (pids, mappings) = map_toplevels(Path::new(PROC), pid, &join_all(reads).await, kwin);
         AppWindows { toplevels, mappings, pids }
     }
 }
@@ -1949,7 +1951,7 @@ impl<'w> AppWindows<'w> {
     /// The traversal takes a while; a window opening, closing or moving during it would otherwise
     /// translate elements against stale geometry. A Flatpak instance can gain a window owner
     /// meanwhile, so the owners are resolved again against the second snapshot.
-    fn settle(&mut self, before: &[KWinWindow], after: Option<&[KWinWindow]>) {
+    fn settle(&mut self, proc: &Path, before: &[KWinWindow], after: Option<&[KWinWindow]>) {
         let Some(after) = after else {
             // Cannot prove the snapshot was stable; fail closed for everything.
             for mapping in self.mappings.iter_mut().filter(|mapping| mapping.offset.is_some()) {
@@ -1959,7 +1961,7 @@ impl<'w> AppWindows<'w> {
         };
         let mut owners = self.pids.clone();
         for pid in &self.pids {
-            owners.extend(window_pids(*pid, after));
+            owners.extend(window_pids(proc, *pid, after));
         }
         if window_keys(before, &owners) != window_keys(after, &owners) {
             for mapping in &mut self.mappings {
@@ -2023,6 +2025,7 @@ impl Found {
 /// window from a sibling, and Chromium keeps hidden omnibox popups as AT-SPI top-levels that
 /// report themselves showing.
 fn map_toplevels<'w>(
+    proc: &Path,
     pid: Option<i64>,
     toplevels: &[Option<Toplevel>],
     kwin: Option<&'w [KWinWindow]>,
@@ -2038,7 +2041,7 @@ fn map_toplevels<'w>(
         return (BTreeSet::from([pid]), unmapped("window-set-mismatch"));
     }
 
-    let pids = window_pids(pid, kwin);
+    let pids = window_pids(proc, pid, kwin);
     let mut poisoned = false;
     let mut claimed = BTreeSet::new();
     let mut mappings = Vec::with_capacity(toplevels.len());
@@ -2155,8 +2158,8 @@ fn window_keys<'w>(windows: &'w [KWinWindow], owners: &BTreeSet<i64>) -> BTreeSe
 }
 
 /// The cgroup v2 path of a process.
-fn cgroup(pid: i64) -> Option<String> {
-    let text = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+fn cgroup(proc: &Path, pid: i64) -> Option<String> {
+    let text = std::fs::read_to_string(proc.join(format!("{pid}/cgroup"))).ok()?;
     text.lines().find_map(|line| line.strip_prefix("0::")).map(str::to_owned)
 }
 
@@ -2178,27 +2181,25 @@ fn is_flatpak_scope(cgroup: &str) -> bool {
 /// Normally the same pid. A Flatpak app reaches the accessibility bus through its sandbox's
 /// `xdg-dbus-proxy`, so AT-SPI reports the proxy's pid while KWin reports the app's. Both run in
 /// the instance's own scope cgroup, which identifies the windows of that instance and no other.
-fn window_pids(pid: i64, kwin: &[KWinWindow]) -> BTreeSet<i64> {
+fn window_pids(proc: &Path, pid: i64, kwin: &[KWinWindow]) -> BTreeSet<i64> {
     let mut pids = BTreeSet::from([pid]);
     if kwin.iter().any(|window| window.pid == pid) {
         return pids;
     }
-    let is_proxy = std::fs::read_to_string(format!("/proc/{pid}/comm"))
+    let is_proxy = std::fs::read_to_string(proc.join(format!("{pid}/comm")))
         .is_ok_and(|comm| comm.trim() == "xdg-dbus-proxy");
     if is_proxy
-        && let Some(scope) = cgroup(pid)
+        && let Some(scope) = cgroup(proc, pid)
         && is_flatpak_scope(&scope)
     {
         let owners = kwin.iter().map(|window| window.pid);
-        pids.extend(owners.filter(|owner| cgroup(*owner).as_ref() == Some(&scope)));
+        pids.extend(owners.filter(|owner| cgroup(proc, *owner).as_ref() == Some(&scope)));
     }
     pids
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::{BufRead, BufReader};
-    use std::process::{Child, Command, Stdio};
     use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc;
 
@@ -2206,6 +2207,7 @@ mod tests {
     use zbus::ObjectPath;
 
     use super::*;
+    use crate::bus::test_bus::PrivateBus;
     use crate::models::{RefAddr, StrictAddr};
 
     // ── A fake desktop on a private bus ──────────────────────────────────
@@ -2251,6 +2253,8 @@ mod tests {
     #[derive(Default)]
     struct Desktop {
         apps: Vec<FakeNode>,
+        /// Calls answered so far.
+        calls: usize,
         dispatched: Vec<(String, String)>,
         refuse_actions: bool,
         /// A client asked for the bus address, so removals are announced.
@@ -2284,6 +2288,7 @@ mod tests {
     }
 
     fn answer(desktop: &mut Desktop, call: &Message) -> zbus::Result<Message> {
+        desktop.calls += 1;
         let header = call.header();
         let member = header.member().expect("calls have a member").to_string();
         let path = header.path().expect("calls have a path").to_string();
@@ -2384,17 +2389,10 @@ mod tests {
     }
 
     struct Fixture {
-        daemon: Child,
+        bus: PrivateBus,
         desktop: Arc<Mutex<Desktop>>,
         env: SessionEnv,
         a11y: Accessibility,
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = self.daemon.kill();
-            let _ = self.daemon.wait();
-        }
     }
 
     impl Fixture {
@@ -2403,23 +2401,15 @@ mod tests {
         }
 
         fn with_windows(apps: Vec<FakeNode>, windows: WindowSource) -> Self {
-            let mut daemon = Command::new("dbus-daemon")
-                .args(["--session", "--nofork", "--print-address"])
-                .stdout(Stdio::piped())
-                .spawn()
-                .expect("start dbus-daemon");
-            let mut address = String::new();
-            let stdout = daemon.stdout.take().expect("piped");
-            BufReader::new(stdout).read_line(&mut address).expect("read the bus address");
-            let address = address.trim().to_owned();
+            let bus = PrivateBus::start();
             let desktop = Arc::new(Mutex::new(Desktop { apps, ..Desktop::default() }));
             let (sender, ready) = mpsc::channel();
-            let (served, bus) = (desktop.clone(), address.clone());
-            std::thread::spawn(move || serve(&bus, &served, &sender));
+            let (served, address) = (desktop.clone(), bus.address.clone());
+            std::thread::spawn(move || serve(&address, &served, &sender));
             ready.recv_timeout(TIMEOUT).expect("the fake desktop starts");
-            let env =
-                SessionEnv::new(BTreeMap::from([("AT_SPI_BUS_ADDRESS".into(), address.into())]));
-            Self { daemon, desktop, env, a11y: Accessibility::with_windows(windows) }
+            let address = bus.address.clone().into();
+            let env = SessionEnv::new(BTreeMap::from([("AT_SPI_BUS_ADDRESS".into(), address)]));
+            Self { bus, desktop, env, a11y: Accessibility::with_windows(windows) }
         }
 
         fn desktop(&self) -> MutexGuard<'_, Desktop> {
@@ -2524,12 +2514,14 @@ mod tests {
         for (fields, expected) in [
             (json!({}), true),
             (json!({"query": "", "role": "", "states": []}), true),
+            (json!({"query": "seven"}), true),
             (json!({"query": "EVE"}), true),
             (json!({"query": "BUTTON"}), true),
             (json!({"query": "digit"}), true),
             (json!({"query": "eight"}), false),
             (json!({"role": "Push Button"}), true),
             (json!({"role": "button"}), false),
+            (json!({"states": ["focused"]}), true),
             (json!({"states": ["focused", "enabled"]}), true),
             (json!({"states": ["focused", "checked"]}), false),
             (json!({"query": "seven", "role": "push button", "states": ["focused"]}), true),
@@ -2540,6 +2532,11 @@ mod tests {
                 && criteria.matches_states(&states);
             assert_eq!(matched, expected, "{fields}");
         }
+        // A state is compared as a whole nick.
+        let focusable = criteria(json!({"states": ["focusable"]}));
+        assert!(!focusable.matches_states(&["focused".to_owned()]));
+
+        assert!(criteria(json!({})).matches_app("kcalc"));
         for (app, expected) in [("", true), ("KCalc", true), ("calc", true), ("kwrite", false)] {
             assert_eq!(criteria(json!({"app": app})).matches_app("kcalc"), expected, "{app}");
         }
@@ -2554,6 +2551,8 @@ mod tests {
             ("exact", "save as", "Save As...", false),
             ("exact", "...", "...", true),
             ("spoken", "save as", "SaveAs...", true),
+            ("spoken", "save as", "Save As?!", true),
+            ("spoken", "save as", "Saves A", false),
             ("spoken", "résumé", "Re\u{301}sume\u{301}", true),
             ("spoken", "saveas", "Save As", false),
             ("spoken", "save as", "Save-As", false),
@@ -2577,6 +2576,31 @@ mod tests {
             let error = Criteria::new(&locator).err().expect("refused").to_string();
             assert!(error.starts_with(&format!("Unknown AT-SPI state nick {hint}")), "{error}");
         }
+        // Every nick of the enum is known, its sentinels included.
+        for state in STATES {
+            assert_eq!(criteria(json!({"states": [state]})).states, [state]);
+        }
+    }
+
+    #[test]
+    fn unknown_states_are_refused_before_anything_is_read() {
+        let mut fixture = Fixture::new(vec![kcalc(vec![button("Seven", &["Press"])])]);
+        for state in ["Visible", "has_tooltip", "Enabled", "focus", "not-a-state-zz", ""] {
+            let fields = json!({"app": "kcalc", "query": "Seven", "states": ["enabled", state]});
+            let locator = locator(fields.clone());
+            let Fixture { a11y, env, .. } = &mut fixture;
+            let mut errors = vec![a11y.query(env, &locator, 15).expect_err("refused").to_string()];
+            for until in [WaitUntil::Present, WaitUntil::Absent] {
+                let refused = a11y.wait(env, &locator, 15, until, 0, 10).expect_err("refused");
+                errors.push(refused.to_string());
+            }
+            errors.push(fixture.refusal(fields, &["Press"]));
+            for error in errors {
+                let expected = format!("Unknown AT-SPI state nick {}.", repr_str(state));
+                assert!(error.starts_with(&expected), "{error}");
+            }
+        }
+        assert_eq!(fixture.desktop().calls, 0);
     }
 
     // ── Walks ────────────────────────────────────────────────────────────
@@ -2617,10 +2641,27 @@ mod tests {
         assert_eq!(found[0].actions, ["Press"]);
         assert_eq!(found[0].unavailable.as_deref(), Some("no-extents"));
         assert_eq!(fixture.query(json!({"role": "PROVIDER-SPECIFIC CONTROL"})).len(), 1);
+        assert!(fixture.query(json!({"role": "provider-specific"})).is_empty());
+        assert_eq!(fixture.query(json!({"query": "seven", "app": "KCALC"})).len(), 1);
+        assert_eq!(fixture.query(json!({"role": "BUTTON"})).len(), 2);
 
         for (max_depth, count) in [(-3, 3), (0, 3), (1, 5), (2, 7)] {
             let found = fixture.a11y.query(&fixture.env, &Locator::default(), max_depth);
             assert_eq!(found.expect("query").len(), count, "max_depth {max_depth}");
+        }
+    }
+
+    #[test]
+    fn name_modes_filter_the_walk() {
+        let names = ["  Save\tAs ", "SaveAs...", "Save As Copy"];
+        let buttons = names.map(|name| button(name, &[])).into();
+        let mut fixture = Fixture::new(vec![kcalc(buttons)]);
+        for (mode, expected) in [("exact", names[0]), ("spoken", names[1])] {
+            let found = fixture.query(json!({"query": "save as", "app": "kcalc", "match": mode}));
+            let found: Vec<&str> = found.iter().map(|element| element.name.as_str()).collect();
+            // Spoken matching ignores the whitespace differences as well.
+            let expected = if mode == "exact" { vec![expected] } else { vec![names[0], expected] };
+            assert_eq!(found, expected, "{mode}");
         }
     }
 
@@ -2634,8 +2675,62 @@ mod tests {
         let (found, satisfied, elapsed) =
             fixture.wait(json!({"query": "Eight"}), WaitUntil::Absent, 30);
         assert!(!satisfied && found.len() == 1 && elapsed >= 30, "{elapsed}");
+        // A valid state or an unknown role that nothing has is an absence, not an error.
+        for (fields, absent) in [
+            (json!({"query": "Eight", "states": ["enabled"]}), false),
+            (json!({"query": "Nine", "states": ["enabled"]}), true),
+            (json!({"query": "Eight", "states": ["checked"]}), true),
+            (json!({"role": "another provider role"}), true),
+        ] {
+            let (found, satisfied, _) = fixture.wait(fields.clone(), WaitUntil::Absent, 0);
+            assert_eq!((satisfied, found.is_empty()), (absent, absent), "{fields}");
+        }
         fixture.desktop().apps[0].children[0].children.clear();
         assert!(fixture.wait(json!({"query": "Eight"}), WaitUntil::Absent, 0).1);
+    }
+
+    #[test]
+    fn a_request_that_keeps_failing_is_retried_once() {
+        let mut fixture = Fixture::new(Vec::new());
+        fixture.bus.stop();
+        let started = Instant::now();
+        let error = fixture.a11y.query(&fixture.env, &Locator::default(), 15);
+        let error = error.expect_err("the bus is gone").to_string();
+        assert!(started.elapsed() >= RETRY_PAUSE);
+        assert!(error.starts_with("AT-SPI2 query failed: "), "{error}");
+        let retried = ". Retried once but still failed — the AT-SPI2 bus may be unstable.";
+        assert!(error.ends_with(retried), "{error}");
+        // Each attempt is a connection of its own.
+        assert_eq!(fixture.a11y.generation, 2);
+    }
+
+    #[test]
+    fn wait_progress_increases_and_never_exceeds_its_total() {
+        // The one walk outlives the timeout by several heartbeats.
+        let windows = Arc::new(|_: &str| {
+            std::thread::sleep(HEARTBEAT * 2);
+            Some(Vec::new())
+        });
+        let mut fixture = Fixture::with_windows(Vec::new(), windows);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let log = events.clone();
+        let report = move |value: f64, total: Option<f64>, message: Option<&str>| {
+            log.lock().expect("ok").push((value, total, message.map(str::to_owned)));
+        };
+        let timeout_ms = 300;
+        let (_, satisfied, _) = progress::scope(Box::new(report), || {
+            fixture.wait(json!({"query": "zzz"}), WaitUntil::Present, timeout_ms)
+        });
+        assert!(!satisfied);
+        let events = events.lock().expect("ok");
+        assert!(events.is_sorted_by(|earlier, later| earlier.0 < later.0), "{events:?}");
+        assert_eq!(events.last().map(|event| event.0), Some(300.0));
+        for (_, total, message) in events.iter() {
+            assert_eq!(
+                (*total, message.as_deref()),
+                (Some(300.0), Some("Waiting for query='zzz'"))
+            );
+        }
     }
 
     fn placed_button() -> FakeNode {
@@ -2688,6 +2783,44 @@ mod tests {
         assert!(satisfied);
         assert_eq!(found[0].rect, Some(Rect { x: 160, y: 140, width: 30, height: 40 }));
         assert_eq!(found[0].unavailable, None);
+    }
+
+    #[test]
+    fn a_permanently_unavailable_match_is_returned_by_the_first_poll() {
+        let snapshots = Arc::new(AtomicUsize::new(0));
+        let count = snapshots.clone();
+        let windows = Arc::new(move |_: &str| {
+            count.fetch_add(1, Ordering::Relaxed);
+            Some(vec![kcalc_window()])
+        });
+        let mut fixture = Fixture::with_windows(vec![placed_kcalc()], windows);
+        fixture.edit(|button| button.extents = None);
+        let (found, satisfied, _) =
+            fixture.wait(json!({"query": "Seven"}), WaitUntil::Present, 5000);
+        assert!(satisfied);
+        assert_eq!((found[0].rect, found[0].unavailable.as_deref()), (None, Some("no-extents")));
+        assert_eq!(snapshots.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn refs_resolved_together_share_one_window_snapshot() {
+        let snapshots = Arc::new(AtomicUsize::new(0));
+        let count = snapshots.clone();
+        let windows = Arc::new(move |_: &str| {
+            count.fetch_add(1, Ordering::Relaxed);
+            Some(vec![kcalc_window()])
+        });
+        let mut app = placed_kcalc();
+        app.children[0].children.push(FakeNode { name: "Eight".to_owned(), ..placed_button() });
+        let mut fixture = Fixture::with_windows(vec![app], windows);
+        let refs: Vec<String> =
+            fixture.query(json!({"role": "button"})).into_iter().map(|e| e.r#ref).collect();
+        snapshots.store(0, Ordering::Relaxed);
+        let found = fixture.a11y.resolve(&fixture.env, &refs).expect("resolves");
+        let found: Vec<(&str, &str)> =
+            found.iter().map(|e| (e.r#ref.as_str(), e.name.as_str())).collect();
+        assert_eq!(found, [("e1.1", "Seven"), ("e1.2", "Eight")]);
+        assert_eq!(snapshots.load(Ordering::Relaxed), 2, "one before and one after the reads");
     }
 
     #[test]
@@ -2746,6 +2879,7 @@ mod tests {
         assert_eq!((first.as_str(), again.as_str()), ("e1.1", "e1.2"));
 
         fixture.edit(|button| button.name = "Eight".to_owned());
+        assert!(fixture.resolve(&again).is_ok());
         let resolved = fixture.resolve(&first).expect("a changed name is tolerated");
         assert_eq!((resolved.name.as_str(), resolved.r#ref.as_str()), ("Eight", "e1.1"));
 
@@ -2831,7 +2965,9 @@ mod tests {
 
     #[test]
     fn malformed_refs_name_the_expected_shape() {
-        for reference in ["E1.2 ", "e1", "e1.", "e.1", "e1.2x", "e1.2.3"] {
+        for reference in
+            ["", "E1.2 ", "E1.2", "1.2", "x e1.2", "e1", "e1.", "e.1", "e1.x", "e1.2x", "e1.2.3"]
+        {
             assert_eq!(
                 check_generation(reference, 1),
                 Err(Error::invalid(format!(
@@ -2842,17 +2978,21 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_least_recently_used_ref_is_evicted() {
+    fn ref_entry() -> RefEntry {
         let node = Objects::default().node(":1.1", "/node");
-        let entry = RefEntry {
+        RefEntry {
             node: node.clone(),
             role: "panel".to_owned(),
             app: "app".to_owned(),
             depth: 0,
             application: node,
             toplevel: None,
-        };
+        }
+    }
+
+    #[test]
+    fn the_least_recently_used_ref_is_evicted() {
+        let entry = ref_entry();
         let mut table = RefTable::new(3, 3);
         for _ in 0..3 {
             table.mint(entry.clone());
@@ -2923,6 +3063,49 @@ mod tests {
             assert_eq!((invoked.action.as_str(), invoked.error), (chosen, None));
             assert_eq!(fixture.dispatched(), [("Save As".to_owned(), chosen.to_owned())]);
         }
+
+        // Repeated actions of one element are one candidate; equally named elements are not.
+        let twin = || button("Save As", &["click", "Press", "click"]);
+        let mut fixture = Fixture::new(vec![kcalc(vec![twin(), twin()])]);
+        let save_as = json!({"query": "save as"});
+        let refusal = fixture.refusal(save_as.clone(), &["Press", "click"]);
+        assert!(refusal.starts_with("Refused ambiguous AT-SPI action: 2 elements "), "{refusal}");
+        let refusal = fixture.refusal(save_as, &["Toggle"]);
+        assert!(refusal.contains("Matching elements expose: click, Press.\n"), "{refusal}");
+    }
+
+    #[test]
+    fn a_fallback_reports_the_action_it_invoked() {
+        for (available, chosen) in
+            [(&["click", "click"][..], "click"), (&["click", "Press"], "Press")]
+        {
+            for by_ref in [false, true] {
+                let mut fixture = Fixture::new(vec![kcalc(vec![button("Save As...", available)])]);
+                let locator = json!({"query": "save as", "match": "spoken", "app": "kcalc"});
+                let address =
+                    if by_ref { json!(fixture.query(locator).remove(0).r#ref) } else { locator };
+                let wanted = &["Press", "click"];
+
+                let confirmed = fixture.act(address.clone(), wanted).expect("acts");
+                assert_eq!((confirmed.action.as_str(), confirmed.error), (chosen, None));
+
+                fixture.desktop().refuse_actions = true;
+                assert_eq!(
+                    fixture.refusal(address.clone(), wanted),
+                    format!(
+                        "AT-SPI action '{chosen}' matched one element but the application \
+                         reported failure."
+                    )
+                );
+                let once = ("Save As...".to_owned(), chosen.to_owned());
+                assert_eq!(fixture.dispatched(), [once.clone(), once]);
+
+                fixture.edit(|button| button.broken = Some("DoAction"));
+                let unconfirmed = fixture.act(address, wanted).expect("was sent");
+                assert_eq!(unconfirmed.action, chosen);
+                assert!(unconfirmed.error.is_some());
+            }
+        }
     }
 
     #[test]
@@ -2992,15 +3175,28 @@ mod tests {
 
     type Offsets = Vec<(Option<(i64, i64)>, &'static str)>;
 
-    fn offsets(toplevels: &[(&str, [i64; 2])], kwin: &[KWinWindow]) -> Offsets {
+    /// The mappings of application `pid` after a walk between the snapshots `before` and `after`.
+    fn settled(
+        proc: &Path,
+        pid: i64,
+        toplevels: &[(&str, [i64; 2])],
+        before: &[KWinWindow],
+        after: &[KWinWindow],
+    ) -> Offsets {
         let toplevels: Vec<Option<Toplevel>> = toplevels
             .iter()
             .map(|(name, [width, height])| {
                 Some(Toplevel { name: (*name).to_owned(), extents: Some([0, 0, *width, *height]) })
             })
             .collect();
-        let (_, mappings) = map_toplevels(Some(3675), &toplevels, Some(kwin));
-        mappings.into_iter().map(|mapping| (mapping.offset, mapping.reason)).collect()
+        let (pids, mappings) = map_toplevels(proc, Some(pid), &toplevels, Some(before));
+        let mut windows = AppWindows { toplevels: Vec::new(), mappings, pids };
+        windows.settle(proc, before, Some(after));
+        windows.mappings.into_iter().map(|mapping| (mapping.offset, mapping.reason)).collect()
+    }
+
+    fn offsets(toplevels: &[(&str, [i64; 2])], kwin: &[KWinWindow]) -> Offsets {
+        settled(Path::new(PROC), 3675, toplevels, kwin, kwin)
     }
 
     #[test]
@@ -3014,31 +3210,283 @@ mod tests {
         );
         // Two windows of one size and caption leave nothing to tell them apart.
         assert_eq!(
-            offsets(&[(hello, size)], &[chromium("w1", hello), chromium("w2", hello)]),
-            [(None, "ambiguous")]
+            offsets(
+                &[(hello, size), ("", [856, 88])],
+                &[chromium("w1", hello), chromium("w2", hello)]
+            ),
+            [(None, "ambiguous"), (None, "no-kwin-window")]
+        );
+        // Their captions do.
+        let other = window(3675, "w2", hello, [400, 300, 1018, 738], [384, 290, 1050, 780]);
+        assert_eq!(
+            offsets(
+                &[("example.org - Chromium", size), (hello, size)],
+                &[chromium("w1", "example.org - Chromium"), other]
+            ),
+            [(Some((115, -2)), ""), (Some((384, 290)), "")]
         );
         // A caption-only miss must not leave its window to an unnamed sibling.
+        let error_page = "x.invalid - Network error - Chromium";
+        let kwin = [chromium("w1", "x.invalid - Chromium")];
+        assert_eq!(offsets(&[(error_page, size)], &kwin), [(None, "no-kwin-window")]);
         for size in [[1018, 738], size] {
-            assert_eq!(
-                offsets(
-                    &[("x.invalid - Network error - Chromium", size), ("", size)],
-                    &[chromium("w1", "x.invalid - Chromium")]
-                ),
-                [(None, "no-kwin-window"), (None, "ambiguous-window-match")]
-            );
+            let (named, unnamed) = ((error_page, size), ("", size));
+            let (miss, unsafe_match) = ((None, "no-kwin-window"), (None, "ambiguous-window-match"));
+            assert_eq!(offsets(&[named, unnamed], &kwin), [miss, unsafe_match]);
+            assert_eq!(offsets(&[unnamed, named], &kwin), [unsafe_match, miss]);
         }
+        // A match through the client geometry does not hide one through the buffer: the error
+        // page's client rect has the size of the loaded frame.
+        let loaded = "example.org - Chromium";
+        let error = window(3675, "error", loaded, [800, 200, 1050, 780], [784, 190, 1082, 822]);
+        assert_eq!(
+            offsets(
+                &[(loaded, size), ("example.org - Network error - Chromium", [1082, 822])],
+                &[chromium("loaded", loaded), error]
+            ),
+            [(None, "ambiguous"), (None, "no-kwin-window")]
+        );
+        // One ambiguous top-level unmaps the siblings that did match.
+        let plain = |id, caption, rect| window(3675, id, caption, rect, rect);
+        assert_eq!(
+            offsets(
+                &[("Calculator", [400, 500]), ("Untitled", [300, 200])],
+                &[
+                    plain("w1", "Calculator", [100, 200, 400, 500]),
+                    plain("w2", "Untitled", [600, 200, 300, 200]),
+                    plain("w3", "Untitled", [900, 200, 300, 200]),
+                ]
+            ),
+            [(None, "ambiguous-window-match"), (None, "ambiguous")]
+        );
         // The client origin wins when the client geometry matches too.
         let decorated = window(3675, "w1", "Calculator", [100, 200, 400, 500], [90, 190, 400, 500]);
         assert_eq!(offsets(&[("Calculator", [400, 500])], &[decorated]), [(Some((100, 200)), "")]);
     }
 
     #[test]
+    fn a_window_change_during_the_walk_unmaps_the_app() {
+        let proc = Path::new(PROC);
+        let hello = "Hello Probe - Chromium";
+        let toplevels = [(hello, [1050, 780])];
+        let before = [chromium("w1", hello)];
+        let grown = [window(3675, "w1", hello, [131, 8, 1018, 738], [110, -7, 1060, 790])];
+        assert_eq!(settled(proc, 3675, &toplevels, &before, &before), [(Some((115, -2)), "")]);
+        assert_eq!(settled(proc, 3675, &toplevels, &before, &grown), [(None, "windows-changed")]);
+
+        // The desktops count too, though not their order.
+        let toplevels = [("KCalc", [400, 500])];
+        let both = |ids: [&str; 2]| ids.map(str::to_owned).to_vec();
+        let base = KWinWindow { desktops: both(["d1", "d2"]), ..kcalc_window() };
+        for (after, expected) in [
+            (KWinWindow { desktops: both(["d2", "d1"]), ..base.clone() }, (Some((150, 120)), "")),
+            (
+                KWinWindow { desktops: vec!["d2".to_owned()], ..base.clone() },
+                (None, "windows-changed"),
+            ),
+            (
+                KWinWindow { current_desktop: Some("d2".to_owned()), ..base.clone() },
+                (None, "windows-changed"),
+            ),
+            (KWinWindow { on_all_desktops: true, ..base.clone() }, (None, "windows-changed")),
+        ] {
+            let before = std::slice::from_ref(&base);
+            let context = format!("{after:?}");
+            let actual = settled(proc, base.pid, &toplevels, before, &[after]);
+            assert_eq!(actual, [expected], "{context}");
+        }
+    }
+
+    // ── Flatpak ──────────────────────────────────────────────────────────
+
+    const BETTERBIRD_SCOPE: &str = "app-flatpak-eu.betterbird.Betterbird-4142079893.scope";
+    const OTHER_SCOPE: &str = "app-flatpak-org.mozilla.Thunderbird-1234567890.scope";
+
+    /// A `/proc` with the given processes: pid, name and systemd unit.
+    fn fake_proc(processes: &[(i64, &str, &str)]) -> tempfile::TempDir {
+        let root = tempfile::tempdir().expect("a directory");
+        for (pid, comm, unit) in processes {
+            let process = root.path().join(pid.to_string());
+            std::fs::create_dir(&process).expect("a new pid");
+            std::fs::write(process.join("comm"), format!("{comm}\n")).expect("writes");
+            let slice = "/user.slice/user-1000.slice/user@1000.service/app.slice";
+            std::fs::write(process.join("cgroup"), format!("0::{slice}/{unit}\n")).expect("writes");
+        }
+        root
+    }
+
+    #[test]
+    fn a_flatpak_proxy_owns_the_windows_of_its_own_instance() {
+        let caption = "Inbox - Betterbird";
+        let toplevels = [(caption, [1200, 800])];
+        let inbox = |pid, id, x| {
+            let rect = [x, 20, 1200, 800];
+            window(pid, id, caption, rect, rect)
+        };
+        let proc = fake_proc(&[
+            (287_882, "xdg-dbus-proxy", BETTERBIRD_SCOPE),
+            (287_894, "betterbird", BETTERBIRD_SCOPE),
+            (287_895, "betterbird", BETTERBIRD_SCOPE),
+            (300, "thunderbird", OTHER_SCOPE),
+        ]);
+        let own = inbox(287_894, "w1", 10);
+        let foreign = inbox(300, "w2", 500);
+        let mapped = (Some((10, 20)), "");
+        let changed = (None, "windows-changed");
+        let settle = |before: &[KWinWindow], after: &[KWinWindow]| {
+            settled(proc.path(), 287_882, &toplevels, before, after)
+        };
+
+        // A window of another instance is never a candidate, whatever its caption and size.
+        let kwin = [own.clone(), foreign.clone()];
+        assert_eq!(settle(&kwin, &kwin), [mapped]);
+        assert_eq!(window_pids(proc.path(), 287_882, &kwin), BTreeSet::from([287_882, 287_894]));
+
+        // Stability follows the owner of the window, resolved again on the second snapshot.
+        let before = std::slice::from_ref(&own);
+        assert_eq!(settle(before, &[inbox(287_894, "w1", 40)]), [changed]);
+        assert_eq!(settle(before, &[own.clone(), inbox(287_895, "w2", 500)]), [changed]);
+        assert_eq!(settle(before, &[own.clone(), foreign]), [mapped]);
+    }
+
+    #[test]
+    fn other_pids_without_windows_get_no_alias() {
+        let rect = [10, 20, 1200, 800];
+        let kwin = [window(200, "w1", "Inbox", rect, rect)];
+        for (comm, unit) in [
+            // In the sandbox, but not its proxy.
+            ("helper", BETTERBIRD_SCOPE),
+            // A proxy outside of a Flatpak instance.
+            ("xdg-dbus-proxy", "session-2.scope"),
+        ] {
+            let proc = fake_proc(&[(100, comm, unit), (200, "app", unit)]);
+            assert_eq!(window_pids(proc.path(), 100, &kwin), BTreeSet::from([100]), "{comm}");
+            assert_eq!(
+                settled(proc.path(), 100, &[("Inbox", [1200, 800])], &kwin, &kwin),
+                [(None, "no-kwin-window")],
+                "{comm}"
+            );
+        }
+    }
+
+    // ── Click rectangles ─────────────────────────────────────────────────
+
+    /// A menu item with `states` and window-local `extents`, placed through `mapping`.
+    fn place(states: &[&str], extents: Option<[i64; 4]>, mapping: &Mapping<'_>) -> UIElement {
+        let element = serde_json::from_value(json!({
+            "ref": "e1.7", "role": "menu item", "name": "About KCalc", "description": "About it",
+            "states": states, "depth": 2, "app": "kcalc", "window_id": null, "child_count": 0,
+            "rect": null, "unavailable": null, "actions": ["Press"], "text": "About",
+            "value": null, "value_max": null
+        }))
+        .expect("an element");
+        let mut found = Found { element, extents, toplevel: None, entry: ref_entry() };
+        let before = found.element.clone();
+        found.place(mapping);
+        // Everything but the position is still reported.
+        let UIElement { window_id, rect, unavailable, .. } = found.element.clone();
+        assert_eq!(found.element, UIElement { window_id, rect, unavailable, ..before });
+        found.element
+    }
+
+    fn mapped(window: &KWinWindow) -> Mapping<'_> {
+        Mapping { window: Some(window), reason: "", offset: Some((150, 120)) }
+    }
+
+    const EXTENTS: Option<[i64; 4]> = Some([4, 61, 100, 20]);
+    const ON_SCREEN: [&str; 2] = ["visible", "showing"];
+
+    #[test]
+    fn a_click_rectangle_needs_a_visible_and_showing_element() {
+        let window = kcalc_window();
+        let hidden = KWinWindow { desktops: vec!["d2".to_owned()], ..window.clone() };
+        for (states, reason) in [
+            (&[][..], "not-showing"),
+            (&["visible"], "not-showing"),
+            (&["showing"], "not-visible"),
+            (&["enabled", "sensitive"], "not-showing"),
+        ] {
+            // The state is named even when the window is on another desktop too.
+            for window in [&window, &hidden] {
+                let element = place(states, EXTENTS, &mapped(window));
+                assert_eq!(element.rect, None, "{states:?}");
+                assert_eq!(element.unavailable.as_deref(), Some(reason), "{states:?}");
+                assert_eq!(element.window_id.as_deref(), Some("w1"));
+            }
+        }
+        let element = place(&ON_SCREEN, EXTENTS, &mapped(&window));
+        assert_eq!(element.rect, Some(Rect { x: 154, y: 181, width: 100, height: 20 }));
+        assert_eq!(element.unavailable, None);
+        assert_eq!(element.window_id.as_deref(), Some("w1"));
+    }
+
+    #[test]
+    fn a_click_rectangle_needs_a_window_on_the_current_desktop() {
+        for (desktops, current, on_all_desktops, reason) in [
+            (&["d1"][..], Some("d1"), false, None),
+            (&["d1", "d2"], Some("d1"), false, None),
+            (&["d2"], Some("d1"), false, Some("inactive-desktop")),
+            (&[], Some("d1"), true, None),
+            (&[], None, true, None),
+            (&[], Some("d1"), false, Some("desktop-unavailable")),
+            (&["d1"], None, false, Some("desktop-unavailable")),
+            (&["d1"], Some(""), false, Some("desktop-unavailable")),
+        ] {
+            let window = KWinWindow {
+                desktops: desktops.iter().map(|&id| id.to_owned()).collect(),
+                current_desktop: current.map(str::to_owned),
+                on_all_desktops,
+                ..kcalc_window()
+            };
+            let element = place(&ON_SCREEN, EXTENTS, &mapped(&window));
+            assert_eq!(element.unavailable.as_deref(), reason, "{window:?}");
+            assert_eq!(element.rect.is_some(), reason.is_none(), "{window:?}");
+            assert_eq!(element.window_id.as_deref(), Some("w1"));
+        }
+    }
+
+    #[test]
+    fn extents_then_mapping_then_state_explain_a_missing_rectangle() {
+        let hidden = KWinWindow { desktops: vec!["d2".to_owned()], ..kcalc_window() };
+        for states in [&[][..], &["showing"], &ON_SCREEN] {
+            for mapping in [mapped(&hidden), Mapping::failed("ambiguous")] {
+                for (extents, reason) in
+                    [(None, "no-extents"), (Some([4, 61, 0, 20]), "empty-extents")]
+                {
+                    let element = place(states, extents, &mapping);
+                    assert_eq!(element.rect, None);
+                    assert_eq!(element.unavailable.as_deref(), Some(reason), "{states:?}");
+                }
+            }
+            for (mapping, reason) in [
+                ("ambiguous", "ambiguous"),
+                ("no-kwin-window", "no-kwin-window"),
+                ("windows-changed", "windows-changed"),
+                ("kwin-query-failed", "kwin-query-failed"),
+                ("", "unmapped"),
+            ] {
+                let element = place(states, EXTENTS, &Mapping::failed(mapping));
+                assert_eq!((element.rect, element.window_id), (None, None));
+                assert_eq!(element.unavailable.as_deref(), Some(reason), "{states:?}");
+            }
+        }
+    }
+
+    #[test]
     fn captions_match_exactly_or_with_the_app_suffix() {
         for (caption, name, expected) in [
+            // KWrite 26.08 names its frame with two spaces, KWrite 25.04 without the app.
             ("file.txt — KWrite", "file.txt  — KWrite", true),
+            ("file.txt — KWrite", "file.txt ", true),
             ("Open File — KWrite", "Open File", true),
+            ("Calculator", "Calculator", true),
+            ("other.txt — KWrite", "file.txt  — KWrite", false),
+            ("other.txt — KWrite", "file.txt ", false),
+            ("file.txt — Kate", "file.txt  — KWrite", false),
             ("Document 2 — KWrite", "Document", false),
+            ("file.txt.bak — KWrite", "file.txt", false),
             ("", "Document", true),
+            ("file.txt — KWrite", "  ", true),
         ] {
             assert_eq!(caption_consistent(caption, name), expected, "{caption} / {name}");
         }

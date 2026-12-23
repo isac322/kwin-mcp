@@ -1,4 +1,4 @@
-# The end-to-end tests of the binary are the agent-kwin jobs of e2e.yml.
+# The end-to-end tests of the program are in e2e.yml.
 name: Rust
 
 on:
@@ -18,7 +18,7 @@ jobs:
     name: Rust checks
     runs-on: ubuntu-26.04
     timeout-minutes: 30
-    # Keep this image in sync with the builder stage of docker/agent-kwin.Dockerfile.
+    # Keep this image in sync with the wheel-builder stage of docker/e2e*.Dockerfile.
     container:
       image: rust:1.100.1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819
     defaults:
@@ -36,11 +36,11 @@ jobs:
           rustup component add rustfmt clippy
 
       - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
       - run: cargo test --locked
 
       - name: Build with the minimum Rust version of Cargo.toml
         run: |
           minimum=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
           rustup toolchain install "$minimum" --profile minimal
-          cargo "+$minimum" check --locked
+          cargo "+$minimum" check --locked --all-features

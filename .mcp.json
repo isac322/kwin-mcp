@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "kwin-mcp": {
-      "command": "uv",
-      "args": ["run", "--directory", ".", "python", "-m", "kwin_mcp.server"]
+      "command": "cargo",
+      "args": ["run", "--quiet", "--manifest-path", "crates/agent-kwin/Cargo.toml", "--", "mcp"]
     }
   }
 }

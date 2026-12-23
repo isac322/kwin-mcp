@@ -25,13 +25,13 @@ from probe_session import (
     start_probe_session,
 )
 
-from kwin_mcp.models import Locator
+from driver.models import Locator
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from kwin_mcp.core import AutomationEngine
-    from kwin_mcp.models import ElementList, UIElement
+    from driver.core import AutomationEngine
+    from driver.models import ElementList, UIElement
 
 STEP_INTERVAL_MS = 10.0
 LONG_DOCUMENT = Path("/tmp/kwin-mcp-scroll.txt")

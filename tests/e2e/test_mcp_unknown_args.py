@@ -101,7 +101,7 @@ NESTED_CASES: list[tuple[str, dict[str, Any], str]] = [
     ("pointer_drag", {"from": POINT, "to": POINT, "waypoints": [{"x": 1, "y": 1, "z": 1}]}, "z"),
 ]
 
-# A well-formed ref of a worker generation this session never minted, so it can
+# A well-formed ref of a generation this session never minted, so it can
 # never name a live element (and nothing can be clicked by accident).
 STALE_REF = "e999.2"
 

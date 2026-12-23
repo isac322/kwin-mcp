@@ -59,9 +59,9 @@ PROBE_ENV = {
     "XDG_SESSION_TYPE": "wayland",
 }
 APP_WAIT_MS = 15_000
-# Hold slices (input._HOLD_SLICE_S).
+# Longest wait between two reports of a hold.
 HOLD_SLICE_S = 0.5
-# element_query's wait heartbeat (core._ATSPI_HEARTBEAT_S), in ms.
+# element_query's wait heartbeat, in ms.
 WAIT_HEARTBEAT_MS = 250.0
 # The KWin readiness read loop reports at least every 0.5 s; its progress value
 # is 1 + elapsed / 60 s (session._STARTUP_READ_TIMEOUT).

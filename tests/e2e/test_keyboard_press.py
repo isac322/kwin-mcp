@@ -22,14 +22,14 @@ from probe_session import (
     start_probe_session,
 )
 
-from kwin_mcp.models import HeldInput, KeyboardPressResult, WindowSelector
+from driver.models import HeldInput, KeyboardPressResult, WindowSelector
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-    from kwin_mcp.core import AutomationEngine
-    from kwin_mcp.models import AppLaunchResult, ElementList, SessionInfo
+    from driver.core import AutomationEngine
+    from driver.models import AppLaunchResult, ElementList, SessionInfo
 
 WAIT_TIMEOUT_SECONDS = 5.0
 POLL_INTERVAL_SECONDS = 0.1

@@ -246,7 +246,7 @@ def test_strict_address_unchanged_resolver_depth64_fail_closed(
                 engine.element_act(StrictAddr(strict=Locator(query="Seven")), "Press")
             message = str(failure.value)
             assert message.startswith(f"Incomplete discovery in application '{APP_ID}': "), message
-            assert message.endswith(f"\nSet app='{APP_ID}' to scope the search."), message
+            assert message.endswith("or set app= to the application you mean."), message
 
             # Scoped to KCalc, the zoo is never read and the press goes through.
             result = engine.element_act(

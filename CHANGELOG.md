@@ -33,6 +33,8 @@ It also replaces the 37-tool surface of 0.12 with 29 orthogonal MCP tools: one t
 - `--screenshot-images` attaches an MCP `image` block for every frame of every tool that returns frames: `screen_capture` and all 15 `capture` carriers.
 - MCP resources: `kwin://session`, `kwin://windows`, `kwin://desktops`, `kwin://apps/{pid}/log` (with PID completion) and `kwin://screenshots/{name}` (the PNG named by a frame's `uri`).
 - Server `instructions` describe the session lifecycle, the coordinate space, the preferred order of targeting (`element_act`, then a ref target, then `{x, y}`, then `dbus_call`), held-input rules and the live-desktop untrusted-content warning. The server also publishes an icon.
+- `element_query` results say what the search could not see, in the structured result and before the listing in the text: `unanswered` lists applications that did not answer, `depth_limit` counts the subtrees below `max_depth` that were not searched, and `warnings` names the roles to use when only `locator.role` kept elements from matching (#141, #162, #166).
+- `keyboard_press` and `keyboard_hold` accept the key name `plus` for `+`, as in `"ctrl+plus"`. (#159)
 
 ### Changed
 
@@ -56,6 +58,13 @@ It also replaces the 37-tool surface of 0.12 with 29 orthogonal MCP tools: one t
 - `keyboard_type(method="unicode")` uses a built-in virtual-keyboard client before it falls back to the clipboard paste. The result still calls that route `wtype`.
 - Locator queries, waits and strict actions reject unknown AT-SPI state names, with a spelling suggestion when available, instead of treating a typo as an element that does not match.
 - The OpenCode plugin uses the V2 `Plugin.define` and `plugins` configuration and keeps existing user entries. OpenCode V1 is no longer supported.
+- `session_stop` names each temporary path it could not remove in `warnings`, with the reason and what to do. One such path no longer keeps the rest, and the exit of the MCP server, the REPL and the session daemon tries again.
+- Sound of a virtual session (`session_start`) stays in the session. It runs its own PipeWire, WirePlumber and pipewire-pulse with a silent output named `agent-kwin`; apps started with `app_launch` no longer play on the host's speakers, change its saved volumes, or can listen to it. Without `pipewire`, `wireplumber` (0.5+) or `pipewire-pulse` the session starts with a warning and has no sound. Pass `PULSE_SERVER` or `PIPEWIRE_REMOTE` in `app_launch`'s `env` to use another server ([#133](https://github.com/isac322/kwin-mcp/issues/133)).
+- `session_info` warns when the session's sound server stopped.
+- `element_query` without `max_depth` now searches 64 levels deep when the locator has `query`, `role` or `states`, the same depth as `element_act`. An empty or app-only locator still lists 15 levels, and an explicit `max_depth` always wins (#166).
+- `keyboard_press` and `keyboard_hold` press shift for a shifted symbol: `"?"` is `"shift+/"`, `"!"` is `"shift+1"`, and `"ctrl+?"` is `"ctrl+shift+/"`. They used to send the unshifted key while reporting the symbol as pressed. While `keyboard_hold` holds shift, `keyboard_press("?")` is refused like `keyboard_press("shift+/")`. Letters still ignore case: `"A"` is `"a"`. (#159)
+- On a live desktop, `keyboard_type(method="keys")`, `keyboard_press` and `keyboard_hold` refuse a character that the active keyboard layout has no key for, before sending anything. A shortcut letter such as the `c` of `"ctrl+c"` may come from another configured layout. (#165)
+- `dbus_call` prints the `(reply signature '…')` line before the reply instead of after it, so a string reply cannot imitate it.
 
 #### Behavior changes
 
@@ -92,6 +101,19 @@ These changes are intentional. Each one keeps the capability; only the call shap
 - ScreenShot2 captures show the area outside every output as transparent instead of undefined pixels.
 - `app_launch` refuses a NUL byte in the command or an env value, and an env name that is empty or contains `=` or NUL, with an error that names the field.
 - Several virtual sessions of one user no longer replace each other's accessibility bus socket.
+- `session_stop` and every exit no longer delete the user's files through a mount (such as `sshfs`, `bindfs` or a bind mount) that an app left in the isolated home. The home stays, and `session_stop` says in `warnings` what to unmount.
+- `session_stop` and every exit now remove an isolated home in which an app left read-only or inaccessible directories, such as Go's module cache. Links out of the home keep their target untouched.
+- A virtual session no longer takes over the host's Flatpak document portal, which kept Flatpak apps from starting, and no longer reads or overwrites the host's saved portal permissions. Services that the session's bus activates run with their own runtime directory and, with `home="host"`, their own data directory; portals and gvfs now also work inside the session ([#132](https://github.com/isac322/kwin-mcp/issues/132)).
+- An application whose main thread is busy no longer reads as gone. An `element_query` wait with `until="absent"` is not satisfied while an application in scope does not answer, a strict `element_act` is refused with "did not answer", and a ref into the application stays valid instead of being reported as stale. With `locator.app`, a silent application goes by its last known name, so one hung application does not block work on others (#162).
+- `element_query` and strict `element_act` find an application again after the accessibility registry dropped it for not answering (seen with at-spi2-core 2.60 after about 40 s).
+- An application that stops answering costs an `element_query` one call timeout (0.8 s) instead of up to 30 s, and no longer invalidates every ref. A wait is not held up beyond its `timeout_ms` by an application that is silent from its start.
+- `keyboard_type(method="keys")`, `keyboard_press` and `keyboard_hold` press the right keys on a live desktop (`session_connect`) whose keyboard layout is not US. They sent the keys of the US layout and reported success, so `/` arrived as `-` on a Spanish layout and `ctrl+a` as `ctrl+q` on a French one. The active layout is read at each call, and `keyboard_type` stops with an error that says how much was typed if the layout changes meanwhile. A client without `libxkbcommon` gets an error that names the package to install. (#165)
+- `keyboard_hold(phase="release")` releases the keys that were pressed even if the keyboard layout changed since. (#165)
+- `keyboard_type(method="unicode")` pastes with Shift+Insert when the keyboard layout has no usable V key, such as on a desktop with only a Russian layout. It used to fail there, and on Dvorak, where Ctrl+V now uses the right key. In terminals, which paste another selection on that chord, it fails with an error instead. (#165)
+
+### Security
+
+- Names chosen by apps can no longer pass for the server's own output. `element_query`, `element_act`, `window_list`, `window_focus`, `window_place`, `window_close` and `desktop_list` used to print element names, roles, action names, application names, app ids, window captions, desktop names and AT-SPI error texts as they came, so a line break or a quote could fake another element, ref or window in the text. Quotes, backslashes, control characters, line separators and bidirectional controls in them are now escaped (`"Save \"draft\""`), and a role, action or app id that contains such a character or a delimiter is printed in quotes. The same applies to `dbus_call` errors and to the question `window_close` asks on a live desktop. Ordinary names look as before, and `structuredContent` is unchanged. App logs, clipboard text and `dbus_call` string replies stay verbatim.
 
 ### Removed
 

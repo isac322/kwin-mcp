@@ -1908,9 +1908,14 @@ impl Incomplete {
             let remedy = if *silent { ".\nRetry when it is idle." } else { "" };
             return format!("Incomplete discovery: {reason}{remedy}");
         }
-        let remedy = if *silent && !(app_filter.is_empty() && *named) {
+        let remedy = if *silent {
             // It is in scope, or may be: only its answer can tell.
-            "Retry when it is idle.".to_owned()
+            let scope = if app_filter.is_empty() && *named {
+                "Retry when it is idle, or set app= to the application you mean."
+            } else {
+                "Retry when it is idle."
+            };
+            scope.to_owned()
         } else if app_filter.is_empty() && *named {
             format!("Set app={} to scope the search.", repr_str(application))
         } else {
@@ -3210,7 +3215,7 @@ mod tests {
         assert_eq!(
             fixture.refusal(json!({"query": "Open"}), &["Press"]),
             "Incomplete discovery in application 'kcalc': the application did not answer.\n\
-             Set app='kcalc' to scope the search."
+             Retry when it is idle, or set app= to the application you mean."
         );
         // The rest of the desktop is still listed.
         assert!(fixture.query(json!({})).iter().all(|element| element.app == "kwrite"));

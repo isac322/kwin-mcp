@@ -120,16 +120,19 @@ RUN apt-get update \
         python3-dev \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=wheel-builder /build/pyproject.toml /tmp/pyproject.toml
+# CI lints and type-checks in this image, so the tools have the versions of uv.lock.
+COPY pyproject.toml uv.lock /tmp/lock/
 COPY --from=wheel-builder /build/dist/ /tmp/wheels/
 RUN --mount=type=cache,target=/root/.cache/uv \
     python3 -m venv --system-site-packages /opt/kwin-mcp-venv \
     && uv pip install \
         --python /opt/kwin-mcp-venv/bin/python \
         /tmp/wheels/*.whl \
+    && uv export --project /tmp/lock --frozen --only-group dev --no-hashes \
+        --output-file /tmp/dev-requirements.txt \
     && uv pip install \
         --python /opt/kwin-mcp-venv/bin/python \
-        --group /tmp/pyproject.toml:dev
+        --requirements /tmp/dev-requirements.txt
 
 FROM runtime-base AS runtime
 ARG DEBIAN_SNAPSHOT

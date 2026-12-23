@@ -189,7 +189,7 @@ async def test_selector_validation() -> None:
         # A kind outside the enum is rejected by the schema.
         lines = await _engine_error(client, "window_list", {"filter": {"kind": ["toolbar"]}})
         assert "kind" in "\n".join(lines), lines
-        assert "toolbar" in "\n".join(lines), lines
+        assert "should be 'normal'" in "\n".join(lines), lines
 
         # kind:[] would mean "nothing" or "all"; it is refused instead (minItems 1).
         for tool, arguments in (

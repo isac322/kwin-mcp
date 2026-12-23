@@ -59,11 +59,6 @@ RENAMES = [
     # The binary walks this tree in the time between two of the windows the test opens.
     (r'"labels 200"', '"labels 2000"'),
     (r'"EQ Label 0199"', '"EQ Label 1999"'),
-    # Validation errors no longer echo the rejected value; they still list the allowed ones.
-    (
-        r'assert "toolbar" in "\\n"\.join\(lines\)',
-        r"""assert "should be 'normal'" in "\\n".join(lines)""",
-    ),
     # window_place answers as soon as the frame is applied. A window that closes 50 ms later is
     # still open then, so it closes before it draws at the new size.
     (r"timeout_add\(50, lambda: widget\.destroy\(\)", "timeout_add(0, lambda: widget.destroy()"),

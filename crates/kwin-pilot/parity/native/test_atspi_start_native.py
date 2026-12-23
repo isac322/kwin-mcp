@@ -853,6 +853,12 @@ bus = Gio.bus_get_sync(Gio.BusType.SESSION)
 def refuse(connection, message, incoming):
     if not incoming or message.get_member() != "GetAddress":
         return message
+    # Give the name up first: the direct start must not take this process for its own.
+    dbus = "org.freedesktop.DBus"
+    release = Gio.DBusMessage.new_method_call(dbus, "/org/freedesktop/DBus", dbus, "ReleaseName")
+    release.set_body(GLib.Variant("(s)", ("{A11Y_BUS_NAME}",)))
+    release.set_flags(Gio.DBusMessageFlags.NO_REPLY_EXPECTED)
+    connection.send_message(release, Gio.DBusSendMessageFlags.NONE)
     error = "org.freedesktop.DBus.Error.ServiceUnknown"
     reply = message.new_method_error_literal(error, "stub has no a11y bus\\nsecond line")
     connection.send_message(reply, Gio.DBusSendMessageFlags.NONE)

@@ -262,6 +262,52 @@ def test_a_server_that_dies_later_is_reported(
         _assert_silent(host, launch, engine, tone)
 
 
+@pytest.mark.parametrize("victim", SERVERS)
+def test_a_server_that_dies_before_kwin_is_ready_is_reported(
+    host: HostSound,
+    start_session: Callable[..., SessionInfo],
+    launch: Callable[..., AppLaunchResult],
+    engine: AutomationEngine,
+    tone: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    victim: str,
+) -> None:
+    programs, died = tmp_path / "bin", tmp_path / "died"
+    programs.mkdir()
+    # The last server's socket appears, then the victim dies, and only then KWin starts.
+    scripts = {
+        victim: f"""{shutil.which(victim)} "$@" &
+while [ ! -e "$XDG_RUNTIME_DIR/pulse/native" ]; do sleep 0.05; done
+sleep 1
+kill $!
+wait $!
+touch {shlex.quote(str(died))}
+""",
+        "kwin_wayland": f"""while [ ! -e {shlex.quote(str(died))} ]; do sleep 0.05; done
+sleep 1
+exec {shutil.which("kwin_wayland")} "$@"
+""",
+    }
+    for name, script in scripts.items():
+        (programs / name).write_text(f"#!/bin/sh\n{script}")
+        (programs / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{programs}:{os.environ['PATH']}")
+
+    (warning,) = start_session().warnings
+    session = engine.session_info().session
+    assert session is not None
+    assert session.warnings == [warning], "one loss is reported once"
+    if victim == "pipewire-pulse":
+        assert warning.startswith("sound is no longer available to PulseAudio apps")
+        assert _exit_code(engine, launch(f"paplay {tone}").pid) != 0
+        assert host.streams() == ""
+    else:
+        assert warning.startswith("sound and screencasts are no longer available")
+        assert _servers(engine) == {}
+        _assert_silent(host, launch, engine, tone)
+
+
 def test_a_server_that_hangs_does_not_hold_the_start(
     host: HostSound,
     start_session: Callable[..., SessionInfo],

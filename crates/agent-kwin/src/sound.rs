@@ -12,6 +12,7 @@ use std::path::Path;
 use std::process::{Child, Command};
 use std::time::Duration;
 
+use rustix::fs::{AtFlags, Mode, OFlags, open, openat, unlinkat};
 use tokio::time::{sleep, timeout};
 
 use crate::deps;
@@ -24,6 +25,12 @@ const PULSE_SOCKET: &str = "pulse/native";
 
 /// Variables that name the host's servers, devices or configuration.
 const HOST_PREFIXES: [&str; 3] = ["PIPEWIRE_", "PULSE_", "WIREPLUMBER_"];
+
+const LINE_PREFIX: &str = "SOUND=";
+const CORE_LOST: &str = "sound and screencasts are no longer available in this session: \
+     its PipeWire or WirePlumber stopped";
+const PULSE_LOST: &str = "sound is no longer available to PulseAudio apps in this session: \
+     its pipewire-pulse stopped";
 
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -109,34 +116,33 @@ pub fn set_vars(vars: &mut BTreeMap<OsString, OsString>, service_dir: &Path) {
     vars.insert("PULSE_SERVER".into(), pulse);
 }
 
-/// Which servers were usable once the session had started.
-#[derive(Debug, Default)]
+/// Which servers were usable when the session became ready, as its supervisor reports it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Available {
     pipewire: bool,
     pulse: bool,
 }
 
 impl Available {
-    pub fn now(service_dir: &Path) -> Self {
-        let exists = |socket| service_dir.join(socket).exists();
-        // In the reverse order of their removal.
-        let pulse = exists(PULSE_SOCKET);
-        Self { pipewire: exists(PIPEWIRE_SOCKET), pulse }
+    /// The line of the startup handshake that [`Self::parse`] reads.
+    pub fn to_line(self) -> String {
+        format!("{LINE_PREFIX}{} {}", self.pipewire, self.pulse)
+    }
+
+    pub fn parse(line: &str) -> Option<Self> {
+        let (pipewire, pulse) = line.strip_prefix(LINE_PREFIX)?.split_once(' ')?;
+        Some(Self { pipewire: pipewire.parse().ok()?, pulse: pulse.parse().ok()? })
     }
 
     /// A warning when a server that was usable no longer is.
-    pub fn loss(&self, service_dir: &Path) -> Option<&'static str> {
-        let now = Self::now(service_dir);
-        if self.pipewire && !now.pipewire {
-            Some(
-                "sound and screencasts are no longer available in this session: \
-                 its PipeWire or WirePlumber stopped",
-            )
-        } else if self.pulse && !now.pulse {
-            Some(
-                "sound is no longer available to PulseAudio apps in this session: \
-                 its pipewire-pulse stopped",
-            )
+    pub fn loss(self, service_dir: &Path) -> Option<&'static str> {
+        let gone = |socket| !service_dir.join(socket).exists();
+        // In the reverse order of their removal.
+        let pulse_gone = self.pulse && gone(PULSE_SOCKET);
+        if self.pipewire && gone(PIPEWIRE_SOCKET) {
+            Some(CORE_LOST)
+        } else if pulse_gone {
+            Some(PULSE_LOST)
         } else {
             None
         }
@@ -174,14 +180,24 @@ impl Sound {
     }
 
     /// Withdraw the servers when one they need has died, so that apps fail instead of waiting.
-    pub async fn check(&mut self, dir: &Path) {
+    /// Returns the warning about it.
+    pub async fn check(&mut self, dir: &Path) -> Option<&'static str> {
         if self.core.iter_mut().any(|child| !running(child)) {
             eprintln!("PipeWire or WirePlumber exited; the session has no sound any more");
             self.stop(dir).await;
+            Some(CORE_LOST)
         } else if self.pulse.as_mut().is_some_and(|child| !running(child)) {
             eprintln!("pipewire-pulse exited; PulseAudio apps have no sound any more");
             self.stop_pulse(dir).await;
+            Some(PULSE_LOST)
+        } else {
+            None
         }
+    }
+
+    /// The servers that neither failed to start nor were withdrawn.
+    pub fn available(&self) -> Available {
+        Available { pipewire: !self.core.is_empty(), pulse: self.pulse.is_some() }
     }
 
     pub fn children(&mut self) -> impl Iterator<Item = &mut Child> {
@@ -230,7 +246,7 @@ impl Sound {
     async fn stop(&mut self, dir: &Path) {
         // Before the PulseAudio socket, so that the loss of both is not taken for that of one.
         for socket in [PIPEWIRE_SOCKET, MANAGER_SOCKET] {
-            let _ = fs::remove_file(dir.join(socket));
+            remove_socket(dir, socket);
         }
         self.stop_pulse(dir).await;
         terminate(self.core.iter_mut(), TERM_GRACE, KILL_GRACE).await;
@@ -240,8 +256,25 @@ impl Sound {
     async fn stop_pulse(&mut self, dir: &Path) {
         terminate(self.pulse.iter_mut(), TERM_GRACE, KILL_GRACE).await;
         self.pulse.take_if(|child| !running(child));
-        let _ = fs::remove_file(dir.join(PULSE_SOCKET));
+        remove_socket(dir, PULSE_SOCKET);
     }
+}
+
+/// Remove a socket that its server left. A directory on the way that became a symlink leads to
+/// somebody else's socket, which stays.
+fn remove_socket(dir: &Path, socket: &str) {
+    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let remove = || {
+        let mut parent = open(dir, flags, Mode::empty())?;
+        let mut name = socket;
+        if let Some((subdir, rest)) = socket.split_once('/') {
+            parent = openat(&parent, subdir, flags, Mode::empty())?;
+            name = rest;
+        }
+        unlinkat(&parent, name, AtFlags::empty())
+    };
+    // Usually its server has removed it already.
+    let _: rustix::io::Result<()> = remove();
 }
 
 fn require(program: &str) -> Result<(), String> {
@@ -348,21 +381,53 @@ mod tests {
         assert_eq!(vars, expected.into());
     }
 
+    #[tokio::test]
+    async fn sockets_behind_a_symlink_are_not_ours() {
+        let root = tempfile::tempdir().unwrap();
+        let (host, session) = (root.path().join("host"), root.path().join("s.run"));
+        fs::create_dir_all(host.join("pulse")).unwrap();
+        fs::create_dir(&session).unwrap();
+        for socket in [PIPEWIRE_SOCKET, MANAGER_SOCKET, PULSE_SOCKET] {
+            fs::write(host.join(socket), "").unwrap();
+        }
+        std::os::unix::fs::symlink(host.join("pulse"), session.join("pulse")).unwrap();
+        fs::write(session.join(PIPEWIRE_SOCKET), "").unwrap();
+        Sound::default().stop(&session).await;
+        assert!(host.join(PULSE_SOCKET).exists());
+        assert!(!session.join(PIPEWIRE_SOCKET).exists());
+
+        let replaced = root.path().join("replaced.run");
+        std::os::unix::fs::symlink(&host, &replaced).unwrap();
+        Sound::default().stop(&replaced).await;
+        for socket in [PIPEWIRE_SOCKET, MANAGER_SOCKET, PULSE_SOCKET] {
+            assert!(host.join(socket).exists(), "{socket}");
+        }
+    }
+
     #[test]
     fn only_a_server_that_was_there_can_be_lost() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path();
-        assert_eq!(Available::now(path).loss(path), None);
+        let all = Available { pipewire: true, pulse: true };
+        assert_eq!(Available::default().loss(path), None);
+        assert_eq!(all.loss(path), Some(CORE_LOST));
 
+        fs::write(path.join(PIPEWIRE_SOCKET), "").unwrap();
+        assert_eq!(all.loss(path), Some(PULSE_LOST));
+        assert_eq!(Available { pulse: false, ..all }.loss(path), None);
         fs::create_dir(path.join("pulse")).unwrap();
-        for socket in [PIPEWIRE_SOCKET, PULSE_SOCKET] {
-            fs::write(path.join(socket), "").unwrap();
+        fs::write(path.join(PULSE_SOCKET), "").unwrap();
+        assert_eq!(all.loss(path), None);
+    }
+
+    #[test]
+    fn availability_survives_the_handshake() {
+        for (pipewire, pulse) in [(false, false), (true, false), (true, true)] {
+            let available = Available { pipewire, pulse };
+            assert_eq!(Available::parse(&available.to_line()), Some(available));
         }
-        let started = Available::now(path);
-        assert_eq!(started.loss(path), None);
-        fs::remove_file(path.join(PULSE_SOCKET)).unwrap();
-        assert!(started.loss(path).unwrap().contains("PulseAudio apps"));
-        fs::remove_file(path.join(PIPEWIRE_SOCKET)).unwrap();
-        assert!(started.loss(path).unwrap().contains("sound and screencasts"));
+        for line in ["", "SOUND=", "SOUND=true", "SOUND=true maybe", "READY"] {
+            assert_eq!(Available::parse(line), None, "{line}");
+        }
     }
 }

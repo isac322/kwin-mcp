@@ -2,8 +2,8 @@
 //!
 //! Runs as the hidden subcommand `__supervisor` in its own process group and talks to
 //! `session.rs` through stdout lines: `DBUS_SESSION_BUS_ADDRESS=...`, any number of `WARN: ...`,
-//! then `READY` or `FAILED`. Everything else, including the output of its children, goes to
-//! stderr, which the session keeps in a file for diagnostics.
+//! then `SOUND=...` and `READY`, or `FAILED`. Everything else, including the output of its
+//! children, goes to stderr, which the session keeps in a file for diagnostics.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -207,9 +207,12 @@ async fn run(
         wait_for_kwin(kwin, &bus, &options.wayland_socket, &socket_name),
         async { Ok(sound.start(&service_dir, &address).await) },
     )?;
-    if let Some(warning) = silence {
+    // KWin may have taken longer, and a server died since.
+    let lost = sound.check(&service_dir).await.map(str::to_owned);
+    if let Some(warning) = lost.or(silence) {
         emit(&format!("WARN: {warning}"));
     }
+    emit(&sound.available().to_line());
     emit("READY");
 
     while running(kwin) {

@@ -17,11 +17,13 @@ const UNMOUNT_TIMEOUT: Duration = Duration::from_secs(5);
 /// They do it themselves unless they were killed. A mount that stays would lead the removal of
 /// `dir` into the user's documents or a remote share. Anything else mounted there is not ours.
 pub fn unmount_services(dir: &Path) {
-    // The mount table has resolved paths.
-    let (Ok(dir), Ok(table)) = (dir.canonicalize(), fs::read(MOUNTINFO)) else {
+    // The mount table has resolved paths. `dir` itself is not resolved: if it was replaced by a
+    // symlink, the mounts it leads to are the host's.
+    let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else { return };
+    let (Ok(parent), Ok(table)) = (parent.canonicalize(), fs::read(MOUNTINFO)) else {
         return;
     };
-    for mount in service_mounts(&table, &dir) {
+    for mount in service_mounts(&table, &parent.join(name)) {
         // Lazily, because an app that outlived the session may still use it.
         let child = Command::new("fusermount3")
             .args(["-u", "-z", "--"])

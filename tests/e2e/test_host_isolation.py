@@ -11,6 +11,7 @@ import json
 import os
 import shlex
 import signal
+import subprocess
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -33,6 +34,7 @@ from host_desktop import (
     wait_until,
 )
 from test_exit_cleanup_virtual import _session_pgid
+from test_session_processes import _group_pids
 
 from driver.core import AutomationEngine
 
@@ -127,6 +129,31 @@ def test_stop_unmounts_what_a_killed_portal_left(
     assert mount_type(mount) == ""
     assert not service_dir(info.wayland_socket).exists()
     assert mount_type(RUNTIME / "doc") == "fuse.portal"
+
+
+def test_stop_does_not_follow_a_replaced_service_directory(
+    host_portal: HostDesktop,
+    start_session: Callable[..., SessionInfo],
+    engine: AutomationEngine,
+    tmp_path: Path,
+) -> None:
+    portal = host_portal.portal_pid()
+    services = service_dir(start_session().wayland_socket)
+    # Killed, because the session's own portal would unmount through the symlink as it exits.
+    server = engine._server
+    assert server is not None
+    leader = _session_pgid(server.pid)
+    assert leader is not None
+    os.killpg(leader, signal.SIGKILL)
+    wait_until(lambda: not _group_pids(leader), "the session survived")
+    if mount_type(services / "doc"):
+        subprocess.run(["fusermount3", "-u", "-z", services / "doc"], check=True)
+    services.rename(tmp_path / "moved")
+    services.symlink_to(RUNTIME)
+    engine.session_stop()
+    assert mount_type(RUNTIME / "doc") == "fuse.portal", "the stop unmounted the host's portal"
+    assert host_portal.portal_pid() == portal
+    assert not services.is_symlink()
 
 
 def test_permissions_of_the_host_are_neither_read_nor_overwritten(

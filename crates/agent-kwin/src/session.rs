@@ -477,7 +477,7 @@ impl VirtualSession {
             .map(str::to_owned)
             .collect();
 
-        self.sound = sound::Available::now(&service_dir);
+        self.sound = startup.sound;
         self.info.service_dir = Some(service_dir);
         // Screenshots and app logs always live outside the isolated home, so
         // retention.artifacts alone decides whether they survive.
@@ -827,6 +827,7 @@ fn session_vars(mut vars: Vars, info: &RunningInfo) -> Vars {
 #[derive(Debug)]
 struct Startup {
     dbus_address: String,
+    sound: sound::Available,
     ready: bool,
     /// Every other line, bounded: `FAILED`, `WARN: ...` and stray output.
     tail: String,
@@ -837,6 +838,7 @@ struct Startup {
 struct Handshake {
     pending: Vec<u8>,
     dbus_address: String,
+    sound: sound::Available,
     ready: bool,
     failed: bool,
     tail: Vec<u8>,
@@ -856,6 +858,8 @@ impl Handshake {
     fn line(&mut self, line: &str) {
         if let Some(address) = line.strip_prefix("DBUS_SESSION_BUS_ADDRESS=") {
             self.dbus_address = address.to_owned();
+        } else if let Some(sound) = sound::Available::parse(line) {
+            self.sound = sound;
         } else if line == "READY" {
             self.ready = true;
         } else if !line.is_empty() {
@@ -883,6 +887,7 @@ impl Handshake {
         }
         Startup {
             dbus_address: self.dbus_address,
+            sound: self.sound,
             ready: self.ready,
             tail: String::from_utf8_lossy(&self.tail).trim().to_owned(),
         }

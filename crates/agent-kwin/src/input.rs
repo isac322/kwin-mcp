@@ -8,8 +8,7 @@ use crate::clipboard::{self, MAX_COPY_BYTES, PasteEvent, PasteHelper, READY_BUDG
 use crate::eis::{EisClient, InputClient, Role};
 use crate::error::{Error, Result};
 use crate::keymap::{
-    ALTGR_KEYCODE, Chord, Press, SHIFT_KEYCODE, modifier_keycodes, text_needs_layout, text_strokes,
-    us_stroke,
+    Chord, Press, SHIFT_KEYCODE, modifier_keycodes, text_needs_layout, text_strokes, us_stroke,
 };
 use crate::layout::Layout;
 use crate::models::{HeldInput, MouseButtonName, RouteKind, TypeRoute};
@@ -116,10 +115,13 @@ fn button_names(buttons: &[MouseButtonName]) -> String {
     buttons.iter().map(|button| button.as_str()).collect::<Vec<_>>().join(", ")
 }
 
-/// The names of held keys. One character may hold several keys, all under its name.
-fn key_names(keys: &[Press]) -> Vec<String> {
-    let mut names: Vec<String> = keys.iter().map(|key| key.name.clone()).collect();
-    names.dedup();
+/// The names of `keys`, some or all of the `held` ones. A symbol may hold several keys, all under
+/// its name.
+fn key_names(keys: &[Press], held: &[Press]) -> Vec<String> {
+    let mut names = Vec::new();
+    for key in keys {
+        add_missing(&mut names, &[key.name(held)]);
+    }
     names
 }
 
@@ -131,10 +133,10 @@ fn is_are(count: usize) -> &'static str {
     if count == 1 { "is" } else { "are" }
 }
 
-fn add_missing<T: Copy + PartialEq>(set: &mut Vec<T>, items: &[T]) {
+fn add_missing<T: Clone + PartialEq>(set: &mut Vec<T>, items: &[T]) {
     for item in items {
         if !set.contains(item) {
-            set.push(*item);
+            set.push(item.clone());
         }
     }
 }
@@ -241,7 +243,7 @@ impl InputBackend {
     pub fn held(&self) -> HeldInput {
         HeldInput {
             buttons: self.held_buttons.iter().map(|button| button.as_str().to_owned()).collect(),
-            keys: key_names(&self.held_keys),
+            keys: key_names(&self.held_keys, &self.held_keys),
         }
     }
 
@@ -281,8 +283,8 @@ impl InputBackend {
         if lost.contains(&Role::Keyboard) && !self.held_keys.is_empty() {
             let keycodes: Vec<u32> = self.held_keys.iter().map(|key| key.code).collect();
             add_missing(&mut self.replaced_keys, &keycodes);
-            let names = key_names(&self.held_keys).join(", ");
-            let (verb, them) = if key_names(&self.held_keys).len() == 1 {
+            let names = key_names(&self.held_keys, &self.held_keys).join(", ");
+            let (verb, them) = if key_names(&self.held_keys, &self.held_keys).len() == 1 {
                 ("stays", "it as a modifier")
             } else {
                 ("stay", "them as modifiers")
@@ -342,7 +344,7 @@ impl InputBackend {
             }));
         }
         if !held_keys.is_empty() {
-            let names = key_names(&held_keys);
+            let names = key_names(&held_keys, &self.held_keys);
             let verb = is_are(names.len());
             clauses.push(format!("{} {verb} held by keyboard_hold", names.join(", ")));
             let chord = names.join("+");
@@ -645,28 +647,26 @@ impl InputBackend {
         })
     }
 
-    /// Refuse a character press that a modifier held for another key would change.
+    /// Refuse a key press that a modifier held for another key would change.
     ///
-    /// A held shift is part of the US spelling (`1` then types `!`), so it only gets in the way of
-    /// a symbol this layout has elsewhere.
+    /// A shift the caller holds by name is meant for the next keys (`1` then types `!`), so it
+    /// only gets in the way of a symbol this layout has elsewhere. A modifier held as part of a
+    /// character is not.
     fn check_level(&self, tool: &str, keycodes: &[u32], moved_symbol: bool) -> Result<()> {
-        let mut unwanted = Vec::new();
-        if !keycodes.contains(&ALTGR_KEYCODE) {
-            unwanted.push(ALTGR_KEYCODE);
-        }
-        if moved_symbol && !keycodes.contains(&SHIFT_KEYCODE) {
-            unwanted.push(SHIFT_KEYCODE);
-        }
+        let unwanted: Vec<u32> = self
+            .held_keys
+            .iter()
+            .filter(|key| key.is_implied() || (moved_symbol && key.code == SHIFT_KEYCODE))
+            .map(|key| key.code)
+            .filter(|code| !keycodes.contains(code))
+            .collect();
         self.check_not_held(tool, &[], &unwanted)
     }
 
     /// The keys of `chord` on the current layout. Fails when the layout has no reliable key for
     /// it, before anything is sent.
     fn resolve(&mut self, tool: &str, chord: &Chord) -> Result<Vec<Press>> {
-        if !chord.needs_layout() {
-            return chord.presses(&Layout::Us, false);
-        }
-        let layout = self.client.layout()?;
+        let layout = if chord.needs_layout() { self.client.layout()? } else { Layout::Us };
         let in_shortcut = self.held_keys.iter().any(|key| SHORTCUT_MODIFIERS.contains(&key.code));
         let presses = chord.presses(&layout, in_shortcut)?;
         self.check_level(tool, &keycodes(&presses), chord.is_moved_symbol(&layout))?;
@@ -758,8 +758,8 @@ impl InputBackend {
     /// any key was newly pressed.
     pub fn keyboard_key_down(&mut self, chord: &str) -> Result<bool> {
         let chord = Chord::parse(chord)?;
-        // Held keys may have been pressed on another layout, so ask for them by name first.
-        if chord.held_keycodes(&self.held_keys).1 {
+        // Held keys may have been pressed on another layout, so look for the chord there first.
+        if chord.is_held(&self.held_keys) {
             return Ok(false);
         }
         let mut changed = false;
@@ -782,25 +782,19 @@ impl InputBackend {
     /// and a key leaves the held set only once its release was sent.
     pub fn keyboard_key_up(&mut self, chord: &str) -> Result<bool> {
         let chord = Chord::parse(chord)?;
-        let (mut keycodes, complete) = chord.held_keycodes(&self.held_keys);
-        if !complete {
-            let layout = if chord.needs_layout() { self.client.layout() } else { Ok(Layout::Us) };
-            match layout.and_then(|layout| chord.presses(&layout, false)) {
-                Ok(presses) => {
-                    let held = std::mem::take(&mut keycodes);
-                    for press in presses {
-                        let named = self.held_keys.iter().filter(|key| key.name == press.name);
-                        let pressed: Vec<u32> = named.map(|key| key.code).collect();
-                        let current = [press.code];
-                        let codes = if pressed.is_empty() { &current } else { &pressed[..] };
-                        add_missing(&mut keycodes, codes);
-                    }
-                    add_missing(&mut keycodes, &held);
+        let keycodes = match chord.held_release(&self.held_keys) {
+            Some(keycodes) => keycodes,
+            None => {
+                let layout = self.client.layout();
+                match layout.and_then(|layout| chord.unheld_release(&layout, &self.held_keys)) {
+                    Ok(keycodes) => keycodes,
+                    Err(error) => match chord.held_modifiers(&self.held_keys) {
+                        modifiers if modifiers.is_empty() => return Err(error),
+                        modifiers => modifiers,
+                    },
                 }
-                Err(error) if keycodes.is_empty() => return Err(error),
-                Err(_) => {}
             }
-        }
+        };
         let was_held = self.held_keys.iter().any(|key| keycodes.contains(&key.code));
         for keycode in keycodes.into_iter().rev() {
             self.release_key(keycode)?;
@@ -843,13 +837,17 @@ impl InputBackend {
         Ok(Some(TypeRoute { kind: RouteKind::Paste, chord: Some(chord.to_owned()) }))
     }
 
-    /// `chord`, or the paste chord without a letter when the keyboard layout has no usable V key.
+    /// `chord`, or the paste chord without a letter when no V key can be found for it.
     ///
-    /// Terminals paste the primary selection on Shift+Insert, so for them the refusal stands.
+    /// Terminals paste the primary selection on Shift+Insert, so for them the refusal stands. Held
+    /// keys that change the chord are not looked at here: they refuse either chord.
     fn reachable_paste_chord(&mut self, chord: &'static str) -> Result<&'static str> {
-        match self.resolve("keyboard_type", &Chord::parse(chord)?) {
+        let parsed = Chord::parse(chord)?;
+        match self.client.layout().and_then(|layout| parsed.presses(&layout, false)) {
             Ok(_) => Ok(chord),
-            Err(_) if chord == PASTE_CHORD => Ok(LETTERLESS_PASTE_CHORD),
+            Err(_) if chord == PASTE_CHORD && !self.client.disconnected() => {
+                Ok(LETTERLESS_PASTE_CHORD)
+            }
             Err(error) => Err(error),
         }
     }
@@ -1426,6 +1424,119 @@ mod tests {
         fake.state().layout = Layout::Desktop { keymap: no_latin, group: 0 };
         assert_eq!(backend.reachable_paste_chord("ctrl+v"), Ok("shift+insert"));
         assert!(backend.reachable_paste_chord("ctrl+shift+v").is_err());
+    }
+
+    // Keys of the German layout: `/` is shift+7, `?` is shift+ß and `@` is AltGr+Q.
+    const DE_SLASH: u32 = 8;
+    const DE_QUESTION: u32 = 12;
+    const DE_AT: u32 = 16;
+
+    fn setup_german() -> (InputBackend, FakeClient) {
+        let key = |code, shift, altgr| Stroke { code, shift, altgr };
+        let strokes = vec![
+            ('z', key(21, false, false)),
+            ('v', key(47, false, false)),
+            ('/', key(DE_SLASH, true, false)),
+            ('?', key(DE_QUESTION, true, false)),
+            ('@', key(DE_AT, false, true)),
+        ];
+        let (backend, fake) = setup();
+        let keymap = Arc::new(Keymap::from_strokes(vec![("German", strokes)]));
+        fake.state().layout = Layout::Desktop { keymap, group: 0 };
+        (backend, fake)
+    }
+
+    #[test]
+    fn a_modifier_held_for_a_character_refuses_other_chords() {
+        for symbol in ["/", "@"] {
+            let (mut backend, fake) = setup_german();
+            backend.keyboard_key_down(symbol).unwrap();
+            fake.take();
+            for chord in ["ctrl+z", "z", "ctrl+Return"] {
+                let error = refusal(backend.keyboard_key("keyboard_press", chord));
+                let remedy = format!("keyboard_hold(phase='release', keys='{symbol}')");
+                assert!(error.contains(&remedy), "{symbol}, {chord}: {error}");
+            }
+            assert!(refusal(backend.keyboard_type("z")).contains("held by keyboard_hold"));
+            assert!(
+                refusal(backend.keyboard_key_down("ctrl+z").map(drop))
+                    .contains("held by keyboard_hold")
+            );
+            assert!(fake.take().is_empty(), "{symbol}");
+        }
+        // The caller knows about a shift held by name: ctrl+z becomes ctrl+shift+z.
+        let (mut backend, fake) = setup_german();
+        backend.keyboard_key_down("shift").unwrap();
+        fake.take();
+        assert_eq!(backend.keyboard_key("keyboard_press", "ctrl+z"), Ok(()));
+        assert_eq!(fake.take().len(), 4);
+    }
+
+    #[test]
+    fn symbols_that_share_a_modifier_are_held_apart() {
+        let slash = Key(DE_SLASH, false);
+        let question = Key(DE_QUESTION, false);
+        let shift = Key(SHIFT, false);
+        for (first, second, up) in
+            [("?", "/", [question, slash, shift]), ("/", "?", [slash, question, shift])]
+        {
+            for (released, kept, expected) in
+                [(first, second, [up[0], up[1], shift]), (second, first, [up[1], up[0], shift])]
+            {
+                let (mut backend, fake) = setup_german();
+                assert_eq!(backend.keyboard_key_down(first), Ok(true));
+                assert_eq!(backend.keyboard_key_down(second), Ok(true));
+                assert_eq!(backend.held(), held(&[], &[first, second]));
+                assert_eq!(fake.take().len(), 3);
+                assert_eq!(backend.keyboard_key_up(released), Ok(true));
+                assert_eq!(backend.held(), held(&[], &[kept]));
+                assert_eq!(backend.keyboard_key_up(kept), Ok(true));
+                assert_eq!(fake.take(), expected, "{first}, {second}: {released} first");
+                assert!(backend.held().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn releasing_a_symbol_that_is_not_held_keeps_the_shift_of_another() {
+        let (mut backend, fake) = setup_german();
+        backend.keyboard_key_down("?").unwrap();
+        fake.take();
+        assert_eq!(backend.keyboard_key_up("/"), Ok(false));
+        assert_eq!(fake.take(), [Key(DE_SLASH, false)]);
+        assert_eq!(backend.held(), held(&[], &["?"]));
+    }
+
+    #[test]
+    fn a_symbol_held_as_shift_and_key_is_released_as_their_chord() {
+        let (mut backend, fake) = setup_desktop(0);
+        backend.keyboard_key_down("shift").unwrap();
+        backend.keyboard_key_down("/").unwrap();
+        fake.take();
+        fake.state().layout = desktop(1);
+        assert_eq!(backend.keyboard_key_up("shift+/"), Ok(true));
+        assert_eq!(fake.take(), [Key(53, false), Key(SHIFT, false)]);
+        assert!(backend.held().is_empty());
+    }
+
+    #[test]
+    fn a_held_key_does_not_change_the_paste_chord() {
+        let (mut backend, fake) = setup_german();
+        backend.keyboard_key_down("@").unwrap();
+        fake.take();
+        let mut chords = Vec::new();
+        let refused = backend.keyboard_type_unicode(
+            "한글",
+            &session_without_compositor(),
+            &mut || Some("org.kde.kwrite".to_owned()),
+            &mut |backend, chord| {
+                chords.push(chord.to_owned());
+                backend.check_chord("keyboard_type", chord)
+            },
+        );
+        assert!(refusal(refused.map(drop)).contains("@ is held by keyboard_hold"));
+        assert_eq!(chords, ["ctrl+v"]);
+        assert!(fake.take().is_empty());
     }
 
     #[test]

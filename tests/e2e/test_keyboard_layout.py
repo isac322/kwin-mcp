@@ -197,6 +197,34 @@ def test_input_follows_a_layout_switch(
 
 
 @pytest.mark.qa("QA-INP-074")
+def test_held_symbols_keep_their_hidden_modifiers_to_themselves(
+    engine: AutomationEngine, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """German types / with shift+7, ? with shift+ß and @ with AltGr+Q."""
+    with _desktop(monkeypatch, tmp_path, "de") as live:
+        _connect(engine, live)
+        probe = launch_probe(engine, tmp_path)
+
+        engine.keyboard_hold("press", "/")
+        # KWin would see ctrl+shift+z.
+        error = _refused(probe, lambda: engine.keyboard_press("ctrl+z"))
+        assert "keyboard_hold(phase='release', keys='/')" in error, error
+        assert engine.keyboard_hold("press", "?").held == HeldInput(keys=["/", "?"])
+        assert engine.keyboard_hold("release", "/").held == HeldInput(keys=["?"])
+        events = _key_events(probe, lambda: engine.keyboard_hold("release", "?"))
+        assert [(kind, code) for kind, _, code in events] == [
+            ("key_release", 12 + _X),
+            ("key_release", 42 + _X),
+        ]
+        assert _pressed(probe, "ctrl+z") == ["Control_L", "z"]
+
+        engine.keyboard_hold("press", "@")
+        error = _refused(probe, lambda: engine.keyboard_type("é", method="unicode"))
+        assert "@ is held by keyboard_hold" in error, error
+        assert engine.keyboard_hold("release", "@").held == HeldInput()
+
+
+@pytest.mark.qa("QA-INP-074")
 def test_a_layout_switch_while_typing_stops_the_rest(
     engine: AutomationEngine, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

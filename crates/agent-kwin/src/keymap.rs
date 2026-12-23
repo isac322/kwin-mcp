@@ -103,6 +103,14 @@ fn us_shifted(character: char) -> Option<char> {
     })
 }
 
+/// The character on the US key of `character` without shift: `/` for `?`.
+fn us_unshifted(character: char) -> Option<char> {
+    QWERTY_ROWS.iter().find_map(|(plain, shifted, _)| {
+        let index = shifted.chars().position(|known| known == character)?;
+        plain.chars().nth(index)
+    })
+}
+
 /// Reject text `keyboard_type` cannot type on any layout, before a session is needed. The error
 /// names every such character.
 pub fn check_typeable(text: &str) -> Result<()> {
@@ -169,16 +177,66 @@ pub fn key_name(keycode: u32) -> String {
         .map_or_else(|| format!("keycode {keycode}"), String::from)
 }
 
-/// A key to press, with the name `keyboard_hold` reports and releases it by.
+/// A key to press, and what it is pressed for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Press {
     pub code: u32,
-    pub name: String,
+    role: Role,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// A modifier or another key the caller named.
+    Named,
+    /// A modifier the layout needs for a character; the caller did not name it.
+    Implied,
+    /// The key of a character of the chord.
+    Character {
+        character: char,
+        /// The modifiers that go up with it: all that a symbol needs, but not the shift the caller
+        /// named for a letter.
+        modifiers: &'static [u32],
+        /// Whether a US keyboard has the character on the same keys.
+        as_on_us: bool,
+    },
 }
 
 impl Press {
     fn named(code: u32) -> Self {
-        Self { code, name: key_name(code) }
+        Self { code, role: Role::Named }
+    }
+
+    pub fn is_implied(&self) -> bool {
+        self.role == Role::Implied
+    }
+
+    fn is_for(&self, wanted: char) -> bool {
+        matches!(self.role, Role::Character { character, .. } if character == wanted)
+    }
+
+    fn needs(&self, modifier: u32) -> bool {
+        matches!(self.role, Role::Character { modifiers, .. } if modifiers.contains(&modifier))
+    }
+
+    /// The name `keyboard_hold` reports and releases the key by, given every held key.
+    ///
+    /// Keys go by their US names. A symbol that US has on other keys names all the keys it needs.
+    pub fn name(&self, held: &[Self]) -> String {
+        match self.role {
+            Role::Named => key_name(self.code),
+            Role::Implied => held
+                .iter()
+                .find(|press| press.needs(self.code))
+                .filter(|press| !matches!(press.role, Role::Character { as_on_us: true, .. }))
+                .map_or_else(|| key_name(self.code), |press| press.name(held)),
+            Role::Character { character, as_on_us, .. } => {
+                if as_on_us && !character.is_ascii_alphabetic() {
+                    key_name(self.code)
+                } else {
+                    character_name(character)
+                }
+            }
+        }
     }
 }
 
@@ -267,7 +325,8 @@ impl<'a> Chord<'a> {
                     layout.name()
                 ))
             })?;
-            presses.push(Press { code, name: character_name(character) });
+            let role = Role::Character { character, modifiers: &[], as_on_us: false };
+            presses.push(Press { code, role });
             return Ok(presses);
         }
 
@@ -281,24 +340,20 @@ impl<'a> Chord<'a> {
                 repr_str(&typed.to_string())
             ))
         })?;
-        // The modifiers of the layout replace the shift of the US spelling. Where they differ,
-        // only the character itself names the keys.
-        let spelled = us_stroke(typed).filter(|us| us.modifiers() == stroke.modifiers());
-        let name = spelled.map_or_else(|| character_name(character), |us| key_name(us.code));
+        // The modifiers of the layout replace the shift of the US spelling.
         presses.retain(|press| press.code != SHIFT_KEYCODE || stroke.shift);
         for code in stroke.modifiers().iter().copied() {
             if !presses.iter().any(|press| press.code == code) {
-                presses.push(Press::named(code));
+                presses.push(Press { code, role: Role::Implied });
             }
         }
-        if spelled.is_none() {
-            for press in &mut presses {
-                if stroke.modifiers().contains(&press.code) {
-                    press.name.clone_from(&name);
-                }
-            }
-        }
-        presses.push(Press { code: stroke.code, name });
+        let own_shift = stroke.shift && !(is_letter && shift);
+        let role = Role::Character {
+            character,
+            modifiers: Stroke { shift: own_shift, ..stroke }.modifiers(),
+            as_on_us: us_stroke(typed) == Some(stroke),
+        };
+        presses.push(Press { code: stroke.code, role });
         Ok(presses)
     }
 
@@ -308,38 +363,75 @@ impl<'a> Chord<'a> {
             if !character.is_ascii_alphabetic() && layout.stroke(character) != us_stroke(character))
     }
 
-    /// The keycodes `held` keys were pressed with for this chord, and whether they are all of it.
-    ///
-    /// The layout may have changed since, so the held names decide, not the current keys.
-    pub fn held_keycodes(&self, held: &[Press]) -> (Vec<u32>, bool) {
-        let mut names: Vec<String> = self.modifiers.iter().copied().map(key_name).collect();
-        match self.main {
-            MainKey::Modifier => {}
-            MainKey::Named(code) => names.push(key_name(code)),
-            MainKey::Character(character) => {
-                let own = character_name(character);
-                match us_stroke(character).filter(|us| us.shift) {
-                    None => names.push(own),
-                    Some(us) => {
-                        // The chord may spell the shift out; it belongs to the symbol.
-                        names.retain(|name| *name != key_name(SHIFT_KEYCODE));
-                        if held.iter().any(|press| press.name == own) {
-                            names.push(own);
-                        } else {
-                            names.extend([key_name(SHIFT_KEYCODE), key_name(us.code)]);
-                        }
-                    }
-                }
+    /// Whether every key of the chord is in `held`, on whatever layout it was pressed.
+    pub fn is_held(&self, held: &[Press]) -> bool {
+        self.held_release(held)
+            .is_some_and(|codes| codes.iter().all(|code| held.iter().any(|key| key.code == *code)))
+    }
+
+    /// The keycodes that release this chord, main key last: those its character was pressed with,
+    /// since the layout may have changed. `None` when its character is not held.
+    pub fn held_release(&self, held: &[Press]) -> Option<Vec<u32>> {
+        let MainKey::Character(character) = self.main else {
+            let mut codes = self.modifiers.clone();
+            if let MainKey::Named(code) = self.main {
+                codes.push(code);
             }
+            return Some(codes);
+        };
+        if let Some(main) = held.iter().find(|press| press.is_for(character)) {
+            return Some(self.release_of(main, held));
         }
-        let mut complete = true;
-        let mut keycodes = Vec::new();
-        for name in names {
-            let before = keycodes.len();
-            keycodes.extend(held.iter().filter(|press| press.name == name).map(|press| press.code));
-            complete &= keycodes.len() > before;
+        // `shift` and `/` held one after the other make up `shift+/`.
+        let base = us_unshifted(character)?;
+        let main = held.iter().find(|press| press.is_for(base))?;
+        let shift = Press::named(SHIFT_KEYCODE);
+        if !self.modifiers.contains(&SHIFT_KEYCODE) || !held.contains(&shift) {
+            return None;
         }
-        (keycodes, complete)
+        let mut codes = self.release_of(main, held);
+        if !codes.contains(&SHIFT_KEYCODE) {
+            codes.insert(0, SHIFT_KEYCODE);
+        }
+        Some(codes)
+    }
+
+    fn release_of(&self, main: &Press, held: &[Press]) -> Vec<u32> {
+        let needed_by_others =
+            |code: u32| held.iter().any(|press| press.role != main.role && press.needs(code));
+        // The shift in the spelling of a symbol belongs to the symbol.
+        let own = self.named_modifiers().filter(|code| !main.needs(*code));
+        let shared = [SHIFT_KEYCODE, ALTGR_KEYCODE].into_iter();
+        let shared = shared.filter(|code| main.needs(*code) && !needed_by_others(*code));
+        own.chain(shared).chain([main.code]).collect()
+    }
+
+    /// The modifiers the chord names, without the shift that spells a symbol.
+    fn named_modifiers(&self) -> impl Iterator<Item = u32> {
+        let is_symbol = matches!(self.main, MainKey::Character(character)
+            if !character.is_ascii_alphabetic());
+        self.modifiers.iter().copied().filter(move |code| !(is_symbol && *code == SHIFT_KEYCODE))
+    }
+
+    /// The keycodes that release this chord on `layout` although its character is not held.
+    ///
+    /// A key that is down for another character stays out of it.
+    pub fn unheld_release(&self, layout: &Layout, held: &[Press]) -> Result<Vec<u32>> {
+        let presses = self.presses(layout, false)?;
+        let free = |press: &Press| match press.role {
+            Role::Named => true,
+            Role::Implied => !held.iter().any(|key| key.needs(press.code)),
+            Role::Character { .. } => held
+                .iter()
+                .find(|key| key.code == press.code)
+                .is_none_or(|key| key.name(held) == press.name(&presses)),
+        };
+        Ok(presses.iter().filter(|press| free(press)).map(|press| press.code).collect())
+    }
+
+    /// The keycodes of the named modifiers in `held`.
+    pub fn held_modifiers(&self, held: &[Press]) -> Vec<u32> {
+        self.named_modifiers().filter(|code| held.iter().any(|key| key.code == *code)).collect()
     }
 }
 
@@ -397,44 +489,52 @@ mod tests {
     #[test]
     fn a_chord_follows_the_characters_of_the_layout() {
         let altgr = ALTGR_KEYCODE;
-        let cases: [(&str, &[(u32, &str)]); 9] = [
+        let cases: [(&str, &[(u32, &str)]); 10] = [
             ("ctrl+z", &[(CTRL, "ctrl"), (21, "z")]),
             ("ctrl+shift+z", &[(CTRL, "ctrl"), (SHIFT, "shift"), (21, "z")]),
             ("shift+z", &[(SHIFT, "shift"), (21, "z")]),
-            // `?` is on another key but also needs shift there, so it keeps its US spelling.
-            ("shift+/", &[(SHIFT, "shift"), (12, "/")]),
-            ("ctrl+?", &[(CTRL, "ctrl"), (SHIFT, "shift"), (12, "/")]),
-            // Other modifiers than on US: the character names every key it needs.
+            // A symbol on other keys than on US names every key it needs.
+            ("?", &[(SHIFT, "?"), (12, "?")]),
+            ("ctrl+?", &[(CTRL, "ctrl"), (SHIFT, "?"), (12, "?")]),
             ("/", &[(SHIFT, "/"), (8, "/")]),
             ("shift+2", &[(altgr, "@"), (16, "@")]),
+            // A shift in the chord is a named key.
+            ("shift+/", &[(SHIFT, "shift"), (12, "?")]),
             ("ctrl+plus", &[(CTRL, "ctrl"), (27, "plus")]),
             ("shift+Return", &[(SHIFT, "shift"), (28, "return")]),
         ];
         for (chord, expected) in cases {
             let presses = german_presses(chord);
             let presses: Vec<_> =
-                presses.iter().map(|press| (press.code, press.name.as_str())).collect();
+                presses.iter().map(|press| (press.code, press.name(&presses))).collect();
+            let expected: Vec<_> =
+                expected.iter().map(|(code, name)| (*code, (*name).to_owned())).collect();
             assert_eq!(presses, expected, "{chord}");
         }
     }
 
     #[test]
     fn held_keys_are_found_by_any_spelling_of_their_chord() {
-        for (pressed, released, complete) in [
-            ("@", "shift+2", true),
-            ("shift+2", "@", true),
-            ("/", "/", true),
-            ("?", "shift+/", true),
-            ("shift+/", "?", true),
-            ("plus", "shift+=", true),
-            ("ctrl+z", "ctrl+z", true),
-            ("ctrl+z", "ctrl+shift+z", false),
-            ("ctrl", "ctrl+z", false),
+        for (pressed, released) in [
+            ("@", "shift+2"),
+            ("shift+2", "@"),
+            ("/", "/"),
+            ("?", "shift+/"),
+            ("shift+/", "?"),
+            ("plus", "shift+="),
+            ("ctrl+z", "ctrl+z"),
         ] {
             let held = german_presses(pressed);
             let codes: Vec<u32> = held.iter().map(|press| press.code).collect();
-            let found = Chord::parse(released).unwrap().held_keycodes(&held);
-            assert_eq!(found, (codes, complete), "{pressed} released as {released}");
+            let chord = Chord::parse(released).unwrap();
+            assert_eq!(chord.held_release(&held), Some(codes), "{pressed} released as {released}");
+            assert!(chord.is_held(&held), "{pressed} held as {released}");
+        }
+        for (pressed, other) in
+            [("ctrl+z", "ctrl+shift+z"), ("ctrl", "ctrl+z"), ("?", "/"), ("shift+/", "/")]
+        {
+            let held = german_presses(pressed);
+            assert!(!Chord::parse(other).unwrap().is_held(&held), "{pressed} held as {other}");
         }
     }
 

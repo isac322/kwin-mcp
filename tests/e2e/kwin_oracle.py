@@ -104,7 +104,8 @@ def scripting(method, params, reply):
     return conn.call_sync(
         "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", method, params,
         None if reply is None else GLib.VariantType.new(reply),
-        Gio.DBusCallFlags.NONE, 5000, None,
+        # KWin can be busy for seconds on a loaded runner while an application starts.
+        Gio.DBusCallFlags.NONE, 20000, None,
     )
 
 

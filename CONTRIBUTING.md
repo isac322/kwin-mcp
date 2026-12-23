@@ -231,7 +231,7 @@ See `docker/README.md` for backend details and test-by-test coverage.
 Python package stays the published product, so a change to a tool's name, arguments or results must
 be made in both. See the [crate README](crates/kwin-pilot/README.md) for requirements and usage.
 
-Building needs Rust 1.88 or later and a C linker. Run these from the crate directory; the unit
+Building needs Rust 1.89 or later and a C linker. Run these from the crate directory; the unit
 tests need no KWin, but some start a private `dbus-daemon`:
 
 ```bash

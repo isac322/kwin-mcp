@@ -2,7 +2,7 @@
 name = "kwin-pilot"
 version = "2.0.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 description = "MCP server and CLI for Linux desktop GUI automation on KDE Plasma 6 Wayland"
 license = "MIT"
 repository = "https://github.com/isac322/kwin-mcp"

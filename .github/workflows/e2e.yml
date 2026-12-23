@@ -461,7 +461,9 @@ jobs:
 
       - name: Require every excluded test to exist
         if: matrix.shard == 1
+        shell: bash
         run: |
+          set -o pipefail
           docker run --rm --env KWIN_MCP_ARTIFACT_DIR= --env KWIN_PILOT_CHECK_EXCLUDED=1 \
             kwin-pilot-e2e /app/crates/kwin-pilot/parity/run-e2e.sh --collect-only -q | tail -n 3
 

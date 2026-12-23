@@ -38,3 +38,9 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+
+      - name: Build with the minimum Rust version of Cargo.toml
+        run: |
+          minimum=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+          rustup toolchain install "$minimum" --profile minimal
+          cargo "+$minimum" check --locked

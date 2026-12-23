@@ -71,7 +71,7 @@ sudo zypper install spectacle  # optional
 
 ## Installation
 
-Building needs Rust 1.88 or later (use [rustup](https://rustup.rs/) if your distribution ships an older one) and a C linker such as the one in `gcc`.
+Building needs Rust 1.89 or later (use [rustup](https://rustup.rs/) if your distribution ships an older one) and a C linker such as the one in `gcc`.
 
 ```bash
 git clone https://github.com/isac322/kwin-mcp.git

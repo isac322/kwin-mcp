@@ -660,7 +660,7 @@ uv run kwin-mcp
 
 `kwin-pilot` is a Rust rewrite of kwin-mcp: one native binary with the same tools, an MCP server (`kwin-pilot mcp`), a REPL (`kwin-pilot repl`) and one-shot shell commands that share a session (`kwin-pilot session start`, `kwin-pilot pointer click 100,200`). It needs no Python, `wl-clipboard`, `wtype` or `wayland-utils`.
 
-It is a preview and is not released. This package, `kwin-mcp`, remains the published version. To try the rewrite, build it from a checkout with Rust 1.88 or later:
+It is a preview and is not released. This package, `kwin-mcp`, remains the published version. To try the rewrite, build it from a checkout with Rust 1.89 or later:
 
 ```bash
 cargo install --path crates/kwin-pilot

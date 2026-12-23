@@ -128,21 +128,29 @@ pub fn key_name(keycode: u32) -> String {
         .map_or_else(|| format!("keycode {keycode}"), String::from)
 }
 
-fn key_code(name: &str) -> Option<u32> {
-    lookup(&SPECIAL_KEYS, &name.to_lowercase()).or_else(|| {
-        let mut characters = name.chars();
-        match (characters.next(), characters.next()) {
-            (Some(character), None) => char_key(character).map(|(code, _)| code),
-            _ => None,
-        }
-    })
+/// The keycode of a main key, and whether it needs shift. Letters ignore case like every other
+/// name: `A` is the `a` key.
+fn key_code(name: &str) -> Option<(u32, bool)> {
+    let lower = name.to_lowercase();
+    if let Some(code) = lookup(&SPECIAL_KEYS, &lower) {
+        return Some((code, false));
+    }
+    // `+` separates names, so the character has a name of its own.
+    if lower == "plus" {
+        return char_key('+');
+    }
+    let mut characters = lower.chars();
+    match (characters.next(), characters.next()) {
+        (Some(character), None) => char_key(character),
+        _ => None,
+    }
 }
 
 /// Parse a KeyChord into keycodes: modifiers in chord order, then the main key.
 ///
 /// Names are `+`-joined and case-insensitive. A chord of modifiers only uses its last modifier as
 /// the main key (`ctrl+shift`). When several non-modifier names are given, the last one is the
-/// main key.
+/// main key. A shifted symbol as the main key adds shift (`?` is `shift+/`).
 pub fn chord_keycodes(chord: &str) -> Result<Vec<u32>> {
     let mut keycodes = Vec::new();
     let mut main = None;
@@ -150,13 +158,18 @@ pub fn chord_keycodes(chord: &str) -> Result<Vec<u32>> {
         let name = part.trim();
         if let Some(modifier) = lookup(&MODIFIER_KEYS, &name.to_lowercase()) {
             keycodes.push(modifier);
-        } else if let Some(code) = key_code(name) {
-            main = Some(code);
+        } else if let Some(key) = key_code(name) {
+            main = Some(key);
         } else {
             return Err(Error::invalid(format!("Unknown key: {chord}")));
         }
     }
-    keycodes.extend(main);
+    if let Some((code, needs_shift)) = main {
+        if needs_shift && !keycodes.contains(&SHIFT_KEYCODE) {
+            keycodes.push(SHIFT_KEYCODE);
+        }
+        keycodes.push(code);
+    }
     Ok(keycodes)
 }
 
@@ -203,7 +216,7 @@ mod tests {
 
     #[test]
     fn chord_grammar() {
-        let cases: [(&str, &[u32]); 20] = [
+        let cases: [(&str, &[u32]); 28] = [
             ("ctrl+shift+t", &[CTRL, SHIFT, 20]),
             ("shift+ctrl+t", &[SHIFT, CTRL, 20]),
             ("alt+F4", &[ALT, 62]),
@@ -226,6 +239,16 @@ mod tests {
             ("ctrl+shift", &[CTRL, SHIFT]),
             // A modifier after the main key still goes first.
             ("a+shift", &[SHIFT, 30]),
+            // A shifted symbol adds shift once, after the modifiers of the chord.
+            ("?", &[SHIFT, 53]),
+            ("ctrl+?", &[CTRL, SHIFT, 53]),
+            ("shift+?", &[SHIFT, 53]),
+            ("plus", &[SHIFT, 13]),
+            ("ctrl+plus", &[CTRL, SHIFT, 13]),
+            // Letters ignore case, and only the main key counts.
+            ("A", &[30]),
+            ("?+a", &[30]),
+            ("a+?", &[SHIFT, 53]),
         ];
         for (chord, expected) in cases {
             assert_eq!(chord_keycodes(chord).as_deref(), Ok(expected), "{chord}");

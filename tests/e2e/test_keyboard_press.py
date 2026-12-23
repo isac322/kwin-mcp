@@ -122,8 +122,8 @@ def test_keychord_grammar_ctrl_shift_t(probe: Probe) -> None:
     ]
 
 
-# The 0.11 key map (F101): names are case-insensitive, aliases share a keycode,
-# a single character is its unshifted key, modifier-only chords press the
+# Names are case-insensitive (also letters: "A" is the a key), aliases share a
+# keycode, a shifted symbol presses shift once, modifier-only chords press the
 # modifier alone.
 _CHORDS: list[tuple[str, list[tuple[int, str]]]] = [
     ("Return", [(28 + _X, "Return")]),
@@ -136,7 +136,13 @@ _CHORDS: list[tuple[str, list[tuple[int, str]]]] = [
     ("meta", [SUPER]),
     ("super", [SUPER]),
     ("A", [(30 + _X, "a")]),
-    ("!", [(2 + _X, "1")]),
+    ("!", [SHIFT, (2 + _X, "exclam")]),
+    ("?", [SHIFT, (53 + _X, "question")]),
+    ("shift+?", [SHIFT, (53 + _X, "question")]),
+    ("ctrl+?", [CTRL, SHIFT, (53 + _X, "question")]),
+    ("ctrl+plus", [CTRL, SHIFT, (13 + _X, "plus")]),
+    ("?+a", [(30 + _X, "a")]),
+    ("/", [(53 + _X, "slash")]),
     ("a", [(30 + _X, "a")]),
     ("CTRL+Shift+T", [CTRL, SHIFT, (20 + _X, "T")]),
     ("shift", [SHIFT]),
@@ -145,7 +151,7 @@ _CHORDS: list[tuple[str, list[tuple[int, str]]]] = [
 
 @pytest.mark.qa("QA-INP-052")
 def test_return_tab_real_keys(probe: Probe) -> None:
-    """Every name reaches the probe as the 0.11 keysym; malformed chords press nothing."""
+    """Every name reaches the probe as its keysym; malformed chords press nothing."""
     for keys, expected in _CHORDS:
         result, events = _press(probe, keys)
         assert result.render() == f"Pressed: {keys}"

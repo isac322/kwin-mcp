@@ -1695,7 +1695,10 @@ auto = "e2e"
 check = "pytest"
 file = "tests/e2e/test_keyboard_hold.py"
 test = "test_press_shift_then_click_reports_shift_modifier"
-extra_tests = ["tests/e2e/test_keyboard_hold.py::test_release_reverse_order"]
+extra_tests = [
+    "tests/e2e/test_keyboard_hold.py::test_release_reverse_order",
+    "tests/e2e/test_keyboard_hold.py::test_hold_shifted_symbol_holds_shift_too",
+]
 slow = false
 
 [items."QA-INP-041"]

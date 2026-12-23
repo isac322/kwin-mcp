@@ -228,3 +228,15 @@ def test_invalid_key_in_hold_sends_nothing(probe: Probe) -> None:
     assert probe.settle(since=mark) == []
     assert probe.status("key_log:") == before
     assert probe.engine.session_info().held == HeldInput()
+
+
+@pytest.mark.qa("QA-INP-040")
+def test_hold_shifted_symbol_holds_shift_too(probe: Probe) -> None:
+    pressed, down = _hold(probe, "press", "?")
+    assert pressed.held == HeldInput(keys=["shift", "/"])
+    assert _keys(down) == [("key_press", "Shift_L"), ("key_press", "question")]
+
+    released, up = _hold(probe, "release", "?")
+    assert released.changed is True
+    assert released.held == HeldInput()
+    assert _keys(up) == [("key_release", "question"), ("key_release", "Shift_L")]

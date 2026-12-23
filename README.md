@@ -495,6 +495,7 @@ agent-kwin mcp                 agent-kwin <group> <verb>      agent-kwin repl
        |-- session_start (virtual) ----> supervisor process  (session.rs, supervisor.rs)
        |     |-- dbus-daemon (private session bus)
        |     |-- AT-SPI2 bus (D-Bus activated)
+       |     |-- PipeWire + WirePlumber + pipewire-pulse, null sink  (sound.rs)
        |     +-- kwin_wayland --virtual
        |-- session_connect (live) -----> existing KWin (real desktop / container)
        |-- app_launch / app_log -------> [your app] + log file, in its own process group
@@ -510,18 +511,23 @@ agent-kwin mcp                 agent-kwin <group> <verb>      agent-kwin repl
        +-- wayland_list ---------------> Wayland registry  (wayland_globals.rs)
 ```
 
-### Triple Isolation (+ Optional Home Isolation)
+### Session Isolation (+ Optional Home Isolation)
 
-kwin-mcp provides three layers of isolation from the host desktop:
+kwin-mcp provides four layers of isolation from the host desktop, and an optional fifth:
 
-1. **D-Bus isolation** -- A `dbus-daemon` of its own gives the session a private bus. The isolated session's services (KWin, AT-SPI2, portals) are invisible to the host.
+1. **D-Bus isolation** -- A `dbus-daemon` of its own gives the session a private bus. The isolated session's services (KWin, AT-SPI2, portals) are invisible to the host. The services this bus activates (portals, the permission store, gvfs, the accessibility bus) get a runtime directory of their own, and with `home="host"` a data directory of their own, so they neither take over the host's Flatpak document mount nor change its saved permissions.
 2. **Display isolation** -- `kwin_wayland --virtual` creates its own Wayland compositor with a virtual framebuffer. No windows appear on the host display.
 3. **Input isolation** -- Input events are injected through KWin's EIS interface into the isolated compositor only. The host desktop receives no input from kwin-mcp.
-4. **Home directory isolation** (optional) -- `session_start(home="isolated")` creates a temporary HOME directory with isolated XDG directories (`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`). Apps that follow the XDG base directories read and write these instead of host user settings (e.g. `~/.config/kdeglobals`), improving test reproducibility. `XDG_RUNTIME_DIR` is intentionally not isolated because the Wayland socket resides there.
+4. **Sound isolation** -- The session runs its own PipeWire, WirePlumber and pipewire-pulse with one silent output (`agent-kwin`). Apps play in real time without being heard, cannot change the host's volumes or listen to its sound or microphone, and what they play can be recorded from the `agent-kwin.monitor` source. See [Isolation scope](#isolation-scope).
+5. **Home directory isolation** (optional) -- `session_start(home="isolated")` creates a temporary HOME directory with isolated XDG directories (`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`). Apps that follow the XDG base directories read and write these instead of host user settings (e.g. `~/.config/kdeglobals`), improving test reproducibility. KWin and launched apps keep the host's `XDG_RUNTIME_DIR`: the Wayland socket resides there, and so do sockets that apps may need (`systemctl --user`, keyrings).
 
 #### Isolation scope
 
-These layers separate the session's bus, display, and input from the host desktop. They do not confine the processes: launched apps run as your user with your filesystem permissions and network access, and can still reach the original home directory by absolute path when `home="isolated"`. Run untrusted applications in a container or VM rather than relying on a virtual session.
+These layers separate the session's bus, display, input, and sound from the host desktop. They do not confine the processes: launched apps run as your user with your filesystem permissions and network access, and can still reach the original home directory by absolute path when `home="isolated"`. Run untrusted applications in a container or VM rather than relying on a virtual session.
+
+Services that the session's bus activates see neither files in the user's data directory (own `.desktop` files, MIME types) with `home="host"`, nor sockets in the host's runtime directory. A path below `$XDG_RUNTIME_DIR/gvfs` that an app is given for a remote file does not lead to the session's gvfs mount.
+
+The private sound server needs `pipewire`, `wireplumber` (0.5 or later) and `pipewire-pulse`, which a desktop with PipeWire already has. When one is missing, fails or dies, the session keeps running and `session_start` or `session_info` reports a warning. Apps then have no sound, and without PipeWire or WirePlumber no screencasts either; they never fall back to the host. To let one app use the host's sound on purpose, pass the host's server to `app_launch`, for example `env={"PULSE_SERVER": "unix:/run/user/1000/pulse/native"}` or `env={"PIPEWIRE_REMOTE": "/run/user/1000/pipewire-0"}`. Virtual sessions have no microphone or camera. Live sessions (`session_connect`) use the desktop's sound.
 
 ### Automatic Session Cleanup at Exit
 
@@ -531,7 +537,7 @@ The final stop runs on the same single thread as tool calls, serialized with any
 
 Directories that an app locked (such as Go's read-only module cache) are removed too. Cleanup never deletes through a mount: an isolated home with something mounted in it, such as `sshfs` or a bind mount, stays until you unmount it. `session_stop` names every temporary path it could not remove in `warnings`, with the reason and what to do, and the exit tries those once more.
 
-Known limits: `SIGKILL` runs no cleanup. The session's supervisor process, its private bus, KWin, the AT-SPI launcher and registry, and every launched app can remain running. The session's `/tmp/agent-kwin-config-*` (or `/tmp/agent-kwin-home-*`) directory leaks, and when `retention.artifacts=false`, its `/tmp/agent-kwin-screenshots-*` artifacts directory leaks too; remove the processes, sockets, and directories by hand. A later session does not clean up an earlier session's leftovers. The next session never reuses those directories and creates fresh ones. A descendant that leaves its launched process group (a double-fork or `setsid` daemon) escapes; and a process group whose leader was already reaped is left alone, because ownership can no longer be proven.
+Known limits: `SIGKILL` runs no cleanup. The session's supervisor process, its private bus, KWin, the AT-SPI launcher and registry, the sound server, and every launched app can remain running. The session's `/tmp/agent-kwin-config-*` (or `/tmp/agent-kwin-home-*`) directory leaks, and when `retention.artifacts=false`, its `/tmp/agent-kwin-screenshots-*` artifacts directory leaks too; remove the processes, sockets, and directories by hand. Before you remove the services' directory `$XDG_RUNTIME_DIR/wayland-agent-kwin-*.run`, unmount `doc` and `gvfs` in it (`fusermount3 -u -z PATH`): deleting through a live document portal deletes the shared files themselves. A later session does not clean up an earlier session's leftovers. The next session never reuses those directories and creates fresh ones. A descendant that leaves its launched process group (a double-fork or `setsid` daemon) escapes; and a process group whose leader was already reaped is left alone, because ownership can no longer be proven.
 
 ### Input Injection
 
@@ -597,6 +603,7 @@ Firefox, like other apps that check it, exposes an accessibility tree only while
 | **Qt Wayland plugin** | Needed by Qt apps such as KCalc to open windows |
 | **libxkbcommon** | Reads the keyboard layout of a live desktop. Every system with KWin has it; a container that only connects to a desktop may not |
 | **Spectacle** (optional) | Screenshot fallback when KWin's ScreenShot2 interface is unavailable |
+| **PipeWire** (optional) | `pipewire`, `wireplumber` 0.5+ and `pipewire-pulse`: the private sound server of a virtual session, also needed for screencasts in it |
 
 When `kwin_wayland`, `dbus-daemon`, `spectacle` or `libxkbcommon` is needed but missing, the error names the package to install.
 
@@ -612,6 +619,7 @@ A full Plasma desktop already has most of these packages; a minimal system or co
 ```bash
 sudo apt install kwin-wayland kwin-common qt6-wayland dbus-daemon at-spi2-core
 sudo apt install kde-spectacle  # optional
+sudo apt install pipewire wireplumber pipewire-pulse  # optional, sound in virtual sessions
 ```
 
 </details>
@@ -622,6 +630,7 @@ sudo apt install kde-spectacle  # optional
 ```bash
 sudo pacman -S kwin qt6-wayland dbus at-spi2-core
 sudo pacman -S spectacle  # optional
+sudo pacman -S pipewire pipewire-audio wireplumber pipewire-pulse  # optional, sound in virtual sessions
 ```
 
 </details>
@@ -632,6 +641,7 @@ sudo pacman -S spectacle  # optional
 ```bash
 sudo dnf install kwin qt6-qtwayland dbus-daemon at-spi2-core
 sudo dnf install spectacle  # optional
+sudo dnf install pipewire wireplumber pipewire-pulseaudio  # optional, sound in virtual sessions
 ```
 
 </details>
@@ -642,6 +652,7 @@ sudo dnf install spectacle  # optional
 ```bash
 sudo zypper install kwin6 qt6-wayland dbus-1-daemon at-spi2-core
 sudo zypper install spectacle  # optional
+sudo zypper install pipewire wireplumber pipewire-pulseaudio  # optional, sound in virtual sessions
 ```
 
 </details>

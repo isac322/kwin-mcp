@@ -297,7 +297,7 @@ def test_start_replaces_stale_socket_and_lock_files(
         assert info.wayland_socket in names
         assert (runtime_dir / info.wayland_socket).is_socket()
         assert engine.session_stop().render() == "Session stopped."
-        for suffix in ("", ".lock", ".bus", ".a11y"):
+        for suffix in ("", ".lock", ".bus", ".run"):
             assert not (runtime_dir / f"{info.wayland_socket}{suffix}").exists(), suffix
     finally:
         for path in stale:

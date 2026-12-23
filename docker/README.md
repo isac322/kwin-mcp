@@ -61,6 +61,7 @@ scripts/run-e2e-docker.sh
               |           +-- supervisor process
               |                 |-- dbus-daemon
               |                 |-- AT-SPI2 bus
+              |                 |-- PipeWire, WirePlumber, pipewire-pulse
               |                 +-- kwin_wayland --virtual
               |                       +-- KCalc, KWrite, Konsole, and test probes
               |
@@ -81,7 +82,7 @@ scripts/run-e2e-docker.sh
                                     (output scale set by kscreen-doctor)
 ```
 
-The compositors use Mesa llvmpipe software rendering. KWin 6.8 and later require `/dev/udmabuf` for the virtual software-render device. CI detects the installed KWin version and passes that host character device read/write, plus its matching host group for UID 1000, only to actual test containers that require it; quality and collect-only containers remain device-free. Local runs need equivalent access on KWin 6.8 and later. No `--privileged`, `--cap-add`, physical GPU, or `/dev/dri` passthrough is required. Legacy visual tests start Xvfb inside the container, so the host does not need an X server. Newer visual tests use the private virtual compositor because Xvfb does not provide the DRI3 support that KWin 6.8 needs for `--x11-display`.
+The compositors use Mesa llvmpipe software rendering. KWin 6.8 and later require `/dev/udmabuf` for the virtual software-render device. CI detects the installed KWin version and passes that host character device read/write, plus its matching host group for UID 1000, only to actual test containers that require it; quality and collect-only containers remain device-free. Local runs need equivalent access on KWin 6.8 and later. The portal isolation tests mount FUSE filesystems through the setuid `fusermount3` and need `--device=/dev/fuse --cap-add=SYS_ADMIN --security-opt=apparmor=unconfined`; `scripts/run-e2e-docker.sh` passes them when the host has `/dev/fuse`, CI always does, and without them these tests skip. The tests run as an unprivileged user either way. No `--privileged`, physical GPU, or `/dev/dri` passthrough is required. Legacy visual tests start Xvfb inside the container, so the host does not need an X server. Newer visual tests use the private virtual compositor because Xvfb does not provide the DRI3 support that KWin 6.8 needs for `--x11-display`.
 
 ## Commands
 
@@ -213,6 +214,8 @@ For each click-option case, including the held click, the input-option matrix ch
 | `test_held_input.py`, `test_eis_held_revalidation.py` | The held-input rule table (gestures refused on a held control, other controls allowed) and revalidation after an EIS disconnect or device replacement. |
 | `test_window_kinds.py` | Dialogs, popups and tooltips listed with `kind`; an `app_id` selector ambiguous while a menu is open; `kind: ["normal"]` disambiguates; ids and `active` reach every kind. |
 | `test_session_retention.py` | The artifacts × home retention matrix on start and connect, honored by the server-exit path; `artifacts=false` plus `SIGKILL` leaks the directory and the next session does not reuse it. |
+| `test_host_isolation.py` | Next to a stand-in host desktop: document portal, its mount and shared files, permission database, mounts that killed services leave, private directories for activated services only, settings changes between apps, two sessions. |
+| `test_session_sound.py` | Next to a stand-in host PipeWire: streams, volumes and saved state stay in the session; missing, failing, hanging and dying servers leave silence and one warning; screencast through the real portal. |
 | `test_session_processes.py` | Sockets, process groups, reaping, and `PATH`-stub lifecycle regressions (bounded startup failure with stderr diagnostics, a reaped leader, a `SIGTERM`-ignoring descendant, waiting for `org.kde.KWin`). |
 | `test_exit_cleanup_virtual.py`, `test_exit_cleanup_live.py` | Server and CLI exit stop the session like `session_stop` on EOF, `SIGTERM`, `SIGHUP` and `SIGINT`, within the 2 s drain and the owned-process registry fallback, honoring `retention` and releasing held input; on a live session KWin and pre-existing apps survive. |
 | `test_a11y_text_formats.py` | Element text: the tree header for an empty locator, the found header, `NOT SATISFIED:` first, the unavailable-rect marker, text equal to the structured result's rendering. |

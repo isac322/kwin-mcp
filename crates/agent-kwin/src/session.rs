@@ -9,7 +9,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Read, Seek};
 use std::mem;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdout, Command, Stdio};
 use std::slice;
@@ -25,9 +25,12 @@ use crate::bus::{Bus, BusError};
 use crate::deps;
 use crate::error::{Error, Result};
 use crate::models::{AppEntry, AppLogResult, HomeMode, KeptPaths, Retention, SessionKind};
+use crate::mounts::unmount_services;
 use crate::process::{self, Child, KILL_GRACE, Registry, TERM_GRACE};
 use crate::progress;
-use crate::supervisor::{A11Y_DIR_SUFFIX, BUS_SOCKET_SUFFIX, Options};
+use crate::remove::remove_tree;
+use crate::sound;
+use crate::supervisor::{BUS_SOCKET_SUFFIX, DATA_DIR, Options, SERVICE_DIR_SUFFIX};
 
 pub(crate) const A11Y_BUS_NAME: &str = "org.a11y.Bus";
 pub(crate) const A11Y_BUS_PATH: &str = "/org/a11y/bus";
@@ -98,6 +101,8 @@ pub struct RunningInfo {
     pub kwin_pid: i64,
     pub screenshot_dir: PathBuf,
     pub home_dir: Option<PathBuf>,
+    /// The runtime directory of a virtual session's services, its sound server included.
+    pub service_dir: Option<PathBuf>,
     /// Degraded-but-running conditions, such as a failed AT-SPI bus activation.
     pub startup_warnings: Vec<String>,
 }
@@ -166,6 +171,7 @@ impl Session {
             height: config.screen_height,
             output_count: config.output_count,
             atspi_direct_start,
+            private_data: config.home == HomeMode::Host,
         };
         VirtualSession::start(&host, &config, progress_total, |wayland_socket| {
             let mut command = Command::new(env::current_exe()?);
@@ -215,6 +221,12 @@ impl Session {
     /// The server's environment pointed at this session.
     pub fn env(&self) -> SessionEnv {
         SessionEnv::new(session_vars(env::vars_os().collect(), self.info()))
+    }
+
+    /// What broke since the start without ending the session.
+    pub fn loss(&self) -> Option<&'static str> {
+        let Self::Virtual(session) = self else { return None };
+        session.info.service_dir.as_deref().and_then(|dir| session.sound.loss(dir))
     }
 
     /// Launch an application in the session, its output going to a log file.
@@ -302,6 +314,7 @@ pub struct VirtualSession {
     supervisor: Option<Child>,
     /// Registered paths that `stop` removes.
     owned_paths: Vec<PathBuf>,
+    sound: sound::Available,
     stopped: bool,
 }
 
@@ -319,6 +332,7 @@ impl VirtualSession {
             registry: Arc::clone(&host.registry),
             supervisor: None,
             owned_paths: Vec::new(),
+            sound: sound::Available::default(),
             stopped: false,
         };
         match session.boot(host, config, progress_total, supervisor) {
@@ -373,7 +387,7 @@ impl VirtualSession {
         write_deterministic_session_config(&config_dir)?;
 
         let named = |suffix| host.runtime_dir.join(format!("{}{suffix}", self.info.wayland_socket));
-        let a11y_dir = named(A11Y_DIR_SUFFIX);
+        let service_dir = named(SERVICE_DIR_SUFFIX);
         for path in SOCKET_SUFFIXES.map(named) {
             match fs::remove_file(&path) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => {
@@ -382,11 +396,28 @@ impl VirtualSession {
                 _ => self.own(path)?,
             }
         }
-        match fs::remove_dir_all(&a11y_dir) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                return Err(process::os_error(&error, &a11y_dir));
+        // A crashed server's portal may still be mounted there.
+        unmount_services(&service_dir);
+        if let Err(obstacle) = remove_tree(&service_dir) {
+            return Err(Error::runtime(obstacle.warning(&service_dir)));
+        }
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&service_dir)
+            .map_err(|error| process::os_error(&error, &service_dir))?;
+        self.own(service_dir.clone())?;
+        if config.home == HomeMode::Isolated {
+            // Apps and dconf-service have the same settings. It flags a change in its runtime
+            // directory and apps look in theirs, so without this they keep the old value.
+            let flags = host.runtime_dir.join("dconf");
+            match fs::DirBuilder::new().mode(0o700).create(&flags) {
+                Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+                    return Err(process::os_error(&error, &flags));
+                }
+                _ => symlink(&flags, service_dir.join("dconf"))?,
             }
-            _ => self.own(a11y_dir)?,
+        } else {
+            fs::create_dir(service_dir.join(DATA_DIR))?;
         }
 
         // stderr goes to a file, not a pipe: once nobody drains a pipe, a descendant blocks on
@@ -397,6 +428,7 @@ impl VirtualSession {
             env::vars_os().collect(),
             self.info.home_dir.as_deref(),
             &config_dir,
+            &service_dir,
             &config.extra_env,
         );
         let mut command = supervisor(&socket_path)?;
@@ -445,6 +477,8 @@ impl VirtualSession {
             .map(str::to_owned)
             .collect();
 
+        self.sound = sound::Available::now(&service_dir);
+        self.info.service_dir = Some(service_dir);
         // Screenshots and app logs always live outside the isolated home, so
         // retention.artifacts alone decides whether they survive.
         self.info.screenshot_dir = make_temp_dir(&host.temp_dir, "agent-kwin-screenshots-")?;
@@ -691,6 +725,7 @@ fn compositor_vars(
     mut vars: Vars,
     home: Option<&Path>,
     config_dir: &Path,
+    service_dir: &Path,
     extra_env: &BTreeMap<String, String>,
 ) -> Vars {
     for (name, value) in [
@@ -728,6 +763,7 @@ fn compositor_vars(
     }
     set_isolated_home(&mut vars, home);
     set(&mut vars, "XDG_CONFIG_HOME", config_dir);
+    sound::set_vars(&mut vars, service_dir);
     // Last, so that it can replace values such as XKB_DEFAULT_LAYOUT.
     vars.extend(extra_env.iter().map(|(name, value)| (name.into(), value.into())));
     vars
@@ -746,6 +782,13 @@ fn set_dbus_address(vars: &mut Vars, info: &RunningInfo) {
     }
 }
 
+/// A live session keeps the sound of its desktop.
+fn set_sound_vars(vars: &mut Vars, info: &RunningInfo) {
+    if let Some(dir) = &info.service_dir {
+        sound::set_vars(vars, dir);
+    }
+}
+
 fn virtual_app_vars(
     mut vars: Vars,
     info: &RunningInfo,
@@ -756,6 +799,7 @@ fn virtual_app_vars(
     // X11 apps would silently open on the user's real desktop instead of failing: the virtual
     // compositor starts no Xwayland. An explicit DISPLAY in extra_env still applies.
     unset(&mut vars, "DISPLAY");
+    set_sound_vars(&mut vars, info);
     vars.extend(extra_env.iter().map(|(name, value)| (name.into(), value.into())));
     set_dbus_address(&mut vars, info);
     vars
@@ -775,6 +819,7 @@ fn session_vars(mut vars: Vars, info: &RunningInfo) -> Vars {
     set_isolated_home(&mut vars, info.home_dir.as_deref());
     set(&mut vars, "QT_QPA_PLATFORM", "wayland");
     unset(&mut vars, "DISPLAY");
+    set_sound_vars(&mut vars, info);
     vars
 }
 
@@ -1037,7 +1082,9 @@ mod tests {
         }
 
         fn runtime_files(&self) -> usize {
-            fs::read_dir(&self.host.runtime_dir).unwrap().count()
+            // dconf's own directory is shared with the host and stays.
+            let entries = fs::read_dir(&self.host.runtime_dir).unwrap().flatten();
+            entries.filter(|entry| entry.file_name() != "dconf").count()
         }
     }
 
@@ -1230,7 +1277,13 @@ mod tests {
             ("XKB_DEFAULT_VARIANT", "dvorak"),
         ]);
         let extra = BTreeMap::from([("XKB_DEFAULT_LAYOUT".to_owned(), "de".to_owned())]);
-        let env = compositor_vars(host.clone(), None, Path::new("/tmp/config"), &BTreeMap::new());
+        let env = compositor_vars(
+            host.clone(),
+            None,
+            Path::new("/tmp/config"),
+            Path::new("/run/s"),
+            &BTreeMap::new(),
+        );
         assert_eq!(get(&env, "HOME"), Some("/home/user"));
         assert_eq!(get(&env, "XDG_CONFIG_HOME"), Some("/tmp/config"));
         assert_eq!(get(&env, "XKB_DEFAULT_LAYOUT"), Some("us"));
@@ -1239,7 +1292,8 @@ mod tests {
         }
 
         let home = Path::new("/tmp/home");
-        let env = compositor_vars(host, Some(home), &home.join(".config"), &extra);
+        let env =
+            compositor_vars(host, Some(home), &home.join(".config"), Path::new("/run/s"), &extra);
         assert_eq!(get(&env, "HOME"), Some("/tmp/home"));
         assert_eq!(get(&env, "XDG_CONFIG_HOME"), Some("/tmp/home/.config"));
         assert_eq!(get(&env, "XKB_DEFAULT_LAYOUT"), Some("de"));

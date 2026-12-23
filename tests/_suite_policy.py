@@ -20,6 +20,12 @@ STRICT_SKIPS_ENV: Final = "KWIN_MCP_E2E_STRICT_SKIPS"
 REQUIRE_ENV: Final = "KWIN_MCP_E2E_REQUIRE"
 VIRTUAL_SCREENSHOT_SKIP_PREFIX: Final = "set KWIN_MCP_E2E_SCREENSHOT=1 to run"
 
+# A container without /dev/fuse and SYS_ADMIN; CI requires the "fuse" capability.
+HOST_FUSE_SKIP_PREFIX: Final = "the container cannot mount FUSE filesystems"
+
+# KWin before 6.8 has no OpenGL in a virtual session without a GPU, and streams nothing.
+SCREENCAST_SKIP_PREFIX: Final = "known KWin limit: no screencast without OpenGL"
+
 # The only skip reasons allowed when KWIN_MCP_E2E_STRICT_SKIPS=1. A skip reason
 # must start with one of these verbatim; any other skip (including
 # ``pytest.importorskip``) fails the run as ``unregistered skip: <reason>``.
@@ -27,6 +33,8 @@ KNOWN_LIMIT_PREFIXES: Final[tuple[str, ...]] = (
     # test_virtual_session_smoke.py: legacy KWin 6.3/6.7 virtual backends
     # never answer a ScreenShot2 capture; the only expected skip in CI.
     VIRTUAL_SCREENSHOT_SKIP_PREFIX,
+    HOST_FUSE_SKIP_PREFIX,
+    SCREENCAST_SKIP_PREFIX,
     # test_exit_cleanup*.py: directory-permission cases cannot fail as root.
     "root ignores directory permissions",
     # window_zoo could not create a layer-shell surface (GtkLayerShell missing or

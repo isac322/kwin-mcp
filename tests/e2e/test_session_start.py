@@ -475,7 +475,7 @@ def test_virtual_session_env_matches_0_11(
     assert config_home.parent == Path(tempfile.gettempdir()), config_home
     assert config_home.name.startswith("agent-kwin-config-"), config_home
 
-    # A launched app: byte for byte the environment 0.11 built.
+    # A launched app: the environment 0.11 built, plus the sound server.
     host_env = dict(os.environ)
     launched = engine.app_launch("env")
     assert _wait_until(
@@ -487,6 +487,10 @@ def test_virtual_session_env_matches_0_11(
     for key in GOLDEN_APP_ENV_REMOVED_0_11:
         expected.pop(key, None)
     expected["DBUS_SESSION_BUS_ADDRESS"] = info.dbus_address
+    # New in 1.0: the session's own sound server.
+    services = Path(os.environ["XDG_RUNTIME_DIR"]) / f"{info.wayland_socket}.run"
+    expected["PIPEWIRE_REMOTE"] = f"{services}/pipewire-0"
+    expected["PULSE_SERVER"] = f"unix:{services}/pulse/native"
     lines = Path(launched.log_path).read_text().splitlines()
     actual = dict(line.partition("=")[::2] for line in lines)
     assert actual == expected

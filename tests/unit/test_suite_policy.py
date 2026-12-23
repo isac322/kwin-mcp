@@ -422,7 +422,14 @@ def test_run_e2e_docker_forwards_paths(tmp_path: Path) -> None:
     assert default[-1] == "tests", default
     assert "--env" in default
     assert "KWIN_MCP_E2E_STRICT_SKIPS=1" in default
-    assert "KWIN_MCP_E2E_REQUIRE=layer-shell" in default
+    fuse = Path("/dev/fuse").is_char_device()
+    assert f"KWIN_MCP_E2E_REQUIRE=layer-shell{',fuse,mount-namespace' if fuse else ''}" in default
+    for option in (
+        "--device=/dev/fuse",
+        "--cap-add=SYS_ADMIN",
+        "--security-opt=apparmor=unconfined",
+    ):
+        assert (option in default) == fuse, default
     assert "KWIN_MCP_E2E_SCREENSHOT" in default
 
     node = "tests/e2e/test_x.py::test_y"

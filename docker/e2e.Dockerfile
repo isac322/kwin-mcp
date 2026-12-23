@@ -59,13 +59,18 @@ ENV KWIN_MCP_SYSTEM_PACKAGES="\
         breeze-cursor-theme \
         ca-certificates \
         dbus \
+        dconf-gsettings-backend \
         fonts-dejavu-core \
         fonts-noto-cjk \
         fonts-noto-color-emoji \
         fonts-noto-core \
+        fuse3 \
         gir1.2-atspi-2.0 \
         gir1.2-gtk-3.0 \
         gir1.2-gtklayershell-0.1 \
+        gstreamer1.0-pipewire \
+        gstreamer1.0-plugins-base \
+        gstreamer1.0-tools \
         kate \
         kcalc \
         kde-spectacle \
@@ -81,6 +86,10 @@ ENV KWIN_MCP_SYSTEM_PACKAGES="\
         libglx-mesa0 \
         libkscreen-bin \
         mesa-utils \
+        pipewire \
+        pipewire-bin \
+        pipewire-pulse \
+        pulseaudio-utils \
         python3 \
         python3-dbus \
         python3-gi \
@@ -90,10 +99,12 @@ ENV KWIN_MCP_SYSTEM_PACKAGES="\
         qt6-wayland \
         scrot \
         wayland-utils \
+        wireplumber \
         wl-clipboard \
         wtype \
         x11-utils \
         xauth \
+        xdg-desktop-portal \
         xdotool \
         xvfb \
         xwayland"

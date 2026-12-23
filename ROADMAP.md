@@ -20,10 +20,11 @@ Claude Code, shell, terminal
 
 The PyPI package `kwin-mcp` ships the binary, and adds the commands `kwin-mcp` and `kwin-mcp-cli`.
 
-Triple isolation ensures no impact on the host desktop:
+Four layers of isolation ensure no impact on the host desktop:
 1. A private dbus-daemon → D-Bus session isolation
 2. kwin_wayland --virtual → Display isolation
 3. EIS (Emulated Input Server) → Input isolation (inside isolated session only)
+4. A private PipeWire with a null sink → Sound isolation
 
 ---
 

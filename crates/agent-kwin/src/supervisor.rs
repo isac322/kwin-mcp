@@ -7,10 +7,8 @@
 
 use std::collections::BTreeMap;
 use std::env;
-use std::fs;
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -35,10 +33,14 @@ use crate::session::{
     A11Y_BUS_NAME, A11Y_BUS_PATH, A11Y_STATUS_INTERFACE, ATSPI_DIRECT_START_ENV,
     ATSPI_REGISTRY_BUS_NAME,
 };
+use crate::sound::Sound;
 
-/// Appended to the Wayland socket path to name the runtime directory of the accessibility bus.
-pub const A11Y_DIR_SUFFIX: &str = ".a11y";
-const RUNTIME_DIR_VARIABLE: &str = "XDG_RUNTIME_DIR";
+/// Appended to the Wayland socket path to name the runtime directory of the session's services,
+/// which the session creates. Short, because sockets in it must fit the 108 bytes of `sun_path`.
+pub const SERVICE_DIR_SUFFIX: &str = ".run";
+/// The services' data directory, below their runtime directory.
+pub const DATA_DIR: &str = "data";
+pub const RUNTIME_DIR_VARIABLE: &str = "XDG_RUNTIME_DIR";
 /// Appended to the Wayland socket path to name the socket of the private D-Bus daemon. The name
 /// is fixed by the session, so that it can remove the socket of a daemon that was killed.
 pub const BUS_SOCKET_SUFFIX: &str = ".bus";
@@ -72,28 +74,34 @@ pub struct Options {
     pub height: i64,
     pub output_count: i64,
     pub atspi_direct_start: bool,
+    /// Whether services get [`DATA_DIR`] instead of the data directory of the environment.
+    pub private_data: bool,
 }
 
 impl Options {
     /// The arguments [`main`] takes.
-    pub fn to_args(&self) -> [String; 5] {
+    pub fn to_args(&self) -> [String; 6] {
         [
             self.wayland_socket.to_string_lossy().into_owned(),
             self.width.to_string(),
             self.height.to_string(),
             self.output_count.to_string(),
             self.atspi_direct_start.to_string(),
+            self.private_data.to_string(),
         ]
     }
 
     fn parse(args: &[String]) -> Option<Self> {
-        let [socket, width, height, output_count, atspi_direct_start] = args else { return None };
+        let [socket, width, height, output_count, atspi_direct_start, private_data] = args else {
+            return None;
+        };
         Some(Self {
             wayland_socket: socket.into(),
             width: width.parse().ok()?,
             height: height.parse().ok()?,
             output_count: output_count.parse().ok()?,
             atspi_direct_start: atspi_direct_start.parse().ok()?,
+            private_data: private_data.parse().ok()?,
         })
     }
 }
@@ -104,6 +112,7 @@ struct Children {
     /// The directly started accessibility launcher and registry.
     atspi: Vec<Child>,
     kwin: Option<Child>,
+    sound: Sound,
 }
 
 /// Run a session until KWin exits or TERM, INT or HUP arrives.
@@ -163,34 +172,48 @@ async fn run(
     let socket_name =
         options.wayland_socket.file_name().unwrap_or_default().to_string_lossy().into_owned();
 
-    // The launcher always listens on `$XDG_RUNTIME_DIR/at-spi/bus`, so two sessions of one user
-    // would replace each other's accessibility socket. It gets a runtime directory of its own;
-    // everything activated later gets the real one back.
-    let a11y_dir = with_suffix(&options.wayland_socket, A11Y_DIR_SUFFIX);
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&a11y_dir)
-        .map_err(|error| format!("cannot create {}: {error}", a11y_dir.display()))?;
-    set_activation_env(&bus, &[(RUNTIME_DIR_VARIABLE, &a11y_dir.to_string_lossy())]).await;
-    start_accessibility(&bus, &address, options.atspi_direct_start, &a11y_dir, &mut children.atspi)
-        .await;
-
-    // Set the activation environment BEFORE starting KWin: when KWin triggers portal
-    // activation, portal-kde must get the WAYLAND_DISPLAY of this compositor. The socket does
-    // not exist yet, but portal-kde is activated only after KWin created it.
-    let runtime_dir = env::var(RUNTIME_DIR_VARIABLE).unwrap_or_default();
-    let environment = [
-        ("WAYLAND_DISPLAY", socket_name.as_str()),
+    // Services take over files that another instance of theirs has in the runtime and data
+    // directories: the document portal's and gvfs' mounts, the accessibility socket, the
+    // permission database. The ones of this bus get their own directories. The bus, KWin and apps
+    // keep the host's, with every socket in it.
+    let service_dir = with_suffix(&options.wayland_socket, SERVICE_DIR_SUFFIX);
+    let runtime_dir = service_dir.to_string_lossy();
+    // Absolute, because the socket is not in their runtime directory. It does not exist yet, but
+    // a service that needs it (portal-kde, triggered by KWin) starts only after KWin created it.
+    let wayland_display = options.wayland_socket.to_string_lossy();
+    let data_dir = service_dir.join(DATA_DIR);
+    let data_dir = data_dir.to_string_lossy();
+    let mut environment = vec![
+        (RUNTIME_DIR_VARIABLE, &*runtime_dir),
+        ("WAYLAND_DISPLAY", &*wayland_display),
         ("QT_QPA_PLATFORM", "wayland"),
-        (RUNTIME_DIR_VARIABLE, runtime_dir.as_str()),
     ];
-    set_activation_env(&bus, &environment).await;
+    if options.private_data {
+        environment.push(("XDG_DATA_HOME", &*data_dir));
+    }
+    set_activation_env(&bus, &environment).await?;
+    start_accessibility(
+        &bus,
+        &address,
+        options.atspi_direct_start,
+        &service_dir,
+        &mut children.atspi,
+    )
+    .await;
 
     let kwin = children.kwin.insert(start_kwin(options, &socket_name, &address)?);
-    wait_for_kwin(kwin, &bus, &options.wayland_socket, &socket_name).await?;
+    let sound = &mut children.sound;
+    let ((), silence) = tokio::try_join!(
+        wait_for_kwin(kwin, &bus, &options.wayland_socket, &socket_name),
+        async { Ok(sound.start(&service_dir, &address).await) },
+    )?;
+    if let Some(warning) = silence {
+        emit(&format!("WARN: {warning}"));
+    }
     emit("READY");
 
     while running(kwin) {
+        sound.check(&service_dir).await;
         child_exited.notified().await;
     }
     Ok(())
@@ -203,11 +226,12 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Set variables for every service the session bus activates from now on.
-async fn set_activation_env(bus: &Connection, variables: &[(&str, &str)]) {
+async fn set_activation_env(bus: &Connection, variables: &[(&str, &str)]) -> Result<(), String> {
     let variables: BTreeMap<_, _> = variables.iter().copied().collect();
-    let updated = call_daemon(bus, "UpdateActivationEnvironment", &variables, CALL_TIMEOUT).await;
-    if let Err(error) = updated {
-        eprintln!("cannot update the D-Bus activation environment: {error}");
+    match call_daemon(bus, "UpdateActivationEnvironment", &variables, CALL_TIMEOUT).await {
+        Ok(_) => Ok(()),
+        // Going on would let the services loose on the host's directories.
+        Err(error) => Err(format!("cannot update the D-Bus activation environment: {error}")),
     }
 }
 
@@ -220,7 +244,7 @@ fn emit(line: &str) {
 
 /// A child whose output goes to our stderr: nobody reads the stdout pipe after `READY`, and a
 /// child must not block on it.
-fn child_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+pub fn child_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut command = Command::new(program);
     command.stdin(Stdio::null()).stdout(io::stderr()).stderr(Stdio::inherit());
     // Variables that describe the host's bus.
@@ -485,13 +509,14 @@ async fn wait_for_kwin(
 /// Stop KWin first and the bus it uses last. Services the bus activated exit with it, or with
 /// the process group the session signals as a whole.
 async fn shut_down(children: &mut Children) {
-    let clients = children.kwin.iter_mut().chain(&mut children.atspi);
+    let clients =
+        children.kwin.iter_mut().chain(&mut children.atspi).chain(children.sound.children());
     terminate(clients, KWIN_TERM_GRACE, SHUTDOWN_KILL_GRACE).await;
     terminate(children.bus.iter_mut(), BUS_TERM_GRACE, SHUTDOWN_KILL_GRACE).await;
 }
 
 /// SIGTERM all children, share one grace period, then SIGKILL the survivors.
-async fn terminate<'a>(
+pub async fn terminate<'a>(
     children: impl Iterator<Item = &'a mut Child>,
     term_grace: Duration,
     kill_grace: Duration,
@@ -517,7 +542,7 @@ async fn terminate<'a>(
     }
 }
 
-fn running(child: &mut Child) -> bool {
+pub fn running(child: &mut Child) -> bool {
     matches!(child.try_wait(), Ok(None))
 }
 
@@ -533,6 +558,7 @@ mod tests {
             height: 1080,
             output_count: 2,
             atspi_direct_start: true,
+            private_data: true,
         };
         assert_eq!(Options::parse(&options.to_args()), Some(options));
     }

@@ -43,9 +43,16 @@ ENV KWIN_MCP_SYSTEM_PACKAGES="\
         ca-certificates \
         dbus-1-daemon \
         dbus-1-tools \
+        dconf \
         dejavu-fonts \
+        diffutils \
+        fuse3 \
         google-noto-coloremoji-fonts \
         google-noto-sans-cjk-fonts \
+        gsettings-backend-dconf \
+        gstreamer-plugin-pipewire \
+        gstreamer-plugins-base \
+        gstreamer-utils \
         imlib2-loaders \
         kate \
         kcalc \
@@ -59,6 +66,10 @@ ENV KWIN_MCP_SYSTEM_PACKAGES="\
         Mesa-dri \
         Mesa-libEGL1 \
         Mesa-libGL1 \
+        pipewire \
+        pipewire-pulseaudio \
+        pipewire-tools \
+        pulseaudio-utils \
         python313 \
         python313-dbus-python \
         python313-gobject \
@@ -73,9 +84,11 @@ ENV KWIN_MCP_SYSTEM_PACKAGES="\
         typelib-1_0-Gtk-3_0 \
         typelib-1_0-GtkLayerShell-0_1 \
         wayland-utils \
+        wireplumber \
         wl-clipboard \
         wtype \
         xauth \
+        xdg-desktop-portal \
         xdotool \
         xdpyinfo \
         xorg-x11-server-Xvfb \

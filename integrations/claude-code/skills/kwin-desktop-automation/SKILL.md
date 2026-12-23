@@ -27,7 +27,7 @@ Every coordinate, in and out, is a global logical pixel. Points are objects (`ta
 Every other tool except `session_info` requires a session. Two mutually exclusive modes:
 
 **Virtual — `session_start`**
-Opens an isolated session: a private D-Bus bus and a `kwin_wayland --virtual` compositor. Nothing reaches the host display. Use when the user says "test", "headless", "CI", "isolated", or names a specific app to launch fresh. Then launch the app with `app_launch(command="kate")`; if the launch fails, the session keeps running, so call `session_stop` if you want to roll back.
+Opens an isolated session: a private D-Bus bus and a `kwin_wayland --virtual` compositor. Nothing reaches the host display or speakers: the session has its own silent sound server, or none when a warning says so. Use when the user says "test", "headless", "CI", "isolated", or names a specific app to launch fresh. Then launch the app with `app_launch(command="kate")`; if the launch fails, the session keeps running, so call `session_stop` if you want to roll back.
 
 Useful arguments:
 - `output_count=2` creates two virtual outputs (default `1`, positive integer with no application limit). `screen_width` and `screen_height` size each output; `session.screen` reports the workspace union for multiple outputs, or `null` if unavailable. KWin controls their initial layout; this option does not set per-output positions or scales.

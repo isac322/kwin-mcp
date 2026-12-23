@@ -169,7 +169,7 @@ docker run --rm kwin-mcp-e2e \
   /opt/kwin-mcp-venv/bin/python tests/faults.py /opt/kwin-mcp-venv/bin/agent-kwin
 ```
 
-The image uses Mesa llvmpipe software rendering and needs no `--privileged`, `--cap-add`, physical GPU, or `/dev/dri` passthrough. KWin 6.8 and later test containers need `/dev/udmabuf` with its matching host group for UID 1000. The host does not need an X server.
+The image uses Mesa llvmpipe software rendering and needs no `--privileged`, physical GPU, or `/dev/dri` passthrough. The tests that mount FUSE filesystems need `/dev/fuse` and `SYS_ADMIN`, which the runner script passes when the host has the device. KWin 6.8 and later test containers need `/dev/udmabuf` with its matching host group for UID 1000. The host does not need an X server.
 
 The runner always removes its named container, including after a failure or handled signal, and prints the retained artifact directory:
 
@@ -210,7 +210,9 @@ crates/agent-kwin/               # The program: MCP server, one-shot commands, R
         +-- daemon.rs            # Background process that keeps a session between one-shot commands
         +-- repl.rs              # Interactive prompt and pipe mode
         +-- session.rs           # Virtual and live KWin sessions
-        +-- supervisor.rs        # Leader of a virtual session: private D-Bus daemon, AT-SPI bus and KWin
+        +-- supervisor.rs        # Leader of a virtual session: private D-Bus daemon, AT-SPI bus, sound and KWin
+        +-- sound.rs             # Its PipeWire, WirePlumber and pipewire-pulse with a null sink
+        +-- mounts.rs            # Unmounts what a session's portal and gvfs left
         +-- service_file.rs      # D-Bus service-file parser and exec helper for the direct AT-SPI start
         +-- process.rs           # Process groups, temp paths and accessibility switches the process owns
         +-- remove.rs            # Removal of temporary trees, never through a mount

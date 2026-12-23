@@ -18,7 +18,9 @@ only the named paths run. Shard like CI with `-- --kwin-shard=1/5`.
 Unregistered skips fail the run (KWIN_MCP_E2E_STRICT_SKIPS, default 1) and the
 layer-shell capability is required (KWIN_MCP_E2E_REQUIRE, default layer-shell);
 override either variable to relax them locally. KWIN_MCP_E2E_SCREENSHOT is
-forwarded into the container when set.
+forwarded into the container when set. When the Docker host has /dev/fuse, the
+container may mount FUSE filesystems, and the fuse and
+mount-namespace capabilities are required too.
 EOF
 }
 
@@ -192,11 +194,21 @@ if [ -n "$default_path" ]; then
     set -- "$default_path" "$@"
 fi
 
+# The document portal mounts a FUSE filesystem through the setuid fusermount3, which needs
+# SYS_ADMIN and no AppArmor profile: Docker's denies mount(2). The tests run unprivileged.
+require=layer-shell
+fuse_args=
+if [ -c /dev/fuse ]; then
+    require=layer-shell,fuse,mount-namespace
+    fuse_args='--device=/dev/fuse --cap-add=SYS_ADMIN --security-opt=apparmor=unconfined'
+fi
+
 if [ "$status" -eq 0 ]; then
-    if docker run \
+    # shellcheck disable=SC2086 # several options, none with a space
+    if docker run $fuse_args \
         --name "$container_name" \
         --env KWIN_MCP_E2E_STRICT_SKIPS="${KWIN_MCP_E2E_STRICT_SKIPS:-1}" \
-        --env KWIN_MCP_E2E_REQUIRE="${KWIN_MCP_E2E_REQUIRE:-layer-shell}" \
+        --env KWIN_MCP_E2E_REQUIRE="${KWIN_MCP_E2E_REQUIRE:-$require}" \
         --env KWIN_MCP_E2E_SCREENSHOT \
         --volume "$artifact_dir:/artifacts" \
         "$image_tag" \

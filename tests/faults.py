@@ -100,7 +100,16 @@ def processes() -> dict[int, list[str]]:
 
 
 def leftovers() -> list[str | list[str]]:
-    names = ("kwin", "dbus-daemon", "at-spi", "kcalc", "Xwayland", os.path.basename(BINARY))
+    names = (
+        "kwin",
+        "dbus-daemon",
+        "at-spi",
+        "kcalc",
+        "Xwayland",
+        "pipewire",
+        "wireplumber",
+        os.path.basename(BINARY),
+    )
     live = [
         a
         for p, a in processes().items()

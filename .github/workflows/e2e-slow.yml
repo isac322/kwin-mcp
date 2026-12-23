@@ -42,9 +42,12 @@ jobs:
           set -o pipefail
           timeout --signal=INT --kill-after=1m 80m \
             docker run \
+              --device=/dev/fuse \
+              --cap-add=SYS_ADMIN \
+              --security-opt=apparmor=unconfined \
               --name "$E2E_CONTAINER_NAME" \
               --env KWIN_MCP_E2E_STRICT_SKIPS=1 \
-              --env KWIN_MCP_E2E_REQUIRE=layer-shell \
+              --env KWIN_MCP_E2E_REQUIRE=layer-shell,fuse,mount-namespace \
               --volume "$PWD/$E2E_ARTIFACT_DIR:/artifacts" \
               kwin-mcp-e2e \
               /opt/kwin-mcp-venv/bin/python -m pytest tests -v \

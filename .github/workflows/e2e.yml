@@ -180,23 +180,27 @@ jobs:
           fi
 
       # The actual E2E container gets only the software allocator device when
-      # KWin requires it, plus its existing host group. Quality and collect-only
-      # containers stay bare.
+      # KWin requires it, plus its existing host group, and what the setuid
+      # fusermount3 needs to mount: /dev/fuse, SYS_ADMIN and no AppArmor profile,
+      # because Docker's denies mount(2). The tests themselves run unprivileged.
+      # Quality and collect-only containers stay bare.
       - name: Run end-to-end tests
         shell: bash
         run: |
           set -o pipefail
-          docker_args=()
+          docker_args=(--device=/dev/fuse --cap-add=SYS_ADMIN --security-opt=apparmor=unconfined)
+          require=layer-shell,fuse,mount-namespace
           if [[ "${KWIN_MCP_NEEDS_UDMABUF:-0}" == 1 ]]; then
             docker_args+=(--device=/dev/udmabuf:/dev/udmabuf:rw)
             docker_args+=(--group-add "$(stat -c '%g' /dev/udmabuf)")
             docker_args+=(--env KWIN_MCP_E2E_SCREENSHOT=1)
+            require+=,screencast
           fi
           timeout --signal=INT --kill-after=1m 20m \
             docker run "${docker_args[@]}" \
               --name "$E2E_CONTAINER_NAME" \
               --env KWIN_MCP_E2E_STRICT_SKIPS=1 \
-              --env KWIN_MCP_E2E_REQUIRE=layer-shell \
+              --env KWIN_MCP_E2E_REQUIRE="$require" \
               --volume "$PWD/$E2E_ARTIFACT_DIR:/artifacts" \
               kwin-mcp-e2e \
               /opt/kwin-mcp-venv/bin/python -m pytest tests -v \

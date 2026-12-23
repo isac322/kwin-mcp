@@ -18,7 +18,7 @@ use rustix::io::Errno;
 use crate::process::os_error;
 use crate::pyfmt::repr_str;
 
-const MOUNTINFO: &str = "/proc/self/mountinfo";
+pub(crate) const MOUNTINFO: &str = "/proc/self/mountinfo";
 
 /// The first entry that kept a tree from being removed; `XDEV` means that it is a mount point.
 #[derive(Debug, PartialEq, Eq)]
@@ -90,7 +90,7 @@ fn mount_within(mountinfo: &[u8], target: &Path) -> Option<PathBuf> {
 }
 
 /// Undo the kernel's `\ooo` escapes for blanks and backslashes.
-fn unescape(field: &[u8]) -> PathBuf {
+pub(crate) fn unescape(field: &[u8]) -> PathBuf {
     let mut bytes = Vec::with_capacity(field.len());
     let mut rest = field;
     while let Some((&first, tail)) = rest.split_first() {

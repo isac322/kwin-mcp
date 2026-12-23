@@ -475,6 +475,9 @@ impl Engine {
         let dbus_address = info.dbus_address.clone();
         let home_dir = info.home_dir.as_deref().map(path_text);
         let artifacts_dir = path_text(&info.screenshot_dir);
+        let loss = session.loss();
+        let mut warnings = self.session_warnings.clone();
+        warnings.extend(loss.map(str::to_owned));
         let has_input = self.input.is_some() && !self.eis_lost;
         Ok(SessionInfo {
             kind,
@@ -487,7 +490,7 @@ impl Engine {
             input_backend: has_input.then_some(InputBackendKind::Eis),
             clipboard: self.clipboard_enabled,
             accessibility: self.accessibility,
-            warnings: self.session_warnings.clone(),
+            warnings,
         })
     }
 

@@ -67,6 +67,11 @@ ENV KWIN_MCP_SYSTEM_PACKAGES="\
         breeze \
         ca-certificates \
         dbus \
+        dconf \
+        fuse3 \
+        gst-plugin-pipewire \
+        gst-plugins-base \
+        gstreamer \
         gtk3 \
         gtk-layer-shell \
         kate \
@@ -76,11 +81,15 @@ ENV KWIN_MCP_SYSTEM_PACKAGES="\
         libcap \
         libei \
         libkscreen \
+        libpulse \
         mesa \
         mesa-utils \
         noto-fonts \
         noto-fonts-cjk \
         noto-fonts-emoji \
+        pipewire \
+        pipewire-audio \
+        pipewire-pulse \
         python \
         python-dbus \
         python-gobject \
@@ -92,8 +101,10 @@ ENV KWIN_MCP_SYSTEM_PACKAGES="\
         spectacle \
         ttf-dejavu \
         wayland-utils \
+        wireplumber \
         wl-clipboard \
         wtype \
+        xdg-desktop-portal \
         xdotool \
         xorg-server-xvfb \
         xorg-xauth \

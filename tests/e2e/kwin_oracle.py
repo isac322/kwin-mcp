@@ -352,7 +352,8 @@ class KWinOracle:
                 input=json.dumps({"helpers": _HELPERS, "body": body}),
                 capture_output=True,
                 text=True,
-                timeout=self._timeout_s + 15,
+                # The runner's D-Bus calls (5 s, then 3 times 20 s) end first, so it cleans up.
+                timeout=self._timeout_s + 70,
                 check=False,
             )
         except subprocess.TimeoutExpired as exc:

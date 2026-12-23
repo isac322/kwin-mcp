@@ -63,6 +63,7 @@ FROM arch-base AS runtime-base
 # every package named here, so this list is the single source for both.
 # `kate` ships /usr/bin/kwrite on Arch; there is no separate kwrite package.
 ENV KWIN_MCP_SYSTEM_PACKAGES="\
+        alsa-utils \
         at-spi2-core \
         breeze \
         ca-certificates \
@@ -88,6 +89,7 @@ ENV KWIN_MCP_SYSTEM_PACKAGES="\
         noto-fonts-cjk \
         noto-fonts-emoji \
         pipewire \
+        pipewire-alsa \
         pipewire-audio \
         pipewire-pulse \
         python \

@@ -100,9 +100,9 @@ def _assert_silent(
     tone: Path,
 ) -> None:
     """Apps fail at once instead of playing on the host."""
-    for player in PLAYERS:
+    for player in (*PLAYERS, "aplay"):
         assert _exit_code(engine, launch(f"{player} {tone}").pid) != 0, player
-    assert "paplay" not in host.saved()
+    assert "aplay" not in host.saved()
     assert "pw-play" not in host.saved()
 
 
@@ -180,6 +180,83 @@ def test_host_variables_do_not_lead_out_but_the_callers_do(
     launch(f"pw-play {tone}", env={"PIPEWIRE_REMOTE": pipewire})
     wait_until(lambda: len(host.streams().splitlines()) == 2, "app_launch env was ignored")
     engine.session_stop()
+
+
+# A desktop without an ALSA plugin: its default device is not a sound server.
+HOST_ALSA = """
+pcm.default { type file slave.pcm { type null } file "%s" format raw }
+"""
+
+
+@pytest.fixture
+def host_alsa(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """What the default device of the host's ALSA configuration played."""
+    played, config = tmp_path / "host.raw", tmp_path / "host-asound.conf"
+    config.write_text(HOST_ALSA % played)
+    monkeypatch.setenv("ALSA_CONFIG_PATH", str(config))
+    monkeypatch.setenv("ALSA_CONFIG_DIR", "/usr/share/alsa")
+    for name in ("ALSA_CARD", "ALSA_PCM_CARD", "ALSA_CTL_CARD"):
+        monkeypatch.setenv(name, "0")
+    return played
+
+
+def test_alsa_apps_play_in_the_session_only(
+    host: HostSound,
+    host_alsa: Path,
+    start_session: Callable[..., SessionInfo],
+    launch: Callable[..., AppLaunchResult],
+    engine: AutomationEngine,
+    tone: Path,
+) -> None:
+    info = start_session()
+    app = launch(f"aplay {tone}")
+    socket = service_dir(info.wayland_socket) / "pulse/native"
+    wait_until(
+        lambda: host.streams() or host_alsa.exists() or (socket.exists() and _streams(info)),
+        "aplay does not play",
+    )
+    assert not host_alsa.exists(), "aplay plays on the host's default device"
+    assert host.streams() == ""
+    assert _peak(_pulse(info), "agent-kwin") > 500
+    assert _exit_code(engine, app.pid) == 0
+
+
+@pytest.mark.parametrize("device", ["hw:0", "plughw:0", "sysdefault", "dmix:0", "dsnoop:0"])
+@pytest.mark.parametrize("program", ["aplay", "arecord"])
+def test_alsa_apps_know_no_sound_card(
+    start_session: Callable[..., SessionInfo],
+    launch: Callable[..., AppLaunchResult],
+    engine: AutomationEngine,
+    tone: Path,
+    tmp_path: Path,
+    program: str,
+    device: str,
+) -> None:
+    """The container has no card, so the name must be unknown and not only the card missing."""
+    start_session()
+    file = tone if program == "aplay" else tmp_path / "recorded.wav"
+    command = f"{program} -d 1 -D {device} {file}"
+
+    def log(env: dict[str, str]) -> str:
+        app = launch(command, env=env)
+        assert _exit_code(engine, app.pid) != 0
+        return "\n".join(engine.app_log(app.pid).lines)
+
+    assert f"Unknown PCM {device}" in (unknown := log({}))
+    assert "card" not in unknown
+    # The caller's choice still leads to the system's configuration, which looks for the card.
+    assert " card " in log({"ALSA_CONFIG_PATH": "/usr/share/alsa/alsa.conf"})
+
+
+def test_alsa_mixers_know_no_sound_card(
+    start_session: Callable[..., SessionInfo],
+    launch: Callable[..., AppLaunchResult],
+    engine: AutomationEngine,
+) -> None:
+    start_session()
+    app = launch("amixer -D hw:0")
+    assert _exit_code(engine, app.pid) != 0
+    assert "Invalid CTL hw:0" in "\n".join(engine.app_log(app.pid).lines)
 
 
 @pytest.mark.parametrize(

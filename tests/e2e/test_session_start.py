@@ -489,6 +489,7 @@ def test_virtual_session_env_matches_0_11(
     expected["DBUS_SESSION_BUS_ADDRESS"] = info.dbus_address
     # New in 1.0: the session's own sound server.
     services = Path(os.environ["XDG_RUNTIME_DIR"]) / f"{info.wayland_socket}.run"
+    expected["ALSA_CONFIG_PATH"] = f"{services}/sound/config/asound.conf"
     expected["PIPEWIRE_REMOTE"] = f"{services}/pipewire-0"
     expected["PULSE_SERVER"] = f"unix:{services}/pulse/native"
     lines = Path(launched.log_path).read_text().splitlines()

@@ -38,6 +38,8 @@ FROM ${TUMBLEWEED_IMAGE} AS runtime-base
 # The recorder in docker/e2e-environment.py reports the installed version of
 # every package named here, so this list is the single source for both.
 ENV KWIN_MCP_SYSTEM_PACKAGES="\
+        alsa-plugins-pulse \
+        alsa-utils \
         at-spi2-core \
         breeze6-cursors \
         ca-certificates \

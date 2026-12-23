@@ -6,9 +6,10 @@
 //! need KWin, the portal and the app on the same server.
 
 use std::collections::BTreeMap;
+use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::Duration;
 
@@ -22,6 +23,8 @@ use crate::supervisor::{RUNTIME_DIR_VARIABLE, child_command, running, terminate}
 const PIPEWIRE_SOCKET: &str = "pipewire-0";
 const MANAGER_SOCKET: &str = "pipewire-0-manager";
 const PULSE_SOCKET: &str = "pulse/native";
+const CONFIG_DIR: &str = "sound/config";
+const ALSA_CONFIG: &str = "sound/config/asound.conf";
 
 /// Variables that name the host's servers, devices or configuration.
 const HOST_PREFIXES: [&str; 3] = ["PIPEWIRE_", "PULSE_", "WIREPLUMBER_"];
@@ -103,6 +106,35 @@ wireplumber.profiles = {
 }
 ";
 
+/// The whole ALSA configuration. The names of sound cards (`hw`, `plughw`, `sysdefault`...) are
+/// defined in the system's, so here they are unknown. The plugin finds the server through the
+/// variables of [`set_vars`].
+fn alsa_config(plugin: &str) -> String {
+    let device = |name| {
+        format!(
+            "pcm.{name} {{ type {plugin} hint {{ show on description \"agent-kwin\" }} }}\n\
+             ctl.{name} {{ type {plugin} }}\n"
+        )
+    };
+    ["default", "pipewire", "pulse"].map(device).concat()
+}
+
+/// The installed ALSA plugin that leads to our server. libasound itself searches a directory
+/// that was fixed when it was built, so an unusual one is not found here: then it is PipeWire's.
+fn alsa_plugin() -> &'static str {
+    let directories = [
+        env::var_os("ALSA_PLUGIN_DIR").unwrap_or_default().into(),
+        PathBuf::from(format!("/usr/lib/{}-linux-gnu/alsa-lib", env::consts::ARCH)),
+        "/usr/lib64/alsa-lib".into(),
+        "/usr/lib/alsa-lib".into(),
+    ];
+    let installed = |plugin: &&str| {
+        let library = format!("libasound_module_pcm_{plugin}.so");
+        directories.iter().any(|directory| directory.join(&library).exists())
+    };
+    ["pipewire", "pulse"].into_iter().find(installed).unwrap_or("pipewire")
+}
+
 /// Point a program of the session at the server in `service_dir`, and at nothing of the host's.
 pub fn set_vars(vars: &mut BTreeMap<OsString, OsString>, service_dir: &Path) {
     let of_host = |name: &OsStr| {
@@ -114,6 +146,9 @@ pub fn set_vars(vars: &mut BTreeMap<OsString, OsString>, service_dir: &Path) {
     let mut pulse = OsString::from("unix:");
     pulse.push(service_dir.join(PULSE_SOCKET));
     vars.insert("PULSE_SERVER".into(), pulse);
+    // libasound reads this file instead of the system's alsa.conf, and so neither ~/.asoundrc nor
+    // the other ALSA_* variables, which alsa.conf refers to. Without the file it knows no device.
+    vars.insert("ALSA_CONFIG_PATH".into(), service_dir.join(ALSA_CONFIG).into());
 }
 
 /// Which servers were usable when the session became ready, as its supervisor reports it.
@@ -287,19 +322,20 @@ fn require(program: &str) -> Result<(), String> {
 }
 
 fn write_configs(dir: &Path) -> std::io::Result<()> {
-    let config = dir.join("sound/config");
+    let config = dir.join(CONFIG_DIR);
     let fragments = config.join("wireplumber/wireplumber.conf.d");
     fs::create_dir_all(&fragments)?;
     fs::create_dir_all(dir.join("sound/state"))?;
     fs::write(config.join("pipewire.conf"), PIPEWIRE_CONFIG)?;
     fs::write(config.join("pipewire-pulse.conf"), PULSE_CONFIG)?;
+    fs::write(dir.join(ALSA_CONFIG), alsa_config(alsa_plugin()))?;
     // The name sorts after the system's fragments, which it must override.
     fs::write(fragments.join("zz-agent-kwin.conf"), WIREPLUMBER_CONFIG)
 }
 
 fn command(program: &str, dir: &Path, bus_address: &str) -> Command {
     let mut command = child_command(program);
-    let config = dir.join("sound/config");
+    let config = dir.join(CONFIG_DIR);
     command
         .env_remove("PIPEWIRE_REMOTE")
         .env_remove("PULSE_SERVER")
@@ -367,12 +403,14 @@ mod tests {
             ("PULSE_SERVER", "unix:/run/user/7/pulse/native"),
             ("PULSE_SINK", "speakers"),
             ("WIREPLUMBER_CONFIG_DIR", "/etc/x"),
+            ("ALSA_CONFIG_PATH", "/usr/share/alsa/alsa.conf"),
             ("PATH", "/usr/bin"),
         ]
         .map(|(name, value)| (name.into(), value.into()))
         .into();
         set_vars(&mut vars, Path::new("/run/s.run"));
         let expected = [
+            ("ALSA_CONFIG_PATH", "/run/s.run/sound/config/asound.conf"),
             ("PATH", "/usr/bin"),
             ("PIPEWIRE_REMOTE", "/run/s.run/pipewire-0"),
             ("PULSE_SERVER", "unix:/run/s.run/pulse/native"),

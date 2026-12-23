@@ -55,6 +55,7 @@ FROM debian-snapshot AS runtime-base
 # The recorder in docker/e2e-environment.py reports the installed version of
 # every package named here, so this list is the single source for both.
 ENV KWIN_MCP_SYSTEM_PACKAGES="\
+        alsa-utils \
         at-spi2-core \
         breeze-cursor-theme \
         ca-certificates \
@@ -87,6 +88,7 @@ ENV KWIN_MCP_SYSTEM_PACKAGES="\
         libkscreen-bin \
         mesa-utils \
         pipewire \
+        pipewire-alsa \
         pipewire-bin \
         pipewire-pulse \
         pulseaudio-utils \

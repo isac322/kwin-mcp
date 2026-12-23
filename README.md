@@ -518,7 +518,7 @@ kwin-mcp provides four layers of isolation from the host desktop, and an optiona
 1. **D-Bus isolation** -- A `dbus-daemon` of its own gives the session a private bus. The isolated session's services (KWin, AT-SPI2, portals) are invisible to the host. The services this bus activates (portals, the permission store, gvfs, the accessibility bus) get a runtime directory of their own, and with `home="host"` a data directory of their own, so they neither take over the host's Flatpak document mount nor change its saved permissions.
 2. **Display isolation** -- `kwin_wayland --virtual` creates its own Wayland compositor with a virtual framebuffer. No windows appear on the host display.
 3. **Input isolation** -- Input events are injected through KWin's EIS interface into the isolated compositor only. The host desktop receives no input from kwin-mcp.
-4. **Sound isolation** -- The session runs its own PipeWire, WirePlumber and pipewire-pulse with one silent output (`agent-kwin`). Apps play in real time without being heard, cannot change the host's volumes or listen to its sound or microphone, and what they play can be recorded from the `agent-kwin.monitor` source. See [Isolation scope](#isolation-scope).
+4. **Sound isolation** -- The session runs its own PipeWire, WirePlumber and pipewire-pulse with one silent output (`agent-kwin`). Apps that use PipeWire, PulseAudio or ALSA's library (libasound) play in real time without being heard, and do not change the host's volumes or listen to its sound or microphone. What they play can be recorded from the `agent-kwin.monitor` source. See [Isolation scope](#isolation-scope).
 5. **Home directory isolation** (optional) -- `session_start(home="isolated")` creates a temporary HOME directory with isolated XDG directories (`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`). Apps that follow the XDG base directories read and write these instead of host user settings (e.g. `~/.config/kdeglobals`), improving test reproducibility. KWin and launched apps keep the host's `XDG_RUNTIME_DIR`: the Wayland socket resides there, and so do sockets that apps may need (`systemctl --user`, keyrings).
 
 #### Isolation scope
@@ -527,7 +527,9 @@ These layers separate the session's bus, display, input, and sound from the host
 
 Services that the session's bus activates see neither files in the user's data directory (own `.desktop` files, MIME types) with `home="host"`, nor sockets in the host's runtime directory. A path below `$XDG_RUNTIME_DIR/gvfs` that an app is given for a remote file does not lead to the session's gvfs mount.
 
-The private sound server needs `pipewire`, `wireplumber` (0.5 or later) and `pipewire-pulse`, which a desktop with PipeWire already has. When one is missing, fails or dies, the session keeps running and `session_start` or `session_info` reports a warning. Apps then have no sound, and without PipeWire or WirePlumber no screencasts either; they never fall back to the host. To let one app use the host's sound on purpose, pass the host's server to `app_launch`, for example `env={"PULSE_SERVER": "unix:/run/user/1000/pulse/native"}` or `env={"PIPEWIRE_REMOTE": "/run/user/1000/pipewire-0"}`. Virtual sessions have no microphone or camera. Live sessions (`session_connect`) use the desktop's sound.
+Sound isolation covers programs that use PipeWire, PulseAudio or libasound. For libasound the session has a configuration that defines only `default`, `pipewire` and `pulse`, all leading to the session's server; card names such as `hw:0`, `plughw:0` or `sysdefault`, and ALSA's MIDI devices, do not exist in it. A program that opens the devices in `/dev/snd` itself, without these libraries, is not stopped, and neither is one that opens a camera in `/dev`: the session is not a sandbox.
+
+The private sound server needs `pipewire`, `wireplumber` (0.5 or later) and `pipewire-pulse`, which a desktop with PipeWire already has. When one is missing, fails or dies, the session keeps running and `session_start` or `session_info` reports a warning. Apps then have no sound, and without PipeWire or WirePlumber no screencasts either; they never fall back to the host. To let one app use the host's sound on purpose, pass the host's server to `app_launch`, for example `env={"PULSE_SERVER": "unix:/run/user/1000/pulse/native"}` or `env={"PIPEWIRE_REMOTE": "/run/user/1000/pipewire-0"}`. `env={"ALSA_CONFIG_PATH": "/usr/share/alsa/alsa.conf"}` gives it the sound cards. Virtual sessions have no microphone. Live sessions (`session_connect`) use the desktop's sound.
 
 ### Automatic Session Cleanup at Exit
 
@@ -594,7 +596,7 @@ Firefox, like other apps that check it, exposes an accessibility tree only while
 
 | Requirement | Details |
 |-------------|---------|
-| **OS** | Linux with KDE Plasma 6 (Wayland session) |
+| **OS** | Linux 5.6 or later (`openat2`, used for safe cleanup) with KDE Plasma 6 (Wayland session) |
 | **CPU and C library** | x86_64 or aarch64 with glibc 2.39 or later for the prebuilt wheels. On other platforms uv or pip builds the source distribution, which needs [Rust](https://rustup.rs/) 1.89 or later and a C linker such as the one in `gcc` |
 | **Python** | 3.12 or later, only to install the package. uv downloads one when it is missing; the program itself does not use Python |
 | **KWin** | `kwin_wayland` with `--virtual` flag support (KDE Plasma 6.x), and KWin's EIS plugin for mouse, keyboard and touch input |
@@ -603,7 +605,7 @@ Firefox, like other apps that check it, exposes an accessibility tree only while
 | **Qt Wayland plugin** | Needed by Qt apps such as KCalc to open windows |
 | **libxkbcommon** | Reads the keyboard layout of a live desktop. Every system with KWin has it; a container that only connects to a desktop may not |
 | **Spectacle** (optional) | Screenshot fallback when KWin's ScreenShot2 interface is unavailable |
-| **PipeWire** (optional) | `pipewire`, `wireplumber` 0.5+ and `pipewire-pulse`: the private sound server of a virtual session, also needed for screencasts in it |
+| **PipeWire** (optional) | `pipewire`, `wireplumber` 0.5+ and `pipewire-pulse`: the private sound server of a virtual session, also needed for screencasts in it. For apps that use ALSA, also an ALSA plugin: `pipewire-alsa`, or the PulseAudio one |
 
 When `kwin_wayland`, `dbus-daemon`, `spectacle` or `libxkbcommon` is needed but missing, the error names the package to install.
 
@@ -619,7 +621,7 @@ A full Plasma desktop already has most of these packages; a minimal system or co
 ```bash
 sudo apt install kwin-wayland kwin-common qt6-wayland dbus-daemon at-spi2-core
 sudo apt install kde-spectacle  # optional
-sudo apt install pipewire wireplumber pipewire-pulse  # optional, sound in virtual sessions
+sudo apt install pipewire wireplumber pipewire-pulse pipewire-alsa  # optional, sound in virtual sessions
 ```
 
 </details>
@@ -630,7 +632,7 @@ sudo apt install pipewire wireplumber pipewire-pulse  # optional, sound in virtu
 ```bash
 sudo pacman -S kwin qt6-wayland dbus at-spi2-core
 sudo pacman -S spectacle  # optional
-sudo pacman -S pipewire pipewire-audio wireplumber pipewire-pulse  # optional, sound in virtual sessions
+sudo pacman -S pipewire pipewire-audio wireplumber pipewire-pulse pipewire-alsa  # optional, sound in virtual sessions
 ```
 
 </details>
@@ -641,7 +643,7 @@ sudo pacman -S pipewire pipewire-audio wireplumber pipewire-pulse  # optional, s
 ```bash
 sudo dnf install kwin qt6-qtwayland dbus-daemon at-spi2-core
 sudo dnf install spectacle  # optional
-sudo dnf install pipewire wireplumber pipewire-pulseaudio  # optional, sound in virtual sessions
+sudo dnf install pipewire wireplumber pipewire-pulseaudio pipewire-alsa  # optional, sound in virtual sessions
 ```
 
 </details>
@@ -652,7 +654,7 @@ sudo dnf install pipewire wireplumber pipewire-pulseaudio  # optional, sound in 
 ```bash
 sudo zypper install kwin6 qt6-wayland dbus-1-daemon at-spi2-core
 sudo zypper install spectacle  # optional
-sudo zypper install pipewire wireplumber pipewire-pulseaudio  # optional, sound in virtual sessions
+sudo zypper install pipewire wireplumber pipewire-pulseaudio pipewire-alsa  # optional, sound in virtual sessions
 ```
 
 </details>

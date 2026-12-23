@@ -36,6 +36,7 @@ FROM ${FEDORA_IMAGE} AS runtime-base
 # The recorder in docker/e2e-environment.py reports the installed version of
 # every package named here, so this list is the single source for both.
 ENV KWIN_MCP_SYSTEM_PACKAGES="\
+        alsa-utils \
         at-spi2-core \
         breeze-cursor-theme \
         ca-certificates \
@@ -65,6 +66,7 @@ ENV KWIN_MCP_SYSTEM_PACKAGES="\
         mesa-libEGL \
         mesa-libGL \
         pipewire \
+        pipewire-alsa \
         pipewire-gstreamer \
         pipewire-pulseaudio \
         pipewire-utils \

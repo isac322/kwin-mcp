@@ -961,12 +961,17 @@ impl Objects {
             Some("NameOwnerChanged") => {
                 if let Ok((name, _, owner)) = body.deserialize::<(String, String, String)>()
                     && owner.is_empty()
-                    && let Some(app) = lock(&self.apps).remove(&name)
                 {
-                    app.gone.store(true, Ordering::Release);
+                    self.remove_app(&name);
                 }
             }
             _ => {}
+        }
+    }
+
+    fn remove_app(&self, bus_name: &str) {
+        if let Some(app) = lock(&self.apps).remove(bus_name) {
+            app.gone.store(true, Ordering::Release);
         }
     }
 
@@ -1158,11 +1163,12 @@ impl Worker {
         if app.is_silent() {
             return Err(CallError::Silent);
         }
-        let mut startup = self.startup_time.saturating_sub(app.first_seen.elapsed());
-        if let Some(deadline) = self.wait_deadline.get() {
-            startup = startup.min(deadline.saturating_duration_since(Instant::now()));
-        }
-        let limit = CALL_TIMEOUT.max(startup);
+        let limit = CALL_TIMEOUT.max(self.startup_time.saturating_sub(app.first_seen.elapsed()));
+        // Only the limit of one call may outlast the wait, counted from the last answer too.
+        let due = |from: Instant| match self.wait_deadline.get() {
+            Some(wait_deadline) => (from + limit).min(wait_deadline).max(from + CALL_TIMEOUT),
+            None => from + limit,
+        };
         let mut call = pin!(self.bus.connection().call_method(
             Some(app.bus_name.as_str()),
             &*node.path,
@@ -1170,13 +1176,13 @@ impl Worker {
             method,
             body,
         ));
-        let mut deadline = Instant::now() + limit;
+        let mut deadline = due(Instant::now());
         let reply = loop {
             if let Ok(reply) = timeout_at(deadline, call.as_mut()).await {
                 break reply;
             }
             let last_reply = Duration::from_millis(app.last_reply_ms.load(Ordering::Relaxed));
-            let extended = app.first_seen + last_reply + limit;
+            let extended = due(app.first_seen + last_reply);
             if extended <= deadline {
                 app.silent.store(true, Ordering::Relaxed);
                 return Err(CallError::Silent);
@@ -1185,6 +1191,11 @@ impl Worker {
         };
         let answered = u64::try_from(app.first_seen.elapsed().as_millis()).unwrap_or(u64::MAX);
         app.last_reply_ms.store(answered, Ordering::Relaxed);
+        if let Err(zbus::Error::FDO(error)) = &reply
+            && matches!(**error, zbus::fdo::Error::ServiceUnknown(_))
+        {
+            self.check_exit(app).await;
+        }
         let reply = reply.map_err(|error| {
             CallError::Failed(match error {
                 zbus::Error::MethodError(_, message, _) => message.unwrap_or_default(),
@@ -1194,6 +1205,23 @@ impl Worker {
         })?;
         let body = reply.body();
         body.deserialize().map_err(|error| CallError::Failed(error.to_string()))
+    }
+
+    /// Forget `app` if it left the bus. One the registry still listed after its removal signal was
+    /// applied gets no other. The error of a call is no proof: an application can send the same.
+    async fn check_exit(&self, app: &App) {
+        let dbus = "org.freedesktop.DBus";
+        let name = app.bus_name.as_str();
+        let owned = self
+            .bus
+            .connection()
+            .call_method(Some(dbus), "/org/freedesktop/DBus", Some(dbus), "NameHasOwner", &name)
+            .await
+            .and_then(|reply| reply.body().deserialize::<bool>());
+        if matches!(owned, Ok(false)) {
+            app.gone.store(true, Ordering::Release);
+            self.objects.remove_app(name);
+        }
     }
 
     async fn property<T>(&self, node: &Node, interface: &str, name: &str) -> Result<T, CallError>
@@ -2109,6 +2137,11 @@ impl Worker {
         match nodes {
             Ok(nodes) => Ok(nodes),
             Err(error) => {
+                self.apply_removals().await;
+                if application.is_dead() {
+                    // It exited, and its elements with it.
+                    return Ok(Vec::new());
+                }
                 let (reason, silent) = match error {
                     CallError::Silent => ("the application did not answer".to_owned(), true),
                     CallError::Failed(reason) => (reason, false),
@@ -2553,6 +2586,8 @@ mod tests {
 
     const APP_NAMES: [&str; 3] =
         ["org.agentkwin.Fake0", "org.agentkwin.Fake1", "org.agentkwin.Fake2"];
+    /// Nobody owns this name.
+    const EXITED_APP: &str = "org.agentkwin.Exited";
     const TIMEOUT: Duration = Duration::from_secs(10);
 
     struct FakeNode {
@@ -2608,7 +2643,11 @@ mod tests {
         answers_left: Option<usize>,
         /// Leave the first application out of the registry's list.
         delisted: bool,
+        /// List an application that has already left the bus, after the others.
+        lists_exited: bool,
         registry_silent: bool,
+        /// How long the first application takes for each answer.
+        delay: Duration,
     }
 
     impl Desktop {
@@ -2662,9 +2701,15 @@ mod tests {
         if app == REGISTRY {
             let hidden = usize::from(desktop.delisted);
             return match key.as_str() {
-                "ChildCount" => reply.build(&Variant::from((desktop.apps.len() - hidden) as i32)),
+                "ChildCount" => {
+                    let count = desktop.apps.len() - hidden + usize::from(desktop.lists_exited);
+                    reply.build(&Variant::from(count as i32))
+                }
                 _ => {
                     let index = body.deserialize::<i32>()? as usize + hidden;
+                    if index == desktop.apps.len() && desktop.lists_exited {
+                        return reply.build(&((EXITED_APP, ObjectPath::try_from(ROOT_PATH)?),));
+                    }
                     reply.build(&(reference(APP_NAMES[index], desktop.apps.get(index)),))
                 }
             };
@@ -2736,15 +2781,19 @@ mod tests {
             while let Some(message) = calls.next().await {
                 let message = message?;
                 if message.message_type() == Type::MethodCall {
-                    let (reply, removed) = {
+                    let (reply, removed, delay) = {
                         let mut desktop = desktop.lock().expect("no panic");
                         if !desktop.answers(&message) {
                             continue;
                         }
                         let reply = answer(&mut desktop, &message)?;
                         let removed = std::mem::take(&mut desktop.unannounced);
-                        (reply, if desktop.announces { removed } else { Vec::new() })
+                        let first =
+                            message.header().destination().is_some_and(|to| to == APP_NAMES[0]);
+                        let delay = if first { desktop.delay } else { Duration::ZERO };
+                        (reply, if desktop.announces { removed } else { Vec::new() }, delay)
                     };
+                    sleep(delay).await;
                     for id in removed {
                         bus.connection().send(&removal(APP_NAMES[0], id)).await?;
                     }
@@ -3231,6 +3280,34 @@ mod tests {
         assert!(fixture.act(seven.clone(), &["Press"]).is_ok());
         fixture.desktop().answers_left = Some(0);
         assert!(!fixture.absent(seven).1);
+    }
+
+    #[test]
+    fn an_application_that_exited_is_not_searched_again() {
+        let mut fixture = Fixture::new(vec![kcalc(vec![button("Seven", &["Press"])])]);
+        let seven = json!({"query": "Seven"});
+        // The registry can still list it after the bus announced its exit.
+        fixture.desktop().lists_exited = true;
+        assert_eq!(fixture.query(seven.clone()).len(), 1);
+        let while_listed = fixture.act(seven.clone(), &["Press"]);
+        fixture.desktop().lists_exited = false;
+        let afterwards = fixture.act(seven, &["Press"]);
+        for acted in [afterwards, while_listed] {
+            assert_eq!(acted.expect("acts").error, None);
+        }
+    }
+
+    #[test]
+    fn a_late_first_answer_does_not_double_the_wait() {
+        let mut fixture = Fixture::new(vec![kcalc(Vec::new())]);
+        fixture.a11y.startup_time = TIMEOUT;
+        fixture.desktop().delay = Duration::from_millis(1800);
+        fixture.desktop().answers_left = Some(1);
+        let (_, satisfied, elapsed) =
+            fixture.wait(json!({"query": "Seven"}), WaitUntil::Present, 2000);
+        assert!(!satisfied);
+        // The answer grants the calls after it one call timeout, not the whole wait again.
+        assert!((2000..3200).contains(&elapsed), "{elapsed}");
     }
 
     #[test]

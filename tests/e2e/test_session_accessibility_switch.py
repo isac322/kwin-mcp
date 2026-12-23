@@ -236,7 +236,7 @@ def test_virtual_session_switches_accessibility_on(
         args=["string:org.a11y.Status", "string:IsEnabled"],
     )
     assert reply.reply is True, reply
-    assert reply.render().splitlines()[0] == "true", reply.render()
+    assert reply.render().splitlines()[1] == "true", reply.render()
 
 
 def _fresh_bus_switch(set_to: bool | None = None) -> bool:

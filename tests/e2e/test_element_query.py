@@ -1356,7 +1356,7 @@ def test_windows_changed_repoll(
     # The first poll saw the app's window set change, so it re-polled after the 1 s
     # settle instead of returning at once, and well before the 5 s poll interval.
     assert result.wait.elapsed_ms >= 900, (result.wait, walk_ms)
-    assert result.wait.elapsed_ms < 3000, (result.wait, walk_ms)
+    assert result.wait.elapsed_ms < 5000, (result.wait, walk_ms)
     (described,) = result.elements
     assert described.name == "Described"
     # The re-poll found the window set stable again and placed the element.

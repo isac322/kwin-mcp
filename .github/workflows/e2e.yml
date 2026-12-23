@@ -93,9 +93,9 @@ jobs:
             --workdir /workspace \
             kwin-mcp-e2e \
             /bin/sh -c '
-              /opt/kwin-mcp-venv/bin/ruff check --no-cache python scripts tests &&
-              /opt/kwin-mcp-venv/bin/ruff format --check --no-cache python scripts tests &&
-              /opt/kwin-mcp-venv/bin/ty check python tests
+              /opt/kwin-mcp-venv/bin/ruff check --no-cache scripts tests &&
+              /opt/kwin-mcp-venv/bin/ruff format --check --no-cache scripts tests &&
+              /opt/kwin-mcp-venv/bin/ty check tests
             '
 
       # The aggregator proves the shards partition the suite: their

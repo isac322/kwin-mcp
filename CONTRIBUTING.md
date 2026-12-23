@@ -222,7 +222,6 @@ crates/agent-kwin/               # The program: MCP server, one-shot commands, R
         +-- screenshot.rs        # ScreenShot2, Spectacle and X11 capture (over topology.rs, x11.rs)
         +-- dbus_call.rs         # The dbus_call tool (over dbus_args.rs)
         # Smaller modules omitted here: D-Bus client, Wayland globals, progress, text formatting
-python/kwin_mcp/                 # The package behind `python -m kwin_mcp`; it only starts the binary
 docker/
   +-- e2e.Dockerfile             # Reproducible installed-package E2E image (Debian trixie)
   +-- e2e-arch.Dockerfile        # Arch Linux (archlinux:base) variant of the same E2E image

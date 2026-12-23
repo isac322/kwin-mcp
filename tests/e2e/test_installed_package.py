@@ -20,7 +20,6 @@ PYPROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
 STABLE_CLASSIFIER = "Development Status :: 5 - Production/Stable"
 ALPHA_CLASSIFIER = "Development Status :: 3 - Alpha"
 EXECUTABLES = ("agent-kwin", "kwin-mcp", "kwin-mcp-cli")
-PACKAGE_FILES = ("kwin_mcp/__init__.py", "kwin_mcp/__main__.py", "kwin_mcp/py.typed")
 SERVER_FLAGS = (
     "--default-live-session",
     "--screenshot-images",
@@ -32,7 +31,6 @@ SERVER_HELP_COMMANDS = (
     (VENV_BIN / "agent-kwin", "mcp", "--help"),
     (VENV_BIN / "kwin-mcp", "--help"),
     (VENV_BIN / "kwin-mcp", "-h"),
-    (VENV_BIN / "python", "-m", "kwin_mcp", "--help"),
     (VENV_BIN / "kwin-mcp", "--default-live-session", "--help"),
     # Help wins over any other argument, even an invalid one before or after it.
     (VENV_BIN / "kwin-mcp", "--bogus", "--help"),
@@ -77,7 +75,7 @@ def _pyproject_project() -> dict[str, object]:
 
 @pytest.mark.qa("QA-PKG-001")
 def test_wheel_contents() -> None:
-    """The wheel is the three executables and the ``python -m kwin_mcp`` package, nothing else."""
+    """The wheel is the three executables, nothing else."""
     distribution = importlib.metadata.distribution("kwin-mcp")
     assert distribution.files is not None
     installed = {
@@ -92,7 +90,7 @@ def test_wheel_contents() -> None:
         assert os.access(VENV_BIN / name, os.X_OK), name
         assert (VENV_BIN / name).read_bytes()[:4] == b"\x7fELF", f"{name} is not a native program"
     others = [path for path in installed.values() if ".dist-info/" not in path]
-    assert sorted(others) == sorted(PACKAGE_FILES)
+    assert others == []
 
     metadata = distribution.metadata
     assert metadata["Requires-Python"] == ">=3.12"
@@ -130,7 +128,7 @@ async def test_console_entry_points_and_version() -> None:
 
 
 @pytest.mark.qa("QA-PKG-002")
-@pytest.mark.parametrize("launcher", ["kwin-mcp", "module", "symlink"])
+@pytest.mark.parametrize("launcher", ["kwin-mcp", "symlink"])
 def test_every_launcher_serves_the_29_tools(
     launcher: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -140,7 +138,6 @@ def test_every_launcher_serves_the_29_tools(
     link.symlink_to(VENV_BIN / "kwin-mcp")
     command = {
         "kwin-mcp": [str(VENV_BIN / "kwin-mcp")],
-        "module": [str(VENV_BIN / "python"), "-m", "kwin_mcp"],
         "symlink": [str(link)],
     }[launcher]
 
@@ -262,7 +259,6 @@ def _run_server_with_stdin_open(argv: list[str]) -> tuple[int, str, str]:
         "agent-kwin-mcp--help",
         "kwin-mcp--help",
         "kwin-mcp-h",
-        "python-m-kwin_mcp--help",
         "default-live-session-then-help",
         "unknown-flag-then-help",
         "invalid-max-edge-then-help",

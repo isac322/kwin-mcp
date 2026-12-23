@@ -348,21 +348,7 @@ def test_oracle_modules_share_no_code_with_the_product(module: str) -> None:
         elif isinstance(node, ast.ImportFrom) and node.module is not None:
             imported.append(node.module)
     # ``driver`` is the suite's client of the program under test.
-    product = {"driver", "kwin_mcp"}
-    assert not [name for name in imported if name.split(".")[0] in product], imported
-
-
-def test_no_test_imports_the_python_package() -> None:
-    """``python/kwin_mcp`` only starts the binary; the tests start the binary themselves."""
-    importing = re.compile(r"^\s*(?:from|import) kwin_mcp\b", re.MULTILINE)
-    package = {path.name for path in (REPO_ROOT / "python" / "kwin_mcp").glob("*.py")}
-    assert package == {"__init__.py", "__main__.py"}
-    offenders = [
-        path.relative_to(REPO_ROOT).as_posix()
-        for path in sorted(TESTS.rglob("*.py"))
-        if importing.search(path.read_text(encoding="utf-8"))
-    ]
-    assert offenders == []
+    assert not [name for name in imported if name.split(".")[0] == "driver"], imported
 
 
 def test_tool_surface_name_sets() -> None:

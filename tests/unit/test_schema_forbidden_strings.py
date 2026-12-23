@@ -207,7 +207,7 @@ def test_history_sections_are_recognized() -> None:
     assert _is_history_heading(roadmap, "#### detail") is None
     scanned = {path.relative_to(REPO_ROOT).as_posix() for path in _scanned_files()}
     assert {"README.md", "CHANGELOG.md", "crates/agent-kwin/README.md"} <= scanned
-    code = ("crates/agent-kwin/src/", "python/", "tests/")
+    code = ("crates/agent-kwin/src/", "tests/")
     assert not any(name.startswith(code) for name in scanned)
 
 

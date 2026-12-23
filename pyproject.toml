@@ -51,7 +51,6 @@ classifiers = [
     "Topic :: Software Development :: Quality Assurance",
     "Topic :: Desktop Environment :: K Desktop Environment (KDE)",
     "Environment :: X11 Applications :: KDE",
-    "Typing :: Typed",
 ]
 
 [project.urls]
@@ -65,14 +64,11 @@ Documentation = "https://github.com/isac322/kwin-mcp#readme"
 requires = ["maturin>=1.17,<2"]
 build-backend = "maturin"
 
-# The wheel holds the native programs agent-kwin, kwin-mcp and kwin-mcp-cli, and the package
-# behind `python -m kwin_mcp`.
+# The wheel holds only the native programs agent-kwin, kwin-mcp and kwin-mcp-cli.
 [tool.maturin]
 bindings = "bin"
 manifest-path = "crates/agent-kwin/Cargo.toml"
 features = ["kwin-mcp-package"]
-python-source = "python"
-module-name = "kwin_mcp"
 strip = true
 
 [dependency-groups]
@@ -123,7 +119,7 @@ select = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["driver", "kwin_mcp"]
+known-first-party = ["driver"]
 
 [tool.ruff.format]
 quote-style = "double"

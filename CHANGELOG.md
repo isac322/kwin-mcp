@@ -96,7 +96,7 @@ These changes are intentional. Each one keeps the capability; only the call shap
 ### Removed
 
 - 28 tool names, each replaced by a 1.0 call (see the table below): `screenshot`, `accessibility_tree`, `find_ui_elements`, `wait_for_element`, `list_windows`, `invoke_ui_action`, `mouse_click`, `mouse_move`, `mouse_scroll`, `mouse_drag`, `mouse_button_down`, `mouse_button_up`, `keyboard_type_unicode`, `keyboard_key`, `keyboard_key_down`, `keyboard_key_up`, `touch_multi_swipe`, `clipboard_get`, `clipboard_set`, `launch_app`, `read_app_log`, `focus_window`, `window_geometry`, `active_window`, `window_set_geometry`, `window_set_desktop`, `virtual_desktops` and `wayland_info`.
-- The Python implementation. The `kwin_mcp` package only provides `python -m kwin_mcp`; its modules, such as `kwin_mcp.core` and `kwin_mcp.cli`, are gone.
+- The Python implementation. There is no `kwin_mcp` module any more, so `import kwin_mcp` and `python -m kwin_mcp` fail; run `kwin-mcp`, which is installed next to that `python`.
 - The dependencies on `mcp`, PyGObject, dbus-python and Pillow, on `libei`, and on the programs `wl-clipboard`, `wtype`, `wayland-utils`, `dbus-send`, `scrot` and `xdotool`.
 
 #### Tool migration table

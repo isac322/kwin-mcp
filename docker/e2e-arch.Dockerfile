@@ -46,7 +46,6 @@ FROM rust:1.100.1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca
 COPY --from=uv-bin /uv /usr/local/bin/uv
 WORKDIR /build
 COPY pyproject.toml README.md LICENSE ./
-COPY python/ ./python/
 COPY crates/agent-kwin/ ./crates/agent-kwin/
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=cache,target=/usr/local/cargo/registry \
@@ -165,7 +164,6 @@ COPY --chown=1000:1000 tests/ /app/tests/
 COPY --chown=1000:1000 README.md CHANGELOG.md CONTRIBUTING.md ROADMAP.md /app/
 # Read-only references for the docs checks; the program itself is the installed wheel.
 COPY --chown=1000:1000 crates/agent-kwin/ /app/crates/agent-kwin/
-COPY --chown=1000:1000 python/ /app/python/
 COPY --chown=1000:1000 docker/README.md /app/docker/README.md
 COPY --chown=1000:1000 scripts/ /app/scripts/
 COPY --chown=1000:1000 integrations/ /app/integrations/

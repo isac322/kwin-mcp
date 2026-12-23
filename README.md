@@ -214,9 +214,6 @@ kwin-mcp
 # The same server under the program's own name
 agent-kwin mcp
 
-# As a Python module
-python -m kwin_mcp
-
 # Print the server's usage and options, then exit (does not start the server)
 kwin-mcp --help
 
@@ -675,7 +672,7 @@ cargo install --locked --path crates/agent-kwin
 kwin-mcp 1.0.0 is a breaking release with no aliases. Every 0.11 and 0.12 capability is still available, under one of 29 tool names with shared argument types:
 
 - 9 tool names are kept with new parameters or outputs, 28 are removed, and 20 are new. Calling a removed tool returns `Unknown tool: <name>. Removed in kwin-mcp 1.0; use <replacement>.`, so an agent that still knows the old names is told the new call.
-- The server is a native program. `uvx kwin-mcp`, `kwin-mcp`, `kwin-mcp-cli` and `python -m kwin_mcp` still work, but the package has no importable Python API any more.
+- The server is a native program. `uvx kwin-mcp`, `kwin-mcp` and `kwin-mcp-cli` still work. The package has no Python module any more: replace `python -m kwin_mcp` with `kwin-mcp`, which is installed next to that `python`.
 - PyGObject, dbus-python, Pillow, `libei`, `wl-clipboard`, `wtype` and `wayland-utils` are no longer used, and neither are the compiler and development headers that the Python bindings needed.
 - Unknown argument names are now rejected instead of silently ignored. A removed argument such as the old frame-capture delay list returns an error naming its replacement (`capture={delays_ms:[...]}`).
 - Coordinates are objects (`target={x, y}`, `from`, `to`, `center`, `frame={x, y, width, height}`), key combinations are one string (`"ctrl+shift"`), and every action that changes the screen accepts the same `capture` option.

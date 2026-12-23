@@ -163,7 +163,7 @@ M0 to M14 were built in Python. M15 replaced that implementation, so the module 
 - [x] Port the 29 tools to `crates/agent-kwin` with the same names, arguments and results
 - [x] Replace the helper programs and Python bindings with native D-Bus, Wayland, EIS, AT-SPI2 and X11 clients
 - [x] One binary with an MCP server (`agent-kwin mcp`), a REPL (`agent-kwin repl`) and one-shot commands that share a session through a per-session daemon
-- [x] Ship the binary in the PyPI package `kwin-mcp`, with `kwin-mcp`, `kwin-mcp-cli` and `python -m kwin_mcp` as before
+- [x] Ship the binary in the PyPI package `kwin-mcp`, with `kwin-mcp` and `kwin-mcp-cli` as before
 - [x] Remove the Python implementation; the E2E suite tests the installed binary
 - [ ] Manual test by the owner on a real desktop
 - [ ] Release 1.0.0

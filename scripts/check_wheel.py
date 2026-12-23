@@ -12,8 +12,7 @@ For every wheel:
   the product's primary keywords;
 - the platform tag is one PyPI accepts and no newer than the oldest glibc of a
   distribution with Plasma 6;
-- the archive holds the three executables and the package behind ``python -m kwin_mcp``,
-  and nothing else of the package, no bytecode cache and no test file.
+- the archive holds the three executables and its metadata, nothing else.
 
 Exits 1 and lists every mismatch otherwise. Only the standard library is used, so
 the gate runs before any project dependency is installed.
@@ -32,7 +31,6 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 EXECUTABLES = ("agent-kwin", "kwin-mcp", "kwin-mcp-cli")
-PACKAGE_FILES = frozenset(f"kwin_mcp/{name}" for name in ("__init__.py", "__main__.py", "py.typed"))
 # KDE neon and Fedora 40 have glibc 2.39.
 MAX_GLIBC = (2, 39)
 
@@ -78,18 +76,12 @@ def check_file_name(wheel: Path, name: str, version: str) -> list[str]:
 
 def check_contents(names: list[str]) -> list[str]:
     scripts = {path.rsplit("/", 1)[1] for path in names if ".data/scripts/" in path}
-    package = {path for path in names if path.startswith("kwin_mcp/")}
     problems = [f"wheel lacks executable {name}" for name in EXECUTABLES if name not in scripts]
-    problems.extend(f"wheel lacks {path}" for path in sorted(PACKAGE_FILES - package))
-    problems.extend(f"wheel ships unexpected {path}" for path in sorted(package - PACKAGE_FILES))
-    for path in names:
-        parts = path.split("/")
-        if "__pycache__" in parts or path.endswith((".pyc", ".pyo")):
-            problems.append(f"wheel ships bytecode {path}")
-        elif parts[0] == "tests" or any(
-            part.startswith("test_") and part.endswith(".py") for part in parts
-        ):
-            problems.append(f"wheel ships test file {path}")
+    problems.extend(
+        f"wheel ships unexpected {path}"
+        for path in names
+        if ".dist-info/" not in path and path.rsplit("/", 1)[-1] not in EXECUTABLES
+    )
     return problems
 
 

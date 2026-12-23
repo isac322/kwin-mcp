@@ -152,9 +152,9 @@ if [ "$status" -eq 0 ]; then
         --workdir /workspace \
         "$image_tag" \
         /bin/sh -c '
-            /opt/kwin-mcp-venv/bin/ruff check --no-cache python scripts tests &&
-            /opt/kwin-mcp-venv/bin/ruff format --check --no-cache python scripts tests &&
-            /opt/kwin-mcp-venv/bin/ty check python tests
+            /opt/kwin-mcp-venv/bin/ruff check --no-cache scripts tests &&
+            /opt/kwin-mcp-venv/bin/ruff format --check --no-cache scripts tests &&
+            /opt/kwin-mcp-venv/bin/ty check tests
         ' >"$artifact_dir/quality.log" 2>&1; then
         status=0
     else

@@ -59,7 +59,6 @@ Key files in `crates/agent-kwin/src/`:
 
 Other directories:
 
-- `python/kwin_mcp`: The package behind `python -m kwin_mcp`; it only starts the binary
 - `tests/driver`: The tests' client of the binary; `tests/e2e`, `tests/unit` and `tests/faults.py` use the binary only from outside
 
 ## Verification & Sync Checks

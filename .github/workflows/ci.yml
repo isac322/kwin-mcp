@@ -15,8 +15,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.3.0
-      - run: uvx --python ${{ matrix.python-version }} ruff check python scripts tests
-      - run: uvx --python ${{ matrix.python-version }} ruff format --check python scripts tests
+      - run: uvx --python ${{ matrix.python-version }} ruff check scripts tests
+      - run: uvx --python ${{ matrix.python-version }} ruff format --check scripts tests
 
   type-check:
     runs-on: ubuntu-26.04
@@ -28,7 +28,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libcairo2-dev libgirepository-2.0-dev libdbus-1-dev pkg-config
       - run: uv sync --locked --no-install-project
-      - run: uv run --no-sync ty check python tests
+      - run: uv run --no-sync ty check tests
 
   wheel:
     name: wheel (${{ matrix.arch }})

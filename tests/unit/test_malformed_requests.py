@@ -125,3 +125,9 @@ def test_invalid_utf8_is_replaced() -> None:
 @pytest.mark.parametrize("end", [b"", b"\r"])
 def test_last_line_needs_no_newline(end: bytes) -> None:
     assert answers(PING + end) == [PONG]
+
+
+def test_an_unknown_prompt_is_an_invalid_parameter() -> None:
+    line = b'{"jsonrpc":"2.0","id":5,"method":"prompts/get","params":{"name":"nope"}}\n'
+    error = {"code": -32602, "message": "Unknown prompt: nope"}
+    assert answers(line) == [{"jsonrpc": "2.0", "id": 5, "error": error}]

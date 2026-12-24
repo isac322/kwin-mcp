@@ -390,6 +390,7 @@ fn tool_command(verb: &'static str, tool: &'static ToolDef) -> Command {
         "session_start" | "session_connect" => command.arg(
             Arg::new("idle-timeout")
                 .long("idle-timeout")
+                .allow_hyphen_values(true)
                 .value_name("DURATION")
                 .value_parser(parse_duration)
                 .help("End the session after this time without a command, e.g. 90s, 30m or 2h"),

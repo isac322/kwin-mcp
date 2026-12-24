@@ -153,10 +153,10 @@ agent-kwin element act app=kcalc,role=button,query=Seven,match=exact Press
 # Type the rest with the keyboard.
 agent-kwin window focus app_id=kcalc
 agent-kwin keyboard type "+3"
-agent-kwin keyboard press Return
 
-# Save a screenshot and copy it before the session's files are removed.
-cp "$(agent-kwin --json screen capture | jq -r .path)" result.png
+# Press Return, take a screenshot once the result is drawn, and copy it before the session's
+# files are removed.
+cp "$(agent-kwin --json keyboard press Return --capture delays_ms=500 | jq -r '.frames[0].path')" result.png
 
 agent-kwin session stop
 ```

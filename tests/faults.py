@@ -359,7 +359,7 @@ def sessions_are_listed_and_stopped_together() -> None:
 
 
 def idle_session_ends_and_a_used_one_stays() -> None:
-    for bad in ("30", "0s", "soon"):
+    for bad in ("30", "0s", "soon", "-1m"):
         refused = cli("session", "start", "--idle-timeout", bad)
         assert refused.returncode == 2 and "90s, 30m or 2h" in refused.stderr, refused
     ok("session", "start", "--idle-timeout", "6s")

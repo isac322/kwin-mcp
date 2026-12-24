@@ -1019,8 +1019,7 @@ impl ServerHandler for Server {
         request: GetPromptRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<GetPromptResponse, ErrorData> {
-        // Code 0 is what the Python SDK answers.
-        Err(ErrorData::new(ErrorCode(0), format!("Unknown prompt: {}", request.name), None))
+        Err(ErrorData::invalid_params(format!("Unknown prompt: {}", request.name), None))
     }
 
     /// Accept a subscription to nothing: every list is static, so no notification is ever sent.

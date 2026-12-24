@@ -350,7 +350,7 @@ impl<'de> Deserialize<'de> for DbusArg {
 // ── Shared result parts ──────────────────────────────────────────────────
 
 /// The value unless it is unset or empty, which Python's truth tests treat alike.
-fn non_empty(value: &Option<String>) -> Option<&str> {
+pub(crate) fn non_empty(value: &Option<String>) -> Option<&str> {
     value.as_deref().filter(|value| !value.is_empty())
 }
 
@@ -767,7 +767,7 @@ impl WindowList {
         let only_active = filter.is_some_and(WindowSelector::is_active_only);
         match self.windows.as_slice() {
             [] => {
-                if let Some(id) = filter.and_then(|filter| filter.id.as_deref()) {
+                if let Some(id) = filter.and_then(|filter| non_empty(&filter.id)) {
                     format!("No window with id {}.", repr_str(id))
                 } else if let Some(app_id) = filter.and_then(|filter| non_empty(&filter.app_id)) {
                     format!("No windows found for '{app_id}'.")

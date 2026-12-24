@@ -532,6 +532,9 @@ impl InputBackend {
             )));
         }
         self.mouse_move(x, y)?;
+        if delta == 0 {
+            return Ok(());
+        }
         sleep(SETTLE);
         if discrete {
             // Split whole detents across the increments. The split works on the magnitude: floor
@@ -1801,6 +1804,15 @@ mod tests {
         let drag = backend.mouse_drag(0, 0, 20, 0, Left, None, &waypoints, 0);
         assert_eq!(refusal(drag), "timestamp out of range for platform time_t");
         assert_eq!(fake.take().last(), Some(&Button(BTN_LEFT, false)));
+    }
+
+    #[test]
+    fn a_scroll_by_nothing_only_moves() {
+        for discrete in [false, true] {
+            let (mut backend, fake) = setup();
+            backend.mouse_scroll(10, 20, 0, false, discrete, 3).unwrap();
+            assert_eq!(fake.take(), [Motion(9.0, 20.0), Motion(10.0, 20.0)]);
+        }
     }
 
     #[test]

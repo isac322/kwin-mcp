@@ -210,13 +210,15 @@ def test_steps_zero_clamped_to_one(engine: AutomationEngine, probe: Probe) -> No
             (0.0, True),
         ], events
 
-    # delta=0 succeeds and sends no scroll event (SPEC-GAP-11).
+    # delta=0 moves the pointer and sends no scroll event (SPEC-GAP-11).
     mark = probe.park()
     result = engine.pointer_scroll(target, delta=0)
     assert result.delta == 0 and result.warnings == []
     assert result.render() == f"Scrolled vertical (smooth) by 0 at ({target.x}, {target.y})"
     time.sleep(0.5)
-    assert of_kind(probe.events_since(mark), "scroll") == []
+    events = probe.events_since(mark)
+    assert kinds(events) == ["motion", "motion"], events
+    assert (events[1]["x"], events[1]["y"]) == (300, 200)
 
 
 @pytest.mark.qa("QA-INP-020")

@@ -860,6 +860,7 @@ impl Engine {
 
     fn pointer_click(&mut self, params: PointerClickParams) -> Result<PointerClickResult> {
         let PointerClickParams { target, button, count, modifiers, hold_ms, capture } = params;
+        let modifiers = modifiers.filter(|chord| !chord.is_empty());
         if !(1..=3).contains(&count) {
             return Err(Error::Invalid(format!("count must be 1, 2 or 3, got {count}.")));
         }
@@ -911,11 +912,9 @@ impl Engine {
         let [(point, element)] = self.resolve_targets([&target])?;
         let input = self.require_input()?;
         warnings.extend(input.moved_while_held(None));
-        if delta != 0 {
-            let horizontal = axis == ScrollAxis::Horizontal;
-            let discrete = unit == ScrollUnit::Detent;
-            input.mouse_scroll(point.x, point.y, delta, horizontal, discrete, steps)?;
-        }
+        let horizontal = axis == ScrollAxis::Horizontal;
+        let discrete = unit == ScrollUnit::Detent;
+        input.mouse_scroll(point.x, point.y, delta, horizontal, discrete, steps)?;
         Ok(PointerScrollResult {
             action: self.input_epilogue(
                 "pointer_scroll",
@@ -935,6 +934,7 @@ impl Engine {
     fn pointer_drag(&mut self, params: PointerDragParams) -> Result<PointerDragResult> {
         let PointerDragParams { from, to, button, modifiers, waypoints, dwell_ms, capture } =
             params;
+        let modifiers = modifiers.filter(|chord| !chord.is_empty());
         let modifier_codes = modifier_keycodes(modifiers.as_deref())?;
         let waypoints: Vec<(i64, i64, i64)> =
             waypoints.unwrap_or_default().iter().map(|w| (w.x, w.y, w.dwell_ms)).collect();
@@ -1874,6 +1874,18 @@ mod tests {
         assert_eq!(engine.session_info().session, None);
         assert_eq!(engine.gate(Gate::NoSession), Ok(()));
         assert_eq!(runtime(engine.gate(Gate::Input)), NO_SESSION_TEXT);
+    }
+
+    #[test]
+    fn empty_modifiers_are_none() {
+        let point = json!({"x": 1, "y": 2});
+        for (tool, arguments) in [
+            ("pointer_click", json!({"target": point, "modifiers": ""})),
+            ("pointer_drag", json!({"from": point, "to": point, "modifiers": ""})),
+        ] {
+            // Past the check of the arguments, which comes first.
+            assert_eq!(runtime(execute(tool, arguments)), NO_SESSION_TEXT, "{tool}");
+        }
     }
 
     // -- window_place --

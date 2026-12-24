@@ -1472,7 +1472,7 @@ extra_tests = []
 slow = false
 
 [items."QA-INP-019"]
-title = "steps <1 clamp to 1; delta=0 = no events, success"
+title = "steps <1 clamp to 1; delta=0 only moves the pointer"
 priority = "P1"
 auto = "e2e"
 check = "pytest"

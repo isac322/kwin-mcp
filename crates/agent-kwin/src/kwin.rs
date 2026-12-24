@@ -19,7 +19,7 @@ use zbus::{Connection, MessageStream};
 
 use crate::bus::{Bus, BusError};
 use crate::error::{Error, Result};
-use crate::models::{Desktop, Rect, Window, WindowKind, WindowSelector};
+use crate::models::{Desktop, Rect, Window, WindowKind, WindowSelector, non_empty};
 use crate::process::usable_temp_dir;
 use crate::pyfmt::{bare_field, quoted_field, repr_list, repr_str};
 
@@ -918,8 +918,8 @@ pub fn describe_selector(selector: &WindowSelector) -> String {
 /// The windows matching every set field of `selector`, in their original order.
 ///
 /// `id` is exact; `app_id` (the resource class) and `caption` are case-insensitive substrings;
-/// `active` is equality; `kind` is membership. An unset field, or no selector, matches every
-/// window of every kind. An empty `kind` list is an error.
+/// `active` is equality; `kind` is membership. An unset or empty field, or no selector, matches
+/// every window of every kind. An empty `kind` list is an error.
 pub fn select_windows(
     mut windows: Vec<Window>,
     selector: Option<&WindowSelector>,
@@ -931,7 +931,7 @@ pub fn select_windows(
     let app_id = selector.app_id.as_ref().map(|text| text.to_lowercase());
     let caption = selector.caption.as_ref().map(|text| text.to_lowercase());
     windows.retain(|window| {
-        selector.id.as_ref().is_none_or(|id| window.id == *id)
+        non_empty(&selector.id).is_none_or(|id| window.id == id)
             && app_id.as_ref().is_none_or(|text| window.app_id.to_lowercase().contains(text))
             && caption.as_ref().is_none_or(|text| window.caption.to_lowercase().contains(text))
             && selector.active.is_none_or(|active| window.active == active)
@@ -1386,8 +1386,10 @@ mod tests {
     fn selector_matching_rules() {
         let all: Vec<String> = pool().into_iter().map(|window| window.id).collect();
         let all: Vec<&str> = all.iter().map(String::as_str).collect();
-        let cases: [(Value, &[&str]); 17] = [
+        let cases: [(Value, &[&str]); 19] = [
             (json!({}), &all),
+            (json!({"id": "", "app_id": "", "caption": ""}), &all),
+            (json!({"id": "", "caption": "about"}), &["{kcalc-about}"]),
             (json!({"id": "{kcalc-about}"}), &["{kcalc-about}"]),
             (json!({"id": "{KCALC}"}), &[]),
             (json!({"id": "kcalc"}), &[]),

@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `session_start(output_count=1)` creates any positive number of virtual KWin outputs. `screen_width` and `screen_height` apply to each output; with multiple outputs, `session.screen` reports the KWin workspace union instead of one output's size.
 
 ### Fixed
+- Strict `element_act` refuses a locator that names no element, such as `{strict: {}}` or `{strict: {app: "kcalc"}}`, with `strict locator requires query, role or states`, instead of acting on the only element in that application. `element_query` still accepts app-only and empty locators.
 - Locator documentation now uses the AT-SPI `button` role reported by current desktop environments instead of the misleading `push button` example.
 - Locator queries, waits, and strict actions now reject unknown state nicks against the installed AT-SPI `StateType`, with spelling suggestions when available, instead of treating typos as non-matches or successful absent waits. State nicks remain case-sensitive; arbitrary provider-defined, non-localized role names remain supported without an allowlist.
 

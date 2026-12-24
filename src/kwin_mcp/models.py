@@ -223,6 +223,13 @@ class StrictAddr(_Input):
 
     strict: Locator
 
+    @model_validator(mode="after")
+    def validate_names_an_element(self) -> Self:
+        """``app`` alone does not name an element; require query, role, or states."""
+        if not (self.strict.query or self.strict.role or self.strict.states):
+            raise ValueError("strict locator requires query, role or states")
+        return self
+
 
 # One element to act on: {ref} or {strict: Locator}; {ref, strict} matches neither arm.
 ElementAddress = RefAddr | StrictAddr

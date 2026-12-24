@@ -261,7 +261,7 @@ def test_held_symbols_keep_their_hidden_modifiers_to_themselves(
         ]
         assert _pressed(probe, "ctrl+z") == ["Control_L", "z"]
 
-        engine.keyboard_hold("press", "@")
+        _key_events(probe, lambda: engine.keyboard_hold("press", "@"))
         error = _refused(probe, lambda: engine.keyboard_type("é", method="unicode"))
         assert "@ is held by keyboard_hold" in error, error
         assert engine.keyboard_hold("release", "@").held == HeldInput()

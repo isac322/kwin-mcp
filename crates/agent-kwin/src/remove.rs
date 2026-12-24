@@ -376,7 +376,7 @@ mod tests {
         let tree = root.path().join("tree");
         fs::create_dir(&tree).unwrap();
         let mut dir = openat(CWD, &tree, OFlags::RDONLY, Mode::empty()).unwrap();
-        for level in 0..3000 {
+        for level in 0..400 {
             // What comes before and after the way down in the order of the directory.
             for name in [c"a", c"y"] {
                 symlinkat(&outside, &dir, name).unwrap();

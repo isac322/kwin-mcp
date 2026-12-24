@@ -319,3 +319,16 @@ def test_windows_are_listed_after_the_temporary_directory_filled_up(tmp_path: Pa
 
         _call(server, reader, "window_list", {})
         assert _call(server, reader, "desktop_list", {})["desktops"]
+
+
+@pytest.mark.usefixtures("mounts")
+def test_a_session_starts_without_a_configured_runtime_directory() -> None:
+    script = "mount -t tmpfs none /run && mkdir -p -m 700 /run/user/0 && exec kwin-mcp"
+    without = ("env", "--unset=XDG_RUNTIME_DIR")
+    with _server(*AS_ROOT_OF_A_NAMESPACE, *without, "sh", "-c", script) as (server, reader):
+        _start_server_session(server, reader)
+        _launch_server_app(server, reader, 3, "kcalc")
+        query: dict[str, object] = {"locator": {"app": "kcalc"}, "wait": {"timeout_ms": 15000}}
+        assert _call(server, reader, "element_query", query)["wait"]["satisfied"]
+        assert _call(server, reader, "wayland_list", {})["globals"]
+        assert _stop(server, reader)["warnings"] == []

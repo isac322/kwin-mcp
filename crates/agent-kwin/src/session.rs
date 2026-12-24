@@ -27,8 +27,9 @@ use crate::error::{Error, Result};
 use crate::models::{AppEntry, AppLogResult, HomeMode, KeptPaths, Retention, SessionKind};
 use crate::process::{self, Child, Exec, KILL_GRACE, Registry, TERM_GRACE};
 use crate::progress;
+use crate::pyfmt::repr_str;
 use crate::sound;
-use crate::supervisor::{DATA_DIR, Options, SERVICE_DIR_PREFIX};
+use crate::supervisor::{DATA_DIR, Options, RUNTIME_DIR_VARIABLE, SERVICE_DIR_PREFIX};
 
 pub(crate) const A11Y_BUS_NAME: &str = "org.a11y.Bus";
 pub(crate) const A11Y_BUS_PATH: &str = "/org/a11y/bus";
@@ -120,7 +121,7 @@ impl SessionEnv {
     pub fn new(vars: BTreeMap<OsString, OsString>) -> Self {
         let get = |name: &str| vars.get(OsStr::new(name)).cloned();
         let display = get("WAYLAND_DISPLAY").unwrap_or_default();
-        let wayland_socket = runtime_dir(get("XDG_RUNTIME_DIR")).join(display);
+        let wayland_socket = runtime_dir(get(RUNTIME_DIR_VARIABLE)).join(display);
         Self { vars, wayland_socket }
     }
 
@@ -154,7 +155,7 @@ impl Session {
         let host = Host {
             registry: Arc::clone(process::registry()),
             temp_dir: process::temp_dir()?.to_owned(),
-            runtime_dir: runtime_dir(env::var_os("XDG_RUNTIME_DIR")),
+            runtime_dir: runtime_dir(env::var_os(RUNTIME_DIR_VARIABLE)),
         };
         // Read from the server's environment, never from what a client can set for a session.
         let atspi_direct_start =
@@ -320,6 +321,13 @@ impl VirtualSession {
         progress_total: f64,
         supervisor: impl FnOnce(&Path, &Path) -> io::Result<Command>,
     ) -> Result<Self> {
+        if !host.runtime_dir.is_dir() {
+            return Err(Error::Runtime(format!(
+                "No runtime directory: {} does not exist.\n\
+                 Set {RUNTIME_DIR_VARIABLE} to an existing directory that only you can access.",
+                repr_str(&host.runtime_dir.to_string_lossy())
+            )));
+        }
         let mut session = Self {
             info: RunningInfo::default(),
             retention: config.retention,
@@ -649,8 +657,11 @@ fn kept_dir(path: Option<&Path>, keep: bool) -> Option<String> {
     path.filter(|path| keep && path.is_dir()).map(|path| path.display().to_string())
 }
 
-fn runtime_dir(configured: Option<OsString>) -> PathBuf {
-    configured.map_or_else(|| format!("/run/user/{}", getuid()).into(), PathBuf::from)
+/// The configured runtime directory, or the usual one when none is set.
+pub(crate) fn runtime_dir(configured: Option<OsString>) -> PathBuf {
+    configured
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(|| format!("/run/user/{}", getuid()).into(), PathBuf::from)
 }
 
 /// Create a directory only we can read and that outlives this process's handles to it.
@@ -693,6 +704,12 @@ fn set(vars: &mut Vars, name: &str, value: impl Into<OsString>) {
 
 fn unset(vars: &mut Vars, name: &str) {
     vars.remove(OsStr::new(name));
+}
+
+/// Name the runtime directory also when the host's environment does not: Wayland needs it.
+fn set_runtime_dir(vars: &mut Vars) {
+    let dir = runtime_dir(vars.remove(OsStr::new(RUNTIME_DIR_VARIABLE)));
+    set(vars, RUNTIME_DIR_VARIABLE, dir);
 }
 
 fn set_isolated_home(vars: &mut Vars, home: Option<&Path>) {
@@ -746,6 +763,7 @@ fn compositor_vars(
     ] {
         unset(&mut vars, name);
     }
+    set_runtime_dir(&mut vars);
     set_isolated_home(&mut vars, home);
     set(&mut vars, "XDG_CONFIG_HOME", config_dir);
     sound::set_vars(&mut vars, service_dir);
@@ -786,6 +804,7 @@ fn virtual_app_vars(
     extra_env: &BTreeMap<String, String>,
 ) -> Vars {
     set_app_vars(&mut vars, info);
+    set_runtime_dir(&mut vars);
     set_isolated_home(&mut vars, info.home_dir.as_deref());
     // X11 apps would silently open on the user's real desktop instead of failing: the virtual
     // compositor starts no Xwayland. An explicit DISPLAY in extra_env still applies.
@@ -807,6 +826,7 @@ fn live_app_vars(mut vars: Vars, info: &RunningInfo, extra_env: &BTreeMap<String
 fn session_vars(mut vars: Vars, info: &RunningInfo) -> Vars {
     set_dbus_address(&mut vars, info);
     set_wayland_display(&mut vars, info);
+    set_runtime_dir(&mut vars);
     set_isolated_home(&mut vars, info.home_dir.as_deref());
     set(&mut vars, "QT_QPA_PLATFORM", "wayland");
     unset(&mut vars, "DISPLAY");
@@ -1387,6 +1407,39 @@ mod tests {
         }
         let live = live_app_vars(host, &info, &BTreeMap::new());
         assert_eq!(get(&live, "WAYLAND_SOCKET"), None);
+    }
+
+    #[test]
+    fn the_session_is_told_the_runtime_directory() {
+        let usual = format!("/run/user/{}", getuid());
+        for (host, expected) in [
+            (vars(&[]), &*usual),
+            (vars(&[("XDG_RUNTIME_DIR", "")]), &*usual),
+            (vars(&[("XDG_RUNTIME_DIR", "/run/mine")]), "/run/mine"),
+        ] {
+            for env in virtual_environments(&host) {
+                assert_eq!(get(&env, "XDG_RUNTIME_DIR"), Some(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn a_missing_runtime_directory_is_named() {
+        let harness = Harness::new();
+        fs::remove_dir(&harness.host.runtime_dir).unwrap();
+        let error = harness
+            .start_script(HomeMode::Isolated, Retention::default(), "exit")
+            .unwrap_err()
+            .to_string();
+        let dir = harness.host.runtime_dir.display();
+        assert_eq!(
+            error,
+            format!(
+                "No runtime directory: '{dir}' does not exist.\n\
+                 Set XDG_RUNTIME_DIR to an existing directory that only you can access."
+            )
+        );
+        assert!(harness.temp_dirs("agent-kwin-").is_empty());
     }
 
     #[test]

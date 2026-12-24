@@ -32,7 +32,8 @@ use crate::models::{Frame, ImageMapping, Point, Rect};
 use crate::process::{check_sleep, close_descriptors, os_error, temp_dir};
 use crate::progress;
 use crate::pyfmt::fmt_g;
-use crate::session::RunningInfo;
+use crate::session::{RunningInfo, runtime_dir};
+use crate::supervisor::RUNTIME_DIR_VARIABLE;
 use crate::topology::{
     self, FrameMapping, IntRect, Layout, OutputGeometry, Version, WorkspaceTopology,
 };
@@ -1043,7 +1044,8 @@ impl<'a> Spectacle<'a> {
         command
             .env("QT_QPA_PLATFORM", "wayland")
             .env_remove("DISPLAY")
-            .env_remove("WAYLAND_SOCKET");
+            .env_remove("WAYLAND_SOCKET")
+            .env(RUNTIME_DIR_VARIABLE, runtime_dir(env::var_os(RUNTIME_DIR_VARIABLE)));
 
         let finished = run_bounded(&mut command, Duration::from_secs_f64(timeout_s))?;
         let stderr = finished.stderr.trim();

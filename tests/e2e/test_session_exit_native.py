@@ -21,6 +21,7 @@ from test_exit_cleanup_virtual import (
     SERVER_EXIT_TIMEOUT_TOOL_OVERRUN_SECONDS,
     SESSION_START_TIMEOUT_SECONDS,
     _assert_session_gone,
+    _cmdline,
     _connect_live_session,
     _element_wait_request,
     _fire_overrun_tool,
@@ -129,6 +130,21 @@ def test_eof_during_an_element_wait_is_bounded_and_clean(progress_token: bool) -
 
         _leave(server, "eof", SERVER_EXIT_TIMEOUT_TOOL_OVERRUN_SECONDS)
 
+        _assert_session_gone(pgid, app_pid)
+
+
+def test_eof_during_an_element_wait_is_bounded_when_kwin_hangs() -> None:
+    """A KWin that answers nothing is killed; the exit does not wait for its replies."""
+    with _server() as (server, reader):
+        app_pid = _start_server_session_with_app(server, reader)
+        pgid = _session_pgid(server.pid)
+        assert pgid is not None
+        (kwin,) = (pid for pid in _group_pids(pgid) if _cmdline(pid)[0].endswith("kwin_wayland"))
+        _send(server, _element_wait_request(4, progress_token=False, timeout_ms=40000))
+        time.sleep(1.0)
+        os.kill(kwin, signal.SIGSTOP)
+        stderr = _leave(server, "eof", SERVER_EXIT_TIMEOUT_TOOL_OVERRUN_SECONDS)
+        assert "serialized session_stop path (completed" in stderr, stderr
         _assert_session_gone(pgid, app_pid)
 
 

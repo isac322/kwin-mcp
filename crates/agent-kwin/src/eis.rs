@@ -44,7 +44,7 @@ const SEAT_INTERFACES: [&str; 6] = [
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDSHAKE_POLL: Duration = Duration::from_millis(300);
-/// How long `sync` waits for KWin to answer before giving up.
+/// How long `sync` and `close` wait for KWin to answer before giving up.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long a sender waits for KWin to replace a removed or paused device. KWin removes the old
 /// device, adds the replacement and resumes it inside one change (keyboard layout reconfigure,
@@ -863,14 +863,15 @@ impl InputClient for EisClient {
         // Close the socket before KWin drops the connection, so no message hits a closed one.
         self.context = None;
         if let Some((bus, cookie)) = self.remote.take() {
-            // Best effort: KWin also cleans up when the bus client disappears.
+            // Best effort: KWin also cleans up when the bus client disappears. The exit waits for
+            // this call, so a KWin that hangs must not hold it for long.
             let _ = bus.call(
                 EIS_SERVICE,
                 EIS_PATH,
                 EIS_INTERFACE,
                 "disconnect",
                 &(cookie,),
-                DBUS_TIMEOUT,
+                SYNC_TIMEOUT,
             );
         }
     }

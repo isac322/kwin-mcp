@@ -14,6 +14,7 @@ use crate::keymap::{
 };
 use crate::layout::Layout;
 use crate::models::{HeldInput, MouseButtonName, RouteKind, TypeRoute};
+use crate::process::check_sleep;
 use crate::progress;
 use crate::screenshot::x11_physical_point;
 use crate::session::SessionEnv;
@@ -79,6 +80,7 @@ pub async fn aborted() {
 
 /// Sleep inside a gesture; fails once the process is exiting.
 fn wait(duration: Duration) -> Result<()> {
+    check_sleep(duration)?;
     let aborted = ABORT.0.lock().unwrap_or_else(PoisonError::into_inner);
     let (aborted, _) = ABORT
         .1
@@ -1790,6 +1792,15 @@ mod tests {
             };
             assert_eq!(fake.take()[2..4], [step, step]);
         }
+    }
+
+    #[test]
+    fn an_endless_dwell_fails_and_releases_the_button() {
+        let (mut backend, fake) = setup();
+        let waypoints = [(10, 0, 9_000_000_000_000_000)];
+        let drag = backend.mouse_drag(0, 0, 20, 0, Left, None, &waypoints, 0);
+        assert_eq!(refusal(drag), "timestamp out of range for platform time_t");
+        assert_eq!(fake.take().last(), Some(&Button(BTN_LEFT, false)));
     }
 
     #[test]

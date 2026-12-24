@@ -34,6 +34,7 @@ use crate::models::{
     DepthLimit, ElementAddress, Locator, MatchMode, NameSource, Rect, UIElement, UnansweredApp,
     WaitUntil,
 };
+use crate::process::check_sleep;
 use crate::progress;
 use crate::pyfmt::{bare_field, bare_list, fmt_g, prose_field, quoted_field, repr_list, repr_str};
 use crate::schema::close_match;
@@ -392,6 +393,7 @@ impl Accessibility {
         let criteria = Criteria::new(locator)?;
         let wait_time = millis(timeout_ms);
         let interval = millis(poll_interval_ms).max(MIN_POLL_INTERVAL);
+        check_sleep(interval.min(wait_time))?;
         let description = format!("Waiting for {}", locator.describe());
         let start = Instant::now();
         let mut last_reported = 0.0;
@@ -3342,6 +3344,21 @@ mod tests {
         assert!(error.ends_with(retried), "{error}");
         // Each attempt is a connection of its own.
         assert_eq!(fixture.a11y.generation, 2);
+    }
+
+    #[test]
+    fn a_poll_interval_without_end_is_refused() {
+        let mut fixture = Fixture::with_windows(Vec::new(), Arc::new(|_: &str| Some(Vec::new())));
+        let endless = 9_000_000_000_000_000;
+        let locator = locator(json!({"query": "zzz"}));
+        let mut wait = |timeout_ms, poll_interval_ms| {
+            let until = WaitUntil::Present;
+            fixture.a11y.wait(&fixture.env, &locator, 15, until, timeout_ms, poll_interval_ms)
+        };
+        let error = wait(endless, endless).err().unwrap();
+        assert_eq!(error.to_string(), "timestamp out of range for platform time_t");
+        // The timeout bounds the interval.
+        assert!(!wait(50, endless).unwrap().1);
     }
 
     #[test]

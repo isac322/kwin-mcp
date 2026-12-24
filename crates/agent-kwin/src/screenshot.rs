@@ -29,7 +29,7 @@ use crate::deps;
 use crate::error::{Error, Result};
 use crate::kwin::KWin;
 use crate::models::{Frame, ImageMapping, Point, Rect};
-use crate::process::{close_descriptors, temp_dir};
+use crate::process::{check_sleep, close_descriptors, temp_dir};
 use crate::progress;
 use crate::pyfmt::fmt_g;
 use crate::session::RunningInfo;
@@ -511,6 +511,7 @@ pub fn capture_frame_burst(
     let target = Target::new(info, include_cursor);
     let mut delays: Vec<i64> = delays_ms.iter().map(|delay| (*delay).max(0)).collect();
     delays.sort_unstable();
+    check_sleep(Duration::from_millis(delays[delays.len() - 1].unsigned_abs()))?;
 
     // One counter across backend fallbacks keeps reported progress increasing.
     let saved = Cell::new(0_usize);
@@ -1668,6 +1669,18 @@ mod tests {
         let published = names(directory.path());
         assert_eq!(published.len(), 2);
         assert!(published.iter().all(|name| pattern.is_match(name)), "{published:?}");
+    }
+
+    #[test]
+    fn a_delay_without_end_is_refused_before_any_frame() {
+        let burst =
+            |delay| capture_frame_burst(&RunningInfo::default(), &[0, delay], true, None, 0);
+        for delay in [9_223_372_036_855, 9_000_000_000_000_000, i64::MAX] {
+            assert_eq!(
+                burst(delay).unwrap_err().to_string(),
+                "timestamp out of range for platform time_t"
+            );
+        }
     }
 
     #[test]

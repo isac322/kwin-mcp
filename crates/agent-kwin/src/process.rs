@@ -75,6 +75,14 @@ pub fn close_descriptors(command: &mut Command) -> &mut Command {
     unsafe { command.pre_exec(close) }
 }
 
+/// Refuse a sleep that would never end, at the limit of Python's `time.sleep` and with its words.
+pub fn check_sleep(duration: Duration) -> Result<()> {
+    if i64::try_from(duration.as_nanos()).is_err() {
+        return Err(Error::invalid("timestamp out of range for platform time_t"));
+    }
+    Ok(())
+}
+
 /// The directory for temporary files: the first one in which a file can be written, in the order
 /// of Python's `tempfile.gettempdir()`. The choice stands for the life of this process.
 pub fn temp_dir() -> Result<&'static Path> {

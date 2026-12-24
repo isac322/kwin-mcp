@@ -10,7 +10,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -428,9 +428,11 @@ fn serve(session: &str) -> io::Result<i32> {
     rustix::stdio::dup2_stdin(File::open("/dev/null")?)?;
     listener.set_nonblocking(true)?;
 
+    let paths = Paths::new(session);
     let daemon = Arc::new(Daemon {
         engine: EngineThread::spawn(0),
-        paths: Paths::new(session),
+        socket: file_id(&paths.socket),
+        paths,
         activity: Arc::new(Mutex::new(Activity::new())),
         retired: AtomicBool::new(false),
     });
@@ -441,6 +443,8 @@ fn serve(session: &str) -> io::Result<i32> {
 struct Daemon {
     engine: EngineThread,
     paths: Paths,
+    /// The socket file of this daemon, to tell it from one that a later daemon put in its place.
+    socket: Option<(u64, u64)>,
     activity: Arc<Mutex<Activity>>,
     retired: AtomicBool,
 }
@@ -547,11 +551,17 @@ async fn run(
     Ok(code)
 }
 
+/// What identifies the file at `path`, whatever later gets that name.
+fn file_id(path: &Path) -> Option<(u64, u64)> {
+    fs::symlink_metadata(path).ok().map(|file| (file.dev(), file.ino()))
+}
+
 impl Daemon {
     /// Remove the socket, so that the next `session start` begins a new daemon. Only once: a
     /// second removal could hit the socket of that new daemon.
     fn retire(&self) {
-        if !self.retired.swap(true, Ordering::SeqCst) {
+        let own = self.socket.is_some() && self.socket == file_id(&self.paths.socket);
+        if own && !self.retired.swap(true, Ordering::SeqCst) {
             let _ = fs::remove_file(&self.paths.socket);
             let _ = fs::remove_file(&self.paths.log);
         }

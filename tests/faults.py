@@ -358,6 +358,22 @@ def sessions_are_listed_and_stopped_together() -> None:
     assert listed() == {}
 
 
+def a_daemon_leaves_the_socket_of_its_successor() -> None:
+    """The first daemon's directory is gone, so a second one of the same name can start."""
+    ok("session", "start")
+    (first,) = [p for p, a in processes().items() if "__daemon" in a]
+    shutil.rmtree(RUNTIME / "agent-kwin")
+    ok("session", "start")
+    os.kill(first, signal.SIGTERM)
+    deadline = time.monotonic() + 15
+    while first in processes() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert first not in processes()
+    ok("session", "info")
+    ok("session", "stop")
+    settles_clean()
+
+
 def idle_session_ends_and_a_used_one_stays() -> None:
     for bad in ("30", "0s", "soon", "-1m"):
         refused = cli("session", "start", "--idle-timeout", bad)

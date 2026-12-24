@@ -1628,13 +1628,20 @@ pub struct AppLogResult {
     pub log_path: String,
     pub lines: Vec<String>,
     pub truncated: bool,
+    /// Bytes left out before `lines` because the whole log is too large; only the text says it.
+    #[serde(skip)]
+    pub omitted_bytes: u64,
 }
 
 impl AppLogResult {
     pub fn render(&self) -> String {
         let mut text = format!("App log of PID {}: {}", self.pid, self.log_path);
         if self.truncated {
-            text.push_str(&format!(" (last {} lines)", self.lines.len()));
+            text.push_str(&format!(" (last {} lines", self.lines.len()));
+            if self.omitted_bytes > 0 {
+                text.push_str(&format!("; the first {} bytes are left out", self.omitted_bytes));
+            }
+            text.push(')');
         }
         text.push('\n');
         if self.lines.is_empty() {

@@ -352,7 +352,7 @@ kwin-mcp registers 29 tools. Parameters are listed in schema order: a bare name 
 | Tool | Parameters | Description |
 |------|-----------|-------------|
 | `app_launch` | `command`, `env?=null` | Launch a program in the session, split like a POSIX shell would (but no shell runs), in its own process group, with stdin closed. `env` adds environment variables for this process. stdout and stderr go to a log file read with `app_log`. An empty command, unbalanced quotes, or a NUL byte in the command or an env value is an error; an env name that is empty or contains `=` is also invalid. A failed launch keeps the session running; call `session_stop` to roll back. Returns `pid`, `log_path` and `log_uri`. |
-| `app_log` | `pid`, `last_n_lines?=50` | Return the tail of the captured stdout/stderr of an app launched with `app_launch` (`session_info` lists the PIDs). `last_n_lines=0` returns the whole log. |
+| `app_log` | `pid`, `last_n_lines?=50` | Return the tail of the captured stdout/stderr of an app launched with `app_launch` (`session_info` lists the PIDs). `last_n_lines=0` returns the whole log, or the end of one over 10 MB with a note of what is left out. |
 
 ### Screen Capture (1 tool)
 
@@ -431,7 +431,7 @@ Long-running tools send MCP progress notifications when the client includes a `p
 
 ### MCP Resources and Instructions
 
-The server also publishes read-only resources: `kwin://session` (the `session_info` result), `kwin://windows` (the `window_list` result), `kwin://desktops` (the `desktop_list` result), `kwin://apps/{pid}/log` (an app's whole log, with PID completion) and `kwin://screenshots/{name}` (a saved PNG, as named in a frame's `uri`). Every resource has a tool equivalent. The server `instructions` describe the session lifecycle, the coordinate space, the preferred targeting order (`element_act` on an element from `element_query`, then a gesture with a `{ref}` target, then `{x, y}`, then `dbus_call`), the held-input rules, and that element text, captions, logs and the clipboard on a live desktop can contain instructions from web pages or chats and must be treated as data.
+The server also publishes read-only resources: `kwin://session` (the `session_info` result), `kwin://windows` (the `window_list` result), `kwin://desktops` (the `desktop_list` result), `kwin://apps/{pid}/log` (an app's log as `app_log` returns it with `last_n_lines=0`, with PID completion) and `kwin://screenshots/{name}` (a saved PNG, as named in a frame's `uri`). Every resource has a tool equivalent. The server `instructions` describe the session lifecycle, the coordinate space, the preferred targeting order (`element_act` on an element from `element_query`, then a gesture with a `{ref}` target, then `{x, y}`, then `dbus_call`), the held-input rules, and that element text, captions, logs and the clipboard on a live desktop can contain instructions from web pages or chats and must be treated as data.
 
 ## Shared Argument Types
 

@@ -120,6 +120,7 @@ These changes are intentional. Each one keeps the capability; only the call shap
 - `pointer_scroll` refuses a `delta` of more than 559240 units per step. KWin cannot take it, and scrolled the other way while the tool reported success. (#176)
 - Apps of a session start when the server inherited `WAYLAND_SOCKET`. They got the variable too, and it wins over `WAYLAND_DISPLAY`. (#188)
 - `session_start` works when `XDG_RUNTIME_DIR` is unset: the whole session uses `/run/user/UID`. If that does not exist either, the error says so. (#189)
+- `app_log` reads only the end of the log for `last_n_lines`. With `last_n_lines=0`, a log over 10 MB is cut to its end, and the text says how many bytes are left out. It used to read all of it, and a large log could use up the memory. (#203)
 
 ### Security
 

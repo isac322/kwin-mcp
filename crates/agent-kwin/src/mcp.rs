@@ -892,6 +892,8 @@ fn check_screenshot_name(name: &str) -> Result<()> {
 fn app_log(engine: &mut Engine, pid: i64) -> Result<String> {
     let call = Call::AppLog(AppLogParams { pid, last_n_lines: 0 });
     match execute(engine, call, CloseConsent::NotRequired)? {
+        // The body is the bare log, so a bounded one needs the note of the tool's text.
+        ToolResult::AppLogResult(log) if log.omitted_bytes > 0 => Ok(log.render()),
         ToolResult::AppLogResult(log) => Ok(log.lines.join("\n")),
         _ => unreachable!("app_log returns an AppLogResult"),
     }

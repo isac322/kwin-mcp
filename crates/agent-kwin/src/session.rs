@@ -599,22 +599,21 @@ impl Apps {
                 "No app with PID {pid}. Available PIDs: {available:?}"
             )));
         };
-        let data = match fs::read(&app.log_path) {
-            Ok(data) => data,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        let read = File::open(&app.log_path).and_then(|mut log| match last_n_lines {
+            ..=0 => whole_log(&mut log),
+            count => last_lines(&mut log, usize::try_from(count).unwrap_or(usize::MAX)),
+        });
+        let tail = match read {
+            Ok(tail) => tail,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => LogTail::default(),
             Err(error) => return Err(process::os_error(&error, &app.log_path)),
-        };
-        let text = String::from_utf8_lossy(&data);
-        let lines = split_lines(&text);
-        let skipped = match usize::try_from(last_n_lines) {
-            Ok(count) if count > 0 => lines.len().saturating_sub(count),
-            _ => 0,
         };
         Ok(AppLogResult {
             pid,
             log_path: app.log_path.display().to_string(),
-            lines: lines[skipped..].iter().map(ToString::to_string).collect(),
-            truncated: skipped > 0,
+            lines: tail.lines,
+            truncated: tail.truncated,
+            omitted_bytes: tail.omitted_bytes,
         })
     }
 
@@ -624,6 +623,72 @@ impl Apps {
             self.launched.iter_mut().map(|launched| &mut launched.child).collect();
         self.registry.terminate(&mut children, TERM_GRACE, KILL_GRACE);
     }
+}
+
+/// The most bytes of a log that are returned as the whole log.
+const MAX_WHOLE_LOG: u64 = 10_000_000;
+/// The first read from the end of a log.
+const LOG_WINDOW: u64 = 64 * 1024;
+
+#[derive(Default)]
+struct LogTail {
+    lines: Vec<String>,
+    truncated: bool,
+    /// Bytes before `lines` that [`MAX_WHOLE_LOG`] left out.
+    omitted_bytes: u64,
+}
+
+/// The last `count` lines, read from the end in windows that double until they hold them.
+fn last_lines(log: &mut File, count: usize) -> io::Result<LogTail> {
+    let length = log.metadata()?.len();
+    let mut window = LOG_WINDOW;
+    loop {
+        let start = length.saturating_sub(window);
+        let data = read_range(log, start, length)?;
+        let text = String::from_utf8_lossy(&data);
+        let lines = split_lines(&text);
+        // The window can start inside a line, a line end or a character. That changes only its
+        // first line, so the others are those of the whole log.
+        if start == 0 || lines.len() > count {
+            let skipped = lines.len().saturating_sub(count);
+            return Ok(LogTail {
+                lines: owned(&lines[skipped..]),
+                truncated: skipped > 0,
+                omitted_bytes: 0,
+            });
+        }
+        window = window.saturating_mul(2);
+    }
+}
+
+/// Every line, or those in the last [`MAX_WHOLE_LOG`] bytes.
+fn whole_log(log: &mut File) -> io::Result<LogTail> {
+    let length = log.metadata()?.len();
+    let start = length.saturating_sub(MAX_WHOLE_LOG);
+    let data = read_range(log, start, length)?;
+    // Start at a whole line, unless that leaves out much more.
+    let partial = if start == 0 {
+        0
+    } else {
+        let mut head = data.iter().take(LOG_WINDOW as usize);
+        head.position(|byte| *byte == b'\n').map_or(0, |end| end + 1)
+    };
+    Ok(LogTail {
+        lines: owned(&split_lines(&String::from_utf8_lossy(&data[partial..]))),
+        truncated: start > 0,
+        omitted_bytes: if start == 0 { 0 } else { start + partial as u64 },
+    })
+}
+
+fn read_range(log: &mut File, start: u64, end: u64) -> io::Result<Vec<u8>> {
+    log.seek(SeekFrom::Start(start))?;
+    let mut data = Vec::new();
+    log.take(end - start).read_to_end(&mut data)?;
+    Ok(data)
+}
+
+fn owned(lines: &[&str]) -> Vec<String> {
+    lines.iter().map(ToString::to_string).collect()
 }
 
 /// Python's `str.splitlines()`: the log of a program that redraws a line with `\r` stays
@@ -1041,6 +1106,8 @@ pub fn set_accessibility_enabled(dbus_address: &str, on: bool) -> Result<()> {
 /// nothing starts KWin or a D-Bus daemon. Each test has its own registry and directories.
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+
     use rustix::process::{Pid, Signal, kill_process, test_kill_process};
     use tempfile::TempDir;
 
@@ -1546,6 +1613,93 @@ mod tests {
         session.stop();
         assert!(session.apps().iter().all(|entry| !entry.running));
         assert!(!screenshot_dir.exists());
+    }
+
+    /// A session with one exited app, and the path of its log.
+    fn logged_app(harness: &Harness) -> (Session, i64, PathBuf) {
+        let mut session = Session::Live(harness.live(Retention::default()));
+        let app = session.launch_app(&["true".to_owned()], &BTreeMap::new()).unwrap();
+        (session, app.pid, app.log_path)
+    }
+
+    #[test]
+    fn last_lines_are_read_from_the_end_of_a_log() {
+        let harness = Harness::new();
+        let (mut session, pid, path) = logged_app(&harness);
+        // Far more than fits in memory; the file is sparse.
+        let mut file = OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(8 << 40).unwrap();
+        file.seek(SeekFrom::End(0)).unwrap();
+        file.write_all(b"\none\ntwo\r\nthree").unwrap();
+
+        let log = session.read_app_log(pid, 2).unwrap();
+
+        assert_eq!(log.lines, ["two", "three"]);
+        assert!(log.truncated);
+        assert!(log.render().contains(" (last 2 lines)\n"), "{}", log.render());
+    }
+
+    #[test]
+    fn last_lines_are_those_of_the_whole_log() {
+        let harness = Harness::new();
+        let (mut session, pid, path) = logged_app(&harness);
+        // Every kind of line end, and characters and errors that a read may cut in two.
+        let units: [&[u8]; 9] = [
+            b"a\n",
+            b"10%\r",
+            b"\r\n",
+            "é\u{2028}".as_bytes(),
+            "\u{85}한".as_bytes(),
+            b"\xff\xe2\x80",
+            b"\xf0\xc2\x85",
+            b"\x0b\x1c",
+            b"\n\n",
+        ];
+        for (shift, end) in [(0, &b""[..]), (1, b"\n"), (2, b"\r"), (3, b"\r\n"), (4, b"\xe2")] {
+            let mut data = vec![b'x'; shift];
+            for index in 0..60_000 {
+                data.extend_from_slice(units[(index * 7 + index / 9) % units.len()]);
+            }
+            data.extend_from_slice(end);
+            fs::write(&path, &data).unwrap();
+            let text = String::from_utf8_lossy(&data);
+            let whole = split_lines(&text);
+            for count in [1, 2, 3, 50, 20_000, whole.len() - 1, whole.len(), whole.len() + 1] {
+                let log = session.read_app_log(pid, count as i64).unwrap();
+                assert!(
+                    log.lines == whole[whole.len().saturating_sub(count)..],
+                    "{count} lines, shift {shift}"
+                );
+                assert_eq!(log.truncated, count < whole.len(), "{count} lines, shift {shift}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_whole_log_is_bounded_and_says_what_is_left_out() {
+        let harness = Harness::new();
+        let (mut session, pid, path) = logged_app(&harness);
+        let line = "0123456789abcde\n";
+        let limit = 10_000_000;
+        fs::write(&path, line.repeat(limit / line.len())).unwrap();
+        let log = session.read_app_log(pid, 0).unwrap();
+        assert_eq!((log.lines.len(), log.truncated), (limit / line.len(), false));
+
+        // The cut falls inside a line, which is left out as a whole.
+        fs::write(&path, line.repeat(limit / line.len()) + "end\n").unwrap();
+        let log = session.read_app_log(pid, 0).unwrap();
+        assert!(log.truncated);
+        assert_eq!(log.lines.len(), limit / line.len());
+        assert_eq!(log.lines[0], line.trim_end());
+        assert_eq!(log.lines.last().unwrap(), "end");
+        let head = format!(" (last {} lines; the first 16 bytes are left out)\n", log.lines.len());
+        assert!(log.render().contains(&head), "{}", &log.render()[..200]);
+
+        // A line longer than the bound keeps its end.
+        fs::write(&path, "x".repeat(limit + 5) + "\n").unwrap();
+        let log = session.read_app_log(pid, 0).unwrap();
+        assert_eq!((log.lines.len(), log.lines[0].len()), (1, limit - 1));
+        assert!(log.render().contains("the first 6 bytes are left out"));
     }
 
     #[test]

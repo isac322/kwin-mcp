@@ -11,7 +11,7 @@ use indexmap::IndexMap;
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
-use zbus::{DBusError, DynamicType, Message, Signature, Structure, Variant};
+use zbus::{DBusError, DynamicType, Message, Signature, Variant};
 
 use crate::bus::{Bus, BusError};
 use crate::dbus_args::{Body, Parsed, parse_arg, validate_object_path};
@@ -80,15 +80,7 @@ pub fn call(
     validate_name(NameKind::Interface, interface).map_err(refused)?;
 
     let send = Call { bus: &bus, service, path, interface, method, timeout: CALL_TIMEOUT };
-    let reply = if args.is_empty() {
-        send.exchange(&())?
-    } else {
-        let mut body = Structure::builder();
-        for arg in args {
-            body.push_value(arg);
-        }
-        send.exchange(&body.build().map_err(Failure::from)?)?
-    };
+    let reply = if args.is_empty() { send.exchange(&())? } else { send.exchange(&Body(args))? };
     decode_reply(&reply)
 }
 
@@ -514,6 +506,7 @@ mod tests {
     use std::collections::HashMap;
 
     use serde_json::{Value, json, to_string, to_value};
+    use zbus::Structure;
 
     use super::*;
 
@@ -640,6 +633,58 @@ mod tests {
             (to_value(dict.reply).unwrap(), dict.signature.as_str()),
             (json!({"True": 3}), "a{bv}")
         );
+    }
+
+    #[test]
+    fn signature_arguments_may_list_several_types() {
+        for types in ["", "s", "ss", "(ss)", "a{sv}(ii)s", &"s".repeat(255)] {
+            for (arg, signature) in [
+                (format!("signature:{types}"), "g"),
+                (format!("variant:signature:{types}"), "v"),
+                (format!("array:signature:{types},{types}"), "ag"),
+                (format!("dict:signature:signature:{types},{types}"), "a{gg}"),
+            ] {
+                let reply = decode_reply(&message(&Body(parse(&[&arg])))).unwrap();
+                assert_eq!(reply.signature, signature);
+                let expected = match signature {
+                    "ag" => json!([types, types]),
+                    "a{gg}" => json!({ types: types }),
+                    _ => json!(types),
+                };
+                assert_eq!(to_value(reply.reply).unwrap(), expected, "{arg}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_body_is_the_structure_of_its_arguments() {
+        let args = [
+            "string:hi",
+            "byte:7",
+            "boolean:true",
+            "int16:-2",
+            "uint16:2",
+            "int32:-3",
+            "uint32:3",
+            "int64:-4",
+            "uint64:4",
+            "double:1.5",
+            "objpath:/a/b",
+            "signature:s",
+            "array:byte:1,2,3",
+            "array:int64:",
+            "array:array:string:a,b:c",
+            "dict:string:variant:a,int32:1,b,double:2",
+            "variant:array:variant:string:x",
+            "variant:variant:byte:1",
+        ];
+        let mut structure = Structure::builder();
+        for arg in parse(&args) {
+            structure.push_value(arg);
+        }
+        let (body, expected) = (message(&Body(parse(&args))), message(&structure.build().unwrap()));
+        assert_eq!(body.body().signature(), expected.body().signature());
+        assert_eq!(body.body().data().bytes(), expected.body().data().bytes());
     }
 
     #[test]

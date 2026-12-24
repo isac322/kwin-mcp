@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::mem;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, mpsc as sync_mpsc};
@@ -17,14 +18,14 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use regex::Regex;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, CompleteRequestParams, CompleteResult,
-    CompletionInfo, ContentBlock, ElicitRequest, ElicitRequestParams, ElicitResult,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ClientRequest, CompleteRequestParams,
+    CompleteResult, CompletionInfo, ContentBlock, ElicitRequest, ElicitRequestParams, ElicitResult,
     ElicitationAction, ElicitationSchema, ErrorCode, GetPromptRequestParams, GetPromptResponse,
     Icon, Implementation, InputRequest, InputRequiredResult, InputResponses, JsonObject,
-    ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
-    ProgressNotificationParam, ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse,
-    ReadResourceResult, Reference, Resource, ResourceContents, ResourceTemplate,
-    ServerCapabilities, ServerConfig, SubscriptionFilter, Tool,
+    JsonRpcMessage, ListResourceTemplatesResult, ListResourcesResult, ListToolsResult,
+    PaginatedRequestParams, ProgressNotificationParam, ProtocolVersion, ReadResourceRequestParams,
+    ReadResourceResponse, ReadResourceResult, Reference, Resource, ResourceContents,
+    ResourceTemplate, ServerCapabilities, ServerConfig, SubscriptionFilter, Tool,
 };
 use rmcp::service::{
     QuitReason, RequestContext, RxJsonRpcMessage, ServerInitializeError, SubscriptionContext,
@@ -1108,8 +1109,25 @@ fn parse_line(line: &[u8]) -> Result<RxJsonRpcMessage<RoleServer>, Option<String
     let mut value: Value = serde_json::from_str(text)
         .map_err(|_| refuse(text, ErrorCode::PARSE_ERROR, "Parse error"))?;
     accept_nulls(&mut value);
-    serde_json::from_value(value)
-        .map_err(|_| refuse(text, ErrorCode::INVALID_REQUEST, "Invalid request"))
+    let arguments = take_arguments(&mut value);
+    let mut message = serde_json::from_value(value)
+        .map_err(|_| refuse(text, ErrorCode::INVALID_REQUEST, "Invalid request"))?;
+    if let JsonRpcMessage::Request(request) = &mut message
+        && let ClientRequest::CallToolRequest(call) = &mut request.request
+        && arguments.is_some()
+    {
+        call.params.arguments = arguments;
+    }
+    Ok(message)
+}
+
+/// Take the arguments of a `tools/call`, which rmcp's types cannot decode when they hold an
+/// integer beyond 64 bits: serde has no buffer for one.
+fn take_arguments(message: &mut Value) -> Option<Map<String, Value>> {
+    if message["method"] != "tools/call" {
+        return None;
+    }
+    message.get_mut("params")?.get_mut("arguments")?.as_object_mut().map(mem::take)
 }
 
 /// Read `null` as absent where rmcp refuses it but clients send it: the optional `tools/call`
@@ -1132,7 +1150,7 @@ fn accept_nulls(message: &mut Value) {
 /// Responses and errors never get one: a client that sends our errors back would otherwise start
 /// an endless exchange. For the same reason text that is no JSON at all stays unanswered.
 fn refuse(line: &str, code: ErrorCode, message: &str) -> Option<String> {
-    // Raw values pass what a `Value` refuses: lone surrogates, deep nesting, huge numbers.
+    // Raw values pass what a `Value` refuses: lone surrogates and deep nesting.
     let members: HashMap<String, &RawValue> = serde_json::from_str(line).ok()?;
     let (id, method) = (members.get("id")?.get(), members.get("method")?.get());
     if members.contains_key("error") {
@@ -1297,7 +1315,6 @@ fn finish(engine: &EngineThread, code: i32, failure: &str) -> ! {
 
 #[cfg(test)]
 mod tests {
-    use rmcp::model::{ClientRequest, JsonRpcMessage};
     use tokio::io::{
         AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, ReadHalf, WriteHalf,
     };

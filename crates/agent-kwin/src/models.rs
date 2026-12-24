@@ -9,7 +9,7 @@
 //! deserialized result renders the same text. Field order is the published JSON key order.
 
 use indexmap::IndexMap;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::Value;
 
 use crate::error::{Error, Result};
@@ -330,11 +330,21 @@ pub struct TypedArg {
 }
 
 /// One dbus_call argument: `type:value` text or a typed object.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum DbusArg {
     Text(String),
     Typed(TypedArg),
+}
+
+// Not derived: the buffer of an untagged enum refuses an integer beyond 64 bits.
+impl<'de> Deserialize<'de> for DbusArg {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match Value::deserialize(deserializer)? {
+            Value::String(text) => Ok(Self::Text(text)),
+            typed => TypedArg::deserialize(typed).map(Self::Typed).map_err(de::Error::custom),
+        }
+    }
 }
 
 // ── Shared result parts ──────────────────────────────────────────────────
@@ -1877,8 +1887,8 @@ mod tests {
     /// `structured` is the published content of a result and `text` its rendering.
     #[track_caller]
     fn golden<T: DeserializeOwned>(wrap: fn(T) -> ToolResult, structured: &str, text: &str) {
-        let result = wrap(serde_json::from_str(structured).unwrap());
         let expected: Value = serde_json::from_str(structured).unwrap();
+        let result = wrap(from_value(expected.clone()).unwrap());
         // Compared as text because `Value` equality ignores the key order.
         assert_eq!(result.structured().to_string(), expected.to_string());
         assert_eq!(result.render(), text);
@@ -2977,7 +2987,7 @@ Image: 640x400 px; scale 0.333333; resource kwin://screenshots/screenshot_202610
         );
         golden(
             ToolResult::DbusReply,
-            r#"{"reply": 1e+16, "signature": "d"}"#,
+            r#"{"reply": 1e16, "signature": "d"}"#,
             "(reply signature 'd')
 1e+16",
         );
@@ -2989,7 +2999,7 @@ Image: 640x400 px; scale 0.333333; resource kwin://screenshots/screenshot_202610
         );
         golden(
             ToolResult::DbusReply,
-            r#"{"reply": ["é\"\n😀", 1e-07, null, true, {}, {"k": [], "l": 2.0}], "signature": "av"}"#,
+            r#"{"reply": ["é\"\n😀", 1e-7, null, true, {}, {"k": [], "l": 2.0}], "signature": "av"}"#,
             r#"(reply signature 'av')
 ["\u00e9\"\u007f\n\ud83d\ude00", 1e-07, null, true, {}, {"k": [], "l": 2.0}]"#,
         );

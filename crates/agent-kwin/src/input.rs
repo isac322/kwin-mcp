@@ -671,20 +671,21 @@ impl InputBackend {
         })
     }
 
-    /// Refuse a key press that a modifier held for another key would change.
+    /// The held modifiers that would change a press of `keycodes`.
     ///
     /// A shift the caller holds by name is meant for the next keys (`1` then types `!`), so it
     /// only gets in the way of a symbol this layout has elsewhere. A modifier held as part of a
     /// character is not.
-    fn check_level(&self, tool: &str, keycodes: &[u32], moved_symbol: bool) -> Result<()> {
-        let unwanted: Vec<u32> = self
-            .held_keys
+    fn unwanted_modifiers(
+        &self,
+        keycodes: &[u32],
+        moved_symbol: bool,
+    ) -> impl Iterator<Item = u32> {
+        self.held_keys
             .iter()
             .filter(|key| key.is_implied() || (moved_symbol && key.code == SHIFT_KEYCODE))
             .map(|key| key.code)
             .filter(|code| !keycodes.contains(code))
-            .collect();
-        self.check_not_held(tool, &[], &unwanted)
     }
 
     /// The keys of `chord` on the current layout. Fails when the layout has no reliable key for
@@ -693,7 +694,9 @@ impl InputBackend {
         let layout = if chord.needs_layout() { self.client.layout()? } else { Layout::Us };
         let in_shortcut = self.held_keys.iter().any(|key| SHORTCUT_MODIFIERS.contains(&key.code));
         let presses = chord.presses(&layout, in_shortcut)?;
-        self.check_level(tool, &keycodes(&presses), chord.is_moved_symbol(&layout))?;
+        let unwanted: Vec<u32> =
+            self.unwanted_modifiers(&keycodes(&presses), chord.is_moved_symbol(&layout)).collect();
+        self.check_not_held(tool, &[], &unwanted)?;
         Ok(presses)
     }
 
@@ -722,13 +725,16 @@ impl InputBackend {
             None
         };
         let strokes = text_strokes(text, layout.as_ref().unwrap_or(&Layout::Us))?;
+        // Collected over the whole text, so that one error names every key to release.
+        let mut conflicts = Vec::new();
         for (character, stroke) in text.chars().zip(&strokes) {
             let mut keycodes = stroke.modifiers().to_vec();
             keycodes.push(stroke.code);
             let moved = !character.is_ascii_alphabetic() && us_stroke(character) != Some(*stroke);
-            self.check_level(TOOL, &keycodes, moved)?;
-            self.check_not_held(TOOL, &[], &keycodes)?;
+            conflicts.extend(self.unwanted_modifiers(&keycodes, moved));
+            conflicts.append(&mut keycodes);
         }
+        self.check_not_held(TOOL, &[], &conflicts)?;
 
         let total = strokes.len();
         let report = |typed: usize| {
@@ -1342,6 +1348,21 @@ mod tests {
         assert_eq!(backend.keyboard_type("b"), Ok(()));
         assert_eq!(backend.keyboard_key("keyboard_press", "1"), Ok(()));
         assert_eq!(fake.take().len(), 4);
+    }
+
+    #[test]
+    fn typing_names_every_held_key_it_needs() {
+        let (mut backend, fake) = setup();
+        for key in ["b", "shift", "a", "c"] {
+            backend.keyboard_key_down(key).unwrap();
+        }
+        fake.take();
+        assert_eq!(
+            refusal(backend.keyboard_type("xaBd")),
+            "keyboard_type refused: b, shift, a are held by keyboard_hold; release it first.\n\
+             Release with keyboard_hold(phase='release', keys='b+shift+a'), then retry."
+        );
+        assert!(fake.take().is_empty());
     }
 
     // -- Desktop layouts --------------------------------------------------

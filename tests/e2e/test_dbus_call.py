@@ -420,6 +420,28 @@ def test_malformed_args_fail_before_send(echo: EchoService, arg: str, fragment: 
     assert received == [], received
 
 
+def test_signature_args_may_list_several_types(echo: EchoService) -> None:
+    for types in ("s", "ss", "(ss)", "a{sv}(ii)s"):
+        reply, received = echo.call("OneVariant", [f"signature:{types}"])
+        assert reply.reply == "variant-ok"
+        assert received == [["OneVariant", "v", [["Signature", types]]]]
+
+
+@pytest.mark.parametrize(
+    ("type_name", "value", "limits"),
+    [
+        ("int64", -(2**63) - 1, "[-9223372036854775808, 9223372036854775807]"),
+        ("uint64", 2**64, "[0, 18446744073709551615]"),
+    ],
+)
+def test_typed_integer_beyond_64_bits_is_out_of_range(
+    echo: EchoService, type_name: str, value: int, limits: str
+) -> None:
+    output, received = echo.call_rejected("OneVariant", [{"type": type_name, "value": value}])
+    assert output.endswith(f"{type_name} value {value} out of range {limits}"), output
+    assert received == []
+
+
 # ── Integers: dbus-send's strtol silently corrupted these ──────────────────
 
 

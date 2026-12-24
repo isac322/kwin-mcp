@@ -591,11 +591,7 @@ type Coerced<T> = Result<T, (&'static str, &'static str)>;
 
 fn strict_int(value: &Value) -> Coerced<i64> {
     match value {
-        Value::Number(number) if number.is_f64() => {
-            // serde_json reads an integer literal beyond 64 bits as a float.
-            let float = number.as_f64().unwrap_or_default();
-            Err(if fits_i64(float) { INT_TYPE } else { INT_SIZE })
-        }
+        Value::Number(number) if number.is_f64() => Err(INT_TYPE),
         Value::Number(number) => number.as_i64().ok_or(INT_SIZE),
         _ => Err(INT_TYPE),
     }

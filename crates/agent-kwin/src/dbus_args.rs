@@ -23,8 +23,9 @@
 
 use std::fmt::Display;
 
-use serde_json::Value;
-use zbus::{Array, Dict, ObjectPath, Signature, Variant};
+use serde::ser::{Serialize, SerializeStruct, SerializeTupleStruct, Serializer};
+use serde_json::{Number, Value};
+use zbus::{Array, Dict, DynamicType, ObjectPath, Signature, Variant};
 
 use crate::error::{Error, Result};
 use crate::models::{DbusArg, TypedArg};
@@ -573,6 +574,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::schema::{Call, parse_call};
 
     fn text(arg: &str) -> Result<Parsed> {
         parse_arg(&DbusArg::Text(arg.to_owned()))
@@ -747,8 +749,67 @@ mod tests {
             message(text("objpath:/a//b")),
             "Invalid object path '/a//b': contains substring '//'"
         );
-        assert_eq!(message(text("signature:a")), "Corrupt type signature");
+        let long = format!("signature:{}", "s".repeat(256));
+        for corrupt in ["signature:a", "signature:sa", "signature:(s", &long] {
+            assert_eq!(message(text(corrupt)), "Corrupt type signature");
+        }
         assert_eq!(message(text("string:a\0b")), "embedded null byte");
+    }
+
+    #[test]
+    fn integers_are_checked_at_both_limits_of_their_type() {
+        for (name, lo, hi) in [
+            ("byte", 0, i128::from(u8::MAX)),
+            ("int16", i16::MIN.into(), i16::MAX.into()),
+            ("uint16", 0, u16::MAX.into()),
+            ("int32", i32::MIN.into(), i32::MAX.into()),
+            ("uint32", 0, u32::MAX.into()),
+            ("int64", i64::MIN.into(), i64::MAX.into()),
+            ("uint64", 0, u64::MAX.into()),
+        ] {
+            let typed = |value: i128| {
+                let call = format!(
+                    r#"{{"service": "s", "path": "/", "interface": "i", "method": "m",
+"args": [{{"type": "{name}", "value": {value}}}]}}"#
+                );
+                match parse_call("dbus_call", &serde_json::from_str(&call).unwrap()) {
+                    Ok(Call::DbusCall(call)) => parse_arg(&call.args.unwrap()[0]),
+                    other => panic!("{other:?}"),
+                }
+            };
+            for value in [lo, hi] {
+                let parsed = typed(value).unwrap();
+                assert_eq!(parsed, text(&format!("{name}:{value}")).unwrap());
+                assert_eq!(
+                    serde_json::to_value(Wire(&parsed)).unwrap().to_string(),
+                    value.to_string()
+                );
+            }
+            for value in [lo - 1, hi + 1] {
+                let expected =
+                    format!("dbus-send arg: {name} value {value} out of range [{lo}, {hi}]");
+                assert_eq!(message(typed(value)), expected);
+                assert_eq!(message(text(&format!("{name}:{value}"))), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn typed_numbers_beyond_64_bits_keep_their_kind() {
+        let number = |name: &str, literal: &str| {
+            let arg = format!(r#"{{"type": "{name}", "value": {literal}}}"#);
+            typed(serde_json::from_str(&arg).unwrap())
+        };
+        for literal in ["1.0", "1e20", "1e999"] {
+            let expected = "dbus-send arg: uint64 value must be int, got float";
+            assert_eq!(message(number("uint64", literal)), expected);
+        }
+        assert_eq!(number("double", "1e999"), Ok(Variant::F64(f64::INFINITY)));
+        assert_eq!(number("double", "18446744073709551616"), Ok(Variant::F64(2f64.powi(64))));
+        assert_eq!(
+            message(number("double", &"9".repeat(400))),
+            "int too large to convert to float"
+        );
     }
 
     #[test]

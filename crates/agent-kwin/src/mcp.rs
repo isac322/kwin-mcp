@@ -225,6 +225,8 @@ const ICON_SVG: &str = concat!(
 );
 
 const SHUTDOWN_TEXT: &str = "Server is shutting down; tool not executed.";
+const PANIC_TEXT: &str = "Internal error; the call may have had an effect.\n\
+                          Check the UI before retrying. The server's stderr has the details.";
 
 /// The sentence `--default-live-session` puts before a session tool's description.
 fn live_session_sentence(tool: &str) -> Option<&'static str> {
@@ -294,17 +296,20 @@ fn server_config(flags: &ServerFlags) -> ServerConfig {
 /// capture burst) does not hold the exit.
 const EXIT_DRAIN: Duration = Duration::from_secs(2);
 
-/// Work that never ran (or never finished) because the engine thread is shutting down.
+/// Work that never ran or never finished.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ShuttingDown;
+pub struct NoAnswer {
+    /// Whether the program is ending. Otherwise the work panicked, and may have had an effect.
+    stopping: bool,
+}
 
-impl fmt::Display for ShuttingDown {
+impl fmt::Display for NoAnswer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(SHUTDOWN_TEXT)
+        f.write_str(if self.stopping { SHUTDOWN_TEXT } else { PANIC_TEXT })
     }
 }
 
-impl std::error::Error for ShuttingDown {}
+impl std::error::Error for NoAnswer {}
 
 /// What [`EngineThread::shutdown`] did.
 #[derive(Debug, Clone)]
@@ -345,23 +350,21 @@ impl EngineThread {
 
     /// Queue `work` now. Dropping the future does not cancel it; work still queued when
     /// shutdown begins is dropped without running.
-    pub fn run<T, F>(
-        &self,
-        work: F,
-    ) -> impl Future<Output = Result<T, ShuttingDown>> + Send + use<T, F>
+    pub fn run<T, F>(&self, work: F) -> impl Future<Output = Result<T, NoAnswer>> + Send + use<T, F>
     where
         T: Send + 'static,
         F: FnOnce(&mut Engine) -> T + Send + 'static,
     {
         let (reply, answer) = oneshot::channel();
         let stopping = Arc::clone(&self.stopping);
+        let ending = Arc::clone(&self.stopping);
         // A failed send drops the job and its `reply`, which the future reports.
         let _ = self.jobs.send(Box::new(move |engine: &mut Engine| {
             if !stopping.load(Ordering::SeqCst) {
                 let _ = reply.send(work(engine));
             }
         }));
-        async move { answer.await.map_err(|_| ShuttingDown) }
+        async move { answer.await.map_err(|_| NoAnswer { stopping: ending.load(Ordering::SeqCst) }) }
     }
 
     /// Stop the session, or terminate the owned processes when a tool still holds the engine,
@@ -1499,6 +1502,16 @@ mod tests {
             assert!(parse_pid(pid).is_err(), "{pid}");
         }
         assert_eq!(parse_pid("4194304"), Ok(4_194_304));
+    }
+
+    #[tokio::test]
+    async fn a_panic_is_not_reported_as_a_shutdown() {
+        let engine = EngineThread::spawn(0);
+        let failed = engine.run(|_| -> () { panic!("a test") }).await.unwrap_err();
+        assert!(failed.to_string().starts_with("Internal error; "), "{failed}");
+        assert_eq!(engine.run(|_| 1).await, Ok(1));
+        engine.stopping.store(true, Ordering::SeqCst);
+        assert_eq!(engine.run(|_| 1).await.unwrap_err().to_string(), SHUTDOWN_TEXT);
     }
 
     #[test]

@@ -29,7 +29,7 @@ use crate::deps;
 use crate::error::{Error, Result};
 use crate::kwin::KWin;
 use crate::models::{Frame, ImageMapping, Point, Rect};
-use crate::process::close_descriptors;
+use crate::process::{close_descriptors, temp_dir};
 use crate::progress;
 use crate::pyfmt::fmt_g;
 use crate::session::RunningInfo;
@@ -1104,9 +1104,9 @@ struct Finished {
 
 /// Run a program to its end or to the deadline. Its output goes to unnamed files, which unlike
 /// pipes never fill up and are not held open by a leftover grandchild.
-fn run_bounded(command: &mut Command, timeout: Duration) -> io::Result<Finished> {
-    let mut stdout = tempfile::tempfile()?;
-    let mut stderr = tempfile::tempfile()?;
+fn run_bounded(command: &mut Command, timeout: Duration) -> Result<Finished> {
+    let mut stdout = tempfile::tempfile_in(temp_dir()?)?;
+    let mut stderr = tempfile::tempfile_in(temp_dir()?)?;
     command.stdin(Stdio::null()).stdout(stdout.try_clone()?).stderr(stderr.try_clone()?);
     let mut child = close_descriptors(command).spawn()?;
     let deadline = Instant::now() + timeout;

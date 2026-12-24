@@ -151,7 +151,7 @@ impl Session {
         deps::require("dbus-daemon")?;
         let host = Host {
             registry: Arc::clone(process::registry()),
-            temp_dir: env::temp_dir(),
+            temp_dir: process::temp_dir()?.to_owned(),
             runtime_dir: runtime_dir(env::var_os("XDG_RUNTIME_DIR")),
         };
         // Read from the server's environment, never from what a client can set for a session.

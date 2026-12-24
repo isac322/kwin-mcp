@@ -5,12 +5,14 @@
 //! everything a session creates is recorded here the moment it exists. The KWin of a live
 //! session and any pre-existing process are never recorded, so they are never signalled.
 
+use std::env;
+use std::ffi::OsString;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, absolute};
 use std::process::{ChildStdout, Command};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -22,7 +24,7 @@ use rustix::process::{
 
 use crate::error::{Error, Result};
 use crate::mounts::unmount_services;
-use crate::pyfmt::repr_str;
+use crate::pyfmt::{repr_list, repr_str};
 use crate::remove::remove_tree;
 use crate::session::set_accessibility_enabled;
 use crate::supervisor::SERVICE_DIR_PREFIX;
@@ -68,6 +70,45 @@ pub fn close_descriptors(command: &mut Command) -> &mut Command {
     };
     // SAFETY: a plain system call is async-signal-safe, and it changes only the child's table.
     unsafe { command.pre_exec(close) }
+}
+
+/// The directory for temporary files: the first one in which a file can be written, in the order
+/// of Python's `tempfile.gettempdir()`. The choice stands for the life of this process.
+pub fn temp_dir() -> Result<&'static Path> {
+    static CHOSEN: OnceLock<PathBuf> = OnceLock::new();
+    if let Some(chosen) = CHOSEN.get() {
+        return Ok(chosen);
+    }
+    let found = first_usable(temp_dir_candidates(|name| env::var_os(name)))?;
+    Ok(CHOSEN.get_or_init(|| found))
+}
+
+fn temp_dir_candidates(variable: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
+    let configured = ["TMPDIR", "TEMP", "TMP"].into_iter().filter_map(variable);
+    let fixed = ["/tmp", "/var/tmp", "/usr/tmp", "."].map(OsString::from);
+    configured
+        .filter(|value| !value.is_empty())
+        .chain(fixed)
+        // Fails for a relative path below a working directory that is gone.
+        .filter_map(|directory| absolute(directory).ok())
+        .collect()
+}
+
+fn first_usable(candidates: Vec<PathBuf>) -> Result<PathBuf> {
+    let is_usable = |directory: &PathBuf| {
+        tempfile::NamedTempFile::new_in(directory)
+            .and_then(|mut file| file.write_all(b"blat"))
+            .is_ok()
+    };
+    match candidates.iter().position(is_usable) {
+        Some(index) => Ok(candidates.into_iter().nth(index).expect("the index is in range")),
+        None => Err(Error::Runtime(format!(
+            "No usable temporary directory found in {}",
+            repr_list(
+                &candidates.iter().map(|path| path.display().to_string()).collect::<Vec<_>>()
+            )
+        ))),
+    }
 }
 
 /// A spawned process that leads its own session and process group.
@@ -387,7 +428,7 @@ fn remove_trees(paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Read, Write};
+    use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
     use std::slice;
 
@@ -452,6 +493,36 @@ mod tests {
     fn a_missing_program_reads_like_python() {
         let error = Registry::new().spawn(&mut Command::new("agent-kwin-no-such")).unwrap_err();
         assert_eq!(error.to_string(), "[Errno 2] No such file or directory: 'agent-kwin-no-such'");
+    }
+
+    #[test]
+    fn temporary_files_go_where_python_puts_them() {
+        let candidates = |set: &[(&str, &str)]| {
+            temp_dir_candidates(|name| {
+                let value = set.iter().find(|(known, _)| *known == name);
+                value.map(|(_, value)| value.into())
+            })
+        };
+        let here = env::current_dir().unwrap();
+        let fixed = ["/tmp".into(), "/var/tmp".into(), "/usr/tmp".into(), here.clone()];
+        assert_eq!(candidates(&[]), fixed);
+        let set = candidates(&[("TMP", "/c"), ("TEMP", ""), ("TMPDIR", "a")]);
+        assert_eq!(set, [&[here.join("a"), "/c".into()][..], &fixed].concat());
+
+        let root = tempfile::tempdir().unwrap();
+        let [missing, file, good, late] =
+            ["missing", "file", "good", "late"].map(|name| root.path().join(name));
+        fs::write(&file, "").unwrap();
+        fs::create_dir(&good).unwrap();
+        fs::create_dir(&late).unwrap();
+        let found = first_usable(vec![missing.clone(), file, good.clone(), late]);
+        assert_eq!(found.as_ref(), Ok(&good));
+        assert_eq!(fs::read_dir(&good).unwrap().count(), 0);
+        let error = first_usable(vec![missing.clone()]).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            format!("No usable temporary directory found in ['{}']", missing.display())
+        );
     }
 
     #[test]

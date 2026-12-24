@@ -233,3 +233,26 @@ def test_an_exit_keeps_the_files_behind_a_mount(ending: str, outside: Path) -> N
         # The mount went with the namespace.
         if home is not None:
             shutil.rmtree(home, ignore_errors=True)
+
+
+@not_as_root
+@pytest.mark.parametrize("value", ["", "missing", "file", "locked"])
+def test_an_unusable_temporary_directory_is_passed_over(
+    value: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The order is that of Python's tempfile: TMPDIR, TEMP, TMP, /tmp."""
+    (tmp_path / "file").touch()
+    (tmp_path / "locked").mkdir(mode=0o500)
+    (tmp_path / "temp").mkdir()
+    (tmp_path / "work").mkdir()
+    monkeypatch.chdir(tmp_path / "work")
+    variables = {"TMPDIR": value and str(tmp_path / value), "TEMP": "../temp"}
+    with _server(env={**os.environ, **variables}) as (server, reader):
+        info = _start_server_session(server, reader, {"home": "isolated"})
+        for path in (info["home_dir"], info["artifacts_dir"]):
+            assert Path(path).parent.samefile(tmp_path / "temp")
+        windows: dict[str, object] = {"name": "window_list", "arguments": {}}
+        _structured(_rpc(reader, server, 89, "tools/call", windows))
+        _stop(server, reader)
+    assert not list((tmp_path / "work").iterdir())
+    assert not list((tmp_path / "temp").iterdir())

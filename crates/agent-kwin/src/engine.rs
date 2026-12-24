@@ -36,7 +36,7 @@ use crate::models::{
     TouchTapResult, TypeMethod, UIElement, Wait, WaylandGlobals, Window, WindowCloseResult,
     WindowFocusResult, WindowList, WindowPlaceResult, WindowSelector,
 };
-use crate::process::registry;
+use crate::process::{registry, temp_dir};
 use crate::progress;
 use crate::pyfmt::{bare_field, quoted_field, repr_str, text_echo};
 use crate::schema::{
@@ -440,7 +440,7 @@ impl Engine {
         let screenshot_dir = tempfile::Builder::new()
             .prefix("agent-kwin-screenshots-")
             .permissions(Permissions::from_mode(0o700))
-            .tempdir()?;
+            .tempdir_in(temp_dir()?)?;
         // Record the removable screenshot dir so the exit path (when it cannot run
         // session_stop) mirrors session_stop's retention semantics: a retained dir is the
         // caller's to keep, so it is not recorded.

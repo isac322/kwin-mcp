@@ -15,7 +15,7 @@ use std::process::{ChildStdout, Command, Stdio};
 use std::slice;
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::process::getuid;
@@ -25,12 +25,10 @@ use crate::bus::{Bus, BusError};
 use crate::deps;
 use crate::error::{Error, Result};
 use crate::models::{AppEntry, AppLogResult, HomeMode, KeptPaths, Retention, SessionKind};
-use crate::mounts::unmount_services;
 use crate::process::{self, Child, KILL_GRACE, Registry, TERM_GRACE};
 use crate::progress;
-use crate::remove::remove_tree;
 use crate::sound;
-use crate::supervisor::{BUS_SOCKET_SUFFIX, DATA_DIR, Options, SERVICE_DIR_SUFFIX};
+use crate::supervisor::{DATA_DIR, Options, SERVICE_DIR_PREFIX};
 
 pub(crate) const A11Y_BUS_NAME: &str = "org.a11y.Bus";
 pub(crate) const A11Y_BUS_PATH: &str = "/org/a11y/bus";
@@ -53,9 +51,6 @@ const SESSION_STOP_GRACE: Duration = Duration::from_secs(5);
 /// Stdout is diagnostics, not a stream: only this much of it is kept.
 const MAX_STDOUT_TAIL: usize = 4096;
 
-/// Files a session leaves next to its Wayland socket, by suffix.
-const SOCKET_SUFFIXES: [&str; 3] = ["", ".lock", BUS_SOCKET_SUFFIX];
-
 type Vars = BTreeMap<OsString, OsString>;
 
 /// Configuration of a virtual session.
@@ -71,8 +66,6 @@ pub struct SessionConfig {
     /// host HOME (KWin still gets a temporary XDG_CONFIG_HOME).
     pub home: HomeMode,
     pub retention: Retention,
-    /// Generated when empty.
-    pub socket_name: String,
     pub extra_env: BTreeMap<String, String>,
     pub output_count: i64,
 }
@@ -85,7 +78,6 @@ impl Default for SessionConfig {
             enable_clipboard: false,
             home: HomeMode::Host,
             retention: Retention::default(),
-            socket_name: String::new(),
             extra_env: BTreeMap::new(),
             output_count: 1,
         }
@@ -165,17 +157,18 @@ impl Session {
         // Read from the server's environment, never from what a client can set for a session.
         let atspi_direct_start =
             env::var_os(ATSPI_DIRECT_START_ENV).is_some_and(|value| value == "1");
-        let options = |wayland_socket: &Path| Options {
+        let options = |wayland_socket: &Path, service_dir: &Path| Options {
             wayland_socket: wayland_socket.to_owned(),
+            service_dir: service_dir.to_owned(),
             width: config.screen_width,
             height: config.screen_height,
             output_count: config.output_count,
             atspi_direct_start,
             private_data: config.home == HomeMode::Host,
         };
-        VirtualSession::start(&host, &config, progress_total, |wayland_socket| {
+        VirtualSession::start(&host, &config, progress_total, |wayland_socket, service_dir| {
             let mut command = process::own_command("__supervisor");
-            command.args(options(wayland_socket).to_args());
+            command.args(options(wayland_socket, service_dir).to_args());
             Ok(command)
         })
         .map(Self::Virtual)
@@ -323,7 +316,7 @@ impl VirtualSession {
         host: &Host,
         config: &SessionConfig,
         progress_total: f64,
-        supervisor: impl FnOnce(&Path) -> io::Result<Command>,
+        supervisor: impl FnOnce(&Path, &Path) -> io::Result<Command>,
     ) -> Result<Self> {
         let mut session = Self {
             info: RunningInfo::default(),
@@ -356,16 +349,9 @@ impl VirtualSession {
         host: &Host,
         config: &SessionConfig,
         progress_total: f64,
-        supervisor: impl FnOnce(&Path) -> io::Result<Command>,
+        supervisor: impl FnOnce(&Path, &Path) -> io::Result<Command>,
     ) -> Result<()> {
         let total = Some(progress_total);
-        self.info.wayland_socket = if config.socket_name.is_empty() {
-            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-            format!("wayland-agent-kwin-{}-{}", std::process::id(), now.as_secs())
-        } else {
-            config.socket_name.clone()
-        };
-
         // The compositor must not read the host's config dir, so it gets the isolated home's or
         // a throwaway one. XDG_DATA_HOME and XDG_CACHE_HOME of a host home are deliberately not
         // isolated: Qt aborts when a standard data dir does not exist.
@@ -386,26 +372,12 @@ impl VirtualSession {
         };
         write_deterministic_session_config(&config_dir)?;
 
-        let named = |suffix| host.runtime_dir.join(format!("{}{suffix}", self.info.wayland_socket));
-        let service_dir = named(SERVICE_DIR_SUFFIX);
-        for path in SOCKET_SUFFIXES.map(named) {
-            match fs::remove_file(&path) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                    return Err(process::os_error(&error, &path));
-                }
-                _ => self.own(path)?,
-            }
-        }
-        // A crashed server's portal may still be mounted there.
-        unmount_services(&service_dir);
-        if let Err(obstacle) = remove_tree(&service_dir) {
-            return Err(Error::runtime(obstacle.warning(&service_dir)));
-        }
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&service_dir)
-            .map_err(|error| process::os_error(&error, &service_dir))?;
+        let (service_dir, id) = make_service_dir(&host.runtime_dir)?;
         self.own(service_dir.clone())?;
+        self.info.wayland_socket = format!("wayland-agent-kwin-{id}");
+        let socket_path = host.runtime_dir.join(&self.info.wayland_socket);
+        self.own(socket_path.clone())?;
+        self.own(socket_path.with_extension("lock"))?;
         if config.home == HomeMode::Isolated {
             // Apps and dconf-service have the same settings. It flags a change in its runtime
             // directory and apps look in theirs, so without this they keep the old value.
@@ -423,7 +395,6 @@ impl VirtualSession {
         // stderr goes to a file, not a pipe: once nobody drains a pipe, a descendant blocks on
         // it forever. The file is also the diagnostic source when startup fails.
         let mut stderr = tempfile::tempfile_in(&host.temp_dir)?;
-        let socket_path = host.runtime_dir.join(&self.info.wayland_socket);
         let vars = compositor_vars(
             env::vars_os().collect(),
             self.info.home_dir.as_deref(),
@@ -431,7 +402,7 @@ impl VirtualSession {
             &service_dir,
             &config.extra_env,
         );
-        let mut command = supervisor(&socket_path)?;
+        let mut command = supervisor(&socket_path, &service_dir)?;
         command
             .env_clear()
             .envs(vars)
@@ -689,6 +660,19 @@ fn make_temp_dir(parent: &Path, prefix: &str) -> Result<PathBuf> {
         .permissions(Permissions::from_mode(0o700))
         .tempdir_in(parent)?;
     Ok(dir.keep())
+}
+
+/// Create the runtime directory of a session's services. The random end of its name is the id of
+/// the session: nobody else has it while the directory exists.
+fn make_service_dir(runtime_dir: &Path) -> Result<(PathBuf, String)> {
+    let dir = tempfile::Builder::new()
+        .prefix(SERVICE_DIR_PREFIX)
+        .rand_bytes(3)
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir_in(runtime_dir)?;
+    let name = dir.path().file_name().unwrap_or_default().to_string_lossy();
+    let id = name.strip_prefix(SERVICE_DIR_PREFIX).unwrap_or_default().to_owned();
+    Ok((dir.keep(), id))
 }
 
 /// Seed the compositor's config dir with settings that keep sessions deterministic.
@@ -1022,7 +1006,7 @@ mod tests {
 
     use super::*;
 
-    const SOCKET_NAME: &str = "wayland-agent-kwin-retention-unit";
+    const SOCKET_NAME: &str = "wayland-agent-kwin-unit";
     const READY: &str = "echo DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent; echo READY; ";
 
     struct Harness {
@@ -1046,13 +1030,8 @@ mod tests {
             retention: Retention,
             script: &str,
         ) -> Result<VirtualSession> {
-            let config = SessionConfig {
-                socket_name: SOCKET_NAME.to_owned(),
-                home,
-                retention,
-                ..SessionConfig::default()
-            };
-            VirtualSession::start(&self.host, &config, 4.0, |socket| {
+            let config = SessionConfig { home, retention, ..SessionConfig::default() };
+            VirtualSession::start(&self.host, &config, 4.0, |socket, _| {
                 fs::write(socket, "")?;
                 let mut command = Command::new("sh");
                 command.args(["-c", script]);
@@ -1214,7 +1193,7 @@ mod tests {
             let retention = Retention { artifacts: false, home };
             let config =
                 SessionConfig { home: HomeMode::Isolated, retention, ..SessionConfig::default() };
-            let result = VirtualSession::start(&harness.host, &config, 4.0, |_| {
+            let result = VirtualSession::start(&harness.host, &config, 4.0, |_, _| {
                 Ok(Command::new("agent-kwin-no-such"))
             });
             assert!(result.is_err());
@@ -1230,7 +1209,7 @@ mod tests {
             let harness = Harness::new();
             let config = SessionConfig { home, ..SessionConfig::default() };
             let mut registered = Vec::new();
-            let result = VirtualSession::start(&harness.host, &config, 4.0, |_| {
+            let result = VirtualSession::start(&harness.host, &config, 4.0, |_, _| {
                 registered = harness.host.registry.temp_paths();
                 assert_eq!(harness.temp_dirs(prefix).len(), 1, "{prefix}");
                 assert!(registered.contains(&harness.temp_dirs(prefix)[0]), "{registered:?}");
@@ -1238,6 +1217,24 @@ mod tests {
             });
             assert!(result.is_err());
             assert!(!registered.is_empty());
+        }
+    }
+
+    #[test]
+    fn socket_paths_of_the_services_fit_an_address() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, _) = make_service_dir(root.path()).unwrap();
+        let name = dir.file_name().unwrap().len();
+        // While ssh creates its control socket, named by 40 digits, it appends 17 characters.
+        let ssh_control = format!("/gvfsd-sftp/{:057}", 0);
+        for (runtime_dir, socket, limit) in [
+            (78, "/at-spi/bus", 99),
+            (78, "/pipewire-0-manager", 107),
+            (78, "/gvfsd/socket-12345678", 107),
+            ("/run/user/1000".len(), &*ssh_control, 107),
+        ] {
+            let length = runtime_dir + 1 + name + socket.len();
+            assert!(length <= limit, "{socket}: {length}");
         }
     }
 

@@ -23,7 +23,7 @@ from test_session_processes import _group_pids
 from driver.core import AutomationEngine
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Generator, Iterator
 
     from driver.models import AppLaunchResult, SessionInfo
 
@@ -446,27 +446,61 @@ def test_two_sessions_have_separate_sound(
         other.close()
 
 
-def test_a_long_runtime_directory_gives_a_warning_not_the_hosts_sound(
-    host: HostSound,
+@pytest.fixture
+def long_runtime(monkeypatch: pytest.MonkeyPatch) -> Generator[Callable[[int], Path]]:
+    """Make a runtime directory whose path has `length` characters the current one."""
+    made = []
+
+    def make(length: int) -> Path:
+        runtime = RUNTIME / ("r" * (length - len(f"{RUNTIME}/")))
+        runtime.mkdir(mode=0o700)
+        made.append(runtime)
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+        return runtime
+
+    yield make
+    for runtime in made:
+        shutil.rmtree(runtime)
+
+
+def test_everything_works_below_a_runtime_directory_of_78_characters(
+    long_runtime: Callable[[int], Path],
     start_session: Callable[..., SessionInfo],
     launch: Callable[..., AppLaunchResult],
     engine: AutomationEngine,
     tone: Path,
-    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As in 0.12. Every socket path must fit in 107 bytes, and in 99 for a D-Bus daemon."""
+    runtime = long_runtime(78)
+    info = start_session()
+    assert info.warnings == []
+    services = service_dir(info.wayland_socket)
+    # Of gvfs, which not every test system has.
+    assert len(f"{services}/gvfsd/socket-12345678") <= 107
+    app = launch(f"paplay {tone}").pid
+    wait_until(lambda: _streams(info), "no stream")
+    assert _exit_code(engine, app) == 0
+    assert engine.element_query(max_depth=1).elements
+    engine.session_stop()
+    # These two belong to the host, as below /run/user.
+    assert {entry.name for entry in runtime.iterdir()} <= {"dbus-1", "dconf"}
+
+
+def test_a_longer_runtime_directory_gives_a_warning_not_the_hosts_sound(
+    host: HostSound,
+    long_runtime: Callable[[int], Path],
+    start_session: Callable[..., SessionInfo],
+    launch: Callable[..., AppLaunchResult],
+    engine: AutomationEngine,
+    tone: Path,
 ) -> None:
     """The Wayland and bus sockets still fit the 108 bytes of a socket address, PipeWire's not."""
-    runtime = RUNTIME / ("r" * (54 - len(str(RUNTIME))))
-    runtime.mkdir(mode=0o700)
-    try:
-        monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
-        info = start_session()
-        assert len(f"{runtime}/{info.wayland_socket}.bus") < 108
-        (found,) = [w for w in info.warnings if "sound" in w]
-        assert found.startswith("sound and screencasts are unavailable in this session:")
-        _assert_silent(host, launch, engine, tone)
-        engine.session_stop()
-    finally:
-        shutil.rmtree(runtime)
+    long_runtime(83)
+    info = start_session()
+    (found,) = [w for w in info.warnings if "sound" in w]
+    assert found.startswith("sound and screencasts are unavailable in this session:")
+    _assert_silent(host, launch, engine, tone)
+    engine.session_stop()
 
 
 def test_portal_screencast_uses_the_sessions_pipewire(

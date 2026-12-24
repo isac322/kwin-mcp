@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from _asserts import frame_png
+from host_desktop import service_dir
 from session_harness import live_kwin
 from test_screen_capture_visual import kwin_screens
 
@@ -178,7 +179,7 @@ def _runtime_entries() -> set[str]:
     return {
         entry.name
         for entry in runtime_dir.iterdir()
-        if entry.name.startswith("wayland-agent-kwin-")
+        if entry.name.startswith(("wayland-agent-kwin-", "ak-"))
     }
 
 
@@ -488,7 +489,7 @@ def test_virtual_session_env_matches_0_11(
         expected.pop(key, None)
     expected["DBUS_SESSION_BUS_ADDRESS"] = info.dbus_address
     # New in 1.0: the session's own sound server.
-    services = Path(os.environ["XDG_RUNTIME_DIR"]) / f"{info.wayland_socket}.run"
+    services = service_dir(info.wayland_socket)
     expected["ALSA_CONFIG_PATH"] = f"{services}/sound/config/asound.conf"
     expected["PIPEWIRE_REMOTE"] = f"{services}/pipewire-0"
     expected["PULSE_SERVER"] = f"unix:{services}/pulse/native"

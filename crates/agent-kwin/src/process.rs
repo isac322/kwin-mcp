@@ -25,7 +25,7 @@ use crate::mounts::unmount_services;
 use crate::pyfmt::repr_str;
 use crate::remove::remove_tree;
 use crate::session::set_accessibility_enabled;
-use crate::supervisor::SERVICE_DIR_SUFFIX;
+use crate::supervisor::SERVICE_DIR_PREFIX;
 
 /// Time between SIGTERM and SIGKILL for launched apps, shared across all of them.
 pub const TERM_GRACE: Duration = Duration::from_secs(3);
@@ -368,7 +368,8 @@ fn is_live_member(stat: &[u8], groups: &[i32]) -> bool {
 /// time does not grow with the number of paths that stay. Returns those, each with a warning.
 fn remove_trees(paths: &[PathBuf]) -> Vec<(PathBuf, String)> {
     let remove = |path: &PathBuf| {
-        if path.as_os_str().as_encoded_bytes().ends_with(SERVICE_DIR_SUFFIX.as_bytes()) {
+        let name = path.file_name().unwrap_or_default().as_encoded_bytes();
+        if name.starts_with(SERVICE_DIR_PREFIX.as_bytes()) {
             unmount_services(path);
         }
         remove_tree(path).err().map(|obstacle| (path.clone(), obstacle.warning(path)))

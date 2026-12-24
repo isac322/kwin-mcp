@@ -35,15 +35,16 @@ use crate::session::{
 };
 use crate::sound::Sound;
 
-/// Appended to the Wayland socket path to name the runtime directory of the session's services,
-/// which the session creates. Short, because sockets in it must fit the 108 bytes of `sun_path`.
-pub const SERVICE_DIR_SUFFIX: &str = ".run";
+/// Begins the name of the runtime directory of the session's services, which the session creates.
+/// Three characters follow. The name is that short because the paths of the sockets in it must fit
+/// the 108 bytes of `sun_path`, or 99 for libdbus, even below a long `XDG_RUNTIME_DIR`.
+pub const SERVICE_DIR_PREFIX: &str = "ak-";
 /// The services' data directory, below their runtime directory.
 pub const DATA_DIR: &str = "data";
 pub const RUNTIME_DIR_VARIABLE: &str = "XDG_RUNTIME_DIR";
-/// Appended to the Wayland socket path to name the socket of the private D-Bus daemon. The name
-/// is fixed by the session, so that it can remove the socket of a daemon that was killed.
-pub const BUS_SOCKET_SUFFIX: &str = ".bus";
+/// The socket of the private D-Bus daemon, below the services' runtime directory. It is removed
+/// with that directory if the daemon was killed.
+const BUS_SOCKET: &str = "bus";
 
 const KWIN_BUS_NAME: &str = "org.kde.KWin";
 const DBUS_NAME: &str = "org.freedesktop.DBus";
@@ -70,6 +71,8 @@ const SHUTDOWN_KILL_GRACE: Duration = Duration::from_millis(200);
 pub struct Options {
     /// Absolute path of the Wayland socket KWin must create.
     pub wayland_socket: PathBuf,
+    /// Absolute path of the existing runtime directory of the services.
+    pub service_dir: PathBuf,
     pub width: i64,
     pub height: i64,
     pub output_count: i64,
@@ -80,9 +83,10 @@ pub struct Options {
 
 impl Options {
     /// The arguments [`main`] takes.
-    pub fn to_args(&self) -> [String; 6] {
+    pub fn to_args(&self) -> [String; 7] {
         [
             self.wayland_socket.to_string_lossy().into_owned(),
+            self.service_dir.to_string_lossy().into_owned(),
             self.width.to_string(),
             self.height.to_string(),
             self.output_count.to_string(),
@@ -92,11 +96,14 @@ impl Options {
     }
 
     fn parse(args: &[String]) -> Option<Self> {
-        let [socket, width, height, output_count, atspi_direct_start, private_data] = args else {
+        let [socket, service_dir, width, height, output_count, atspi_direct_start, private_data] =
+            args
+        else {
             return None;
         };
         Some(Self {
             wayland_socket: socket.into(),
+            service_dir: service_dir.into(),
             width: width.parse().ok()?,
             height: height.parse().ok()?,
             output_count: output_count.parse().ok()?,
@@ -165,7 +172,8 @@ async fn run(
     children: &mut Children,
     child_exited: &Notify,
 ) -> Result<(), String> {
-    let address = start_bus(&options.wayland_socket, &mut children.bus).await?;
+    let service_dir = &options.service_dir;
+    let address = start_bus(service_dir, &mut children.bus).await?;
     emit(&format!("DBUS_SESSION_BUS_ADDRESS={address}"));
     let bus = connect(&address, CALL_TIMEOUT).await?;
 
@@ -176,7 +184,6 @@ async fn run(
     // directories: the document portal's and gvfs' mounts, the accessibility socket, the
     // permission database. The ones of this bus get their own directories. The bus, KWin and apps
     // keep the host's, with every socket in it.
-    let service_dir = with_suffix(&options.wayland_socket, SERVICE_DIR_SUFFIX);
     let runtime_dir = service_dir.to_string_lossy();
     // Absolute, because the socket is not in their runtime directory. It does not exist yet, but
     // a service that needs it (portal-kde, triggered by KWin) starts only after KWin created it.
@@ -196,7 +203,7 @@ async fn run(
         &bus,
         &address,
         options.atspi_direct_start,
-        &service_dir,
+        service_dir,
         &mut children.atspi,
     )
     .await;
@@ -205,10 +212,10 @@ async fn run(
     let sound = &mut children.sound;
     let ((), silence) = tokio::try_join!(
         wait_for_kwin(kwin, &bus, &options.wayland_socket, &socket_name),
-        async { Ok(sound.start(&service_dir, &address).await) },
+        async { Ok(sound.start(service_dir, &address).await) },
     )?;
     // KWin may have taken longer, and a server died since.
-    let lost = sound.check(&service_dir).await.map(str::to_owned);
+    let lost = sound.check(service_dir).await.map(str::to_owned);
     if let Some(warning) = lost.or(silence) {
         emit(&format!("WARN: {warning}"));
     }
@@ -216,16 +223,10 @@ async fn run(
     emit("READY");
 
     while running(kwin) {
-        sound.check(&service_dir).await;
+        sound.check(service_dir).await;
         child_exited.notified().await;
     }
     Ok(())
-}
-
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut path = path.as_os_str().to_owned();
-    path.push(suffix);
-    path.into()
 }
 
 /// Set variables for every service the session bus activates from now on.
@@ -264,10 +265,10 @@ pub fn child_command(mut command: Command) -> Command {
 }
 
 /// Start the private session bus and return its address.
-async fn start_bus(wayland_socket: &Path, slot: &mut Option<Child>) -> Result<String, String> {
+async fn start_bus(service_dir: &Path, slot: &mut Option<Child>) -> Result<String, String> {
     let failed = |error: &dyn std::fmt::Display| format!("cannot start dbus-daemon: {error}");
 
-    let socket = with_suffix(wayland_socket, BUS_SOCKET_SUFFIX);
+    let socket = service_dir.join(BUS_SOCKET);
     let listen = Address::from(Transport::Unix(Unix::new(UnixSocket::File(socket))));
 
     let (read, write) = pipe_with(PipeFlags::CLOEXEC).map_err(|error| failed(&error))?;
@@ -562,6 +563,7 @@ mod tests {
     fn options_survive_the_command_line() {
         let options = Options {
             wayland_socket: "/run/user/1000/wayland agent".into(),
+            service_dir: "/run/user/1000/ak-1 a".into(),
             width: 1920,
             height: 1080,
             output_count: 2,

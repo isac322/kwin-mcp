@@ -115,7 +115,7 @@ def leftovers() -> list[str | list[str]]:
         for p, a in processes().items()
         if p != os.getpid() and os.path.basename(a[0]).startswith(names)
     ]
-    files = [str(p) for p in RUNTIME.iterdir() if p.name.startswith("wayland-")]
+    files = [str(p) for p in RUNTIME.iterdir() if p.name.startswith(("wayland-", "ak-"))]
     files += [str(p) for p in Path("/tmp").iterdir() if p.name.startswith("agent-kwin-")]
     return live + files
 

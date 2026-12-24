@@ -55,7 +55,8 @@ def mount_type(path: Path) -> str:
 
 def service_dir(wayland_socket: str) -> Path:
     """The runtime directory of the services of the session with this Wayland socket."""
-    return RUNTIME / f"{wayland_socket}.run"
+    session_id = wayland_socket.removeprefix("wayland-agent-kwin-")
+    return Path(os.environ["XDG_RUNTIME_DIR"]) / f"ak-{session_id}"
 
 
 def connect(address: str) -> dbus.bus.BusConnection:

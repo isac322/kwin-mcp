@@ -58,7 +58,7 @@ def _leftovers() -> set[str]:
     """Session files in the temp and runtime directories."""
     names = [n for n in os.listdir(tempfile.gettempdir()) if n.startswith(TEMP_PREFIXES)]
     runtime_dir = os.listdir(os.environ["XDG_RUNTIME_DIR"])
-    names += [name for name in runtime_dir if name.startswith("wayland-agent-kwin")]
+    names += [name for name in runtime_dir if name.startswith(("wayland-agent-kwin-", "ak-"))]
     return set(names)
 
 
@@ -280,28 +280,6 @@ def test_stop_ends_the_whole_group(
         if pgid is not None and _group_pids(pgid):
             os.killpg(pgid, signal.SIGKILL)
         _reap(neighbor)
-
-
-def test_start_replaces_stale_socket_and_lock_files(
-    engine: AutomationEngine, start_session: Callable[..., SessionInfo]
-) -> None:
-    """Files that a crashed server with the same pid left behind do not stop the new session."""
-    runtime_dir = Path(os.environ["XDG_RUNTIME_DIR"])
-    pid, now = _server_pid(engine), int(time.time())
-    names = [f"wayland-agent-kwin-{pid}-{second}" for second in range(now - 1, now + 10)]
-    stale = [runtime_dir / f"{name}{suffix}" for name in names for suffix in ("", ".lock", ".bus")]
-    for path in stale:
-        path.write_text("stale")
-    try:
-        info = start_session()
-        assert info.wayland_socket in names
-        assert (runtime_dir / info.wayland_socket).is_socket()
-        assert engine.session_stop().render() == "Session stopped."
-        for suffix in ("", ".lock", ".bus", ".run"):
-            assert not (runtime_dir / f"{info.wayland_socket}{suffix}").exists(), suffix
-    finally:
-        for path in stale:
-            path.unlink(missing_ok=True)
 
 
 @pytest.mark.qa("QA-SES-003")

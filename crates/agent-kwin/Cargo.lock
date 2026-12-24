@@ -15,6 +15,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "futures-util",
+ "indexmap",
  "libc",
  "png",
  "quick-xml 0.38.4",

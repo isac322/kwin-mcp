@@ -8,13 +8,14 @@
 //! Input types forbid unknown keys. Result types carry every value their text needs, so a
 //! deserialized result renders the same text. Field order is the published JSON key order.
 
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{Error, Result};
 use crate::pyfmt::{
-    bare_field, bare_list, fmt_g, is_space, json_dumps, prose_field, quoted_field, repr_list,
-    repr_number, repr_str,
+    bare_field, bare_list, fmt_g, is_space, prose_field, quoted_field, repr_float, repr_list,
+    repr_str, write_json_string,
 };
 use crate::spoken_name::normalize_spoken_name;
 
@@ -1658,10 +1659,64 @@ impl ClipboardWriteResult {
     }
 }
 
+/// A decoded D-Bus reply. In JSON, which has no such numbers, an infinite or NaN `Double` is
+/// null; the text shows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DbusValue {
+    Void,
+    Bool(bool),
+    Int(i64),
+    Uint(u64),
+    Double(f64),
+    Text(String),
+    List(Vec<DbusValue>),
+    Dict(IndexMap<String, DbusValue>),
+}
+
+impl DbusValue {
+    /// `json.dumps(value)`: ", " and ": " separators, ASCII only.
+    fn write_json(&self, out: &mut String) {
+        match self {
+            Self::Void => out.push_str("null"),
+            Self::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
+            Self::Int(number) => out.push_str(&number.to_string()),
+            Self::Uint(number) => out.push_str(&number.to_string()),
+            Self::Double(number) if number.is_nan() => out.push_str("NaN"),
+            Self::Double(f64::INFINITY) => out.push_str("Infinity"),
+            Self::Double(f64::NEG_INFINITY) => out.push_str("-Infinity"),
+            Self::Double(number) => out.push_str(&repr_float(*number)),
+            Self::Text(text) => write_json_string(out, text),
+            Self::List(items) => {
+                out.push('[');
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        out.push_str(", ");
+                    }
+                    item.write_json(out);
+                }
+                out.push(']');
+            }
+            Self::Dict(entries) => {
+                out.push('{');
+                for (index, (key, item)) in entries.iter().enumerate() {
+                    if index > 0 {
+                        out.push_str(", ");
+                    }
+                    write_json_string(out, key);
+                    out.push_str(": ");
+                    item.write_json(out);
+                }
+                out.push('}');
+            }
+        }
+    }
+}
+
 /// Result of dbus_call; signature is the reply's D-Bus signature ('' when void).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DbusReply {
-    pub reply: Value,
+    pub reply: DbusValue,
     pub signature: String,
 }
 
@@ -1671,11 +1726,14 @@ impl DbusReply {
     /// The signature comes first: after a string reply, the service could have written that line.
     pub fn render(&self) -> String {
         let body = match &self.reply {
-            Value::Null => "(no reply)".to_owned(),
-            Value::Bool(value) => value.to_string(),
-            Value::Number(number) => repr_number(number),
-            Value::String(text) => text.clone(),
-            container => json_dumps(container),
+            DbusValue::Void => "(no reply)".to_owned(),
+            DbusValue::Double(number) => repr_float(*number),
+            DbusValue::Text(text) => text.clone(),
+            other => {
+                let mut out = String::new();
+                other.write_json(&mut out);
+                out
+            }
         };
         if self.signature.is_empty() {
             body

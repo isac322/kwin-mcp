@@ -109,8 +109,11 @@ class AutomationEngine:
         self._server.stdin.write(json.dumps(message).encode() + b"\n")
         self._server.stdin.flush()
 
-    def _call(self, model: type[_Model], tool: str, /, **arguments: object) -> _Model:
-        """Call ``tool``. Arguments that are ``None`` are left out, so its own defaults apply."""
+    def call_tool(self, tool: str, /, **arguments: object) -> tuple[dict[str, Any], str]:
+        """Call ``tool`` and return its structured result and its text.
+
+        Arguments that are ``None`` are left out, so the tool's own defaults apply.
+        """
         wired = {k.rstrip("_"): _wire(v) for k, v in arguments.items() if v is not None}
         # The MCP tool takes the engine's list of fallback actions as one "|"-separated string.
         if tool == "element_act" and isinstance(actions := wired.get("action"), list):
@@ -119,7 +122,11 @@ class AutomationEngine:
         text = "\n".join(c["text"] for c in result["content"] if c["type"] == "text")
         if result.get("isError"):
             raise EngineError(text.removeprefix(f"Error executing tool {tool}: "))
-        reply = model.model_validate(result["structuredContent"])
+        return result["structuredContent"], text
+
+    def _call(self, model: type[_Model], tool: str, /, **arguments: object) -> _Model:
+        structured, text = self.call_tool(tool, **arguments)
+        reply = model.model_validate(structured)
         assert cast("Any", reply).render() == text
         return reply
 

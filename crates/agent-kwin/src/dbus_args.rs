@@ -31,7 +31,8 @@ use crate::models::{DbusArg, TypedArg};
 use crate::pyfmt::{repr_list, repr_str};
 
 /// A parsed argument. Its `value_signature()` is the complete type it is sent as; an
-/// explicit `variant` is `Variant::Variant`.
+/// explicit `variant` is `Variant::Variant`. A `Variant::Signature` holds a list of complete
+/// types, which only [`Body`] sends correctly.
 pub type Parsed = Variant<'static>;
 
 /// D-Bus allows 32 nested arrays; a deeper argument could never be sent.
@@ -131,16 +132,12 @@ fn object_path(value: &str) -> Result<Parsed> {
 }
 
 fn signature(value: &str) -> Result<Parsed> {
-    let signature =
-        Signature::try_from(value).map_err(|_| Error::invalid("Corrupt type signature"))?;
-    // zbus holds several complete types as one structure and would send "ss" as "(ss)".
-    if signature.to_string() != value {
-        return Err(err(format_args!(
-            "signature must be a single complete type, got {}",
-            repr_str(value)
-        )));
-    }
-    Ok(Variant::Signature(signature))
+    // The length has one byte on the wire. Parsed as a list, which keeps "ss" and "(ss)" apart.
+    Some(value)
+        .filter(|value| value.len() <= usize::from(u8::MAX))
+        .and_then(|value| Signature::from_message_body_bytes(value.as_bytes()).ok())
+        .map(Variant::Signature)
+        .ok_or_else(|| Error::invalid("Corrupt type signature"))
 }
 
 fn parse_basic(name: &str, value: &str) -> Result<Parsed> {
@@ -197,6 +194,67 @@ fn dict_of(
         dict.append(key, value).map_err(err)?;
     }
     Ok(Variant::Dict(dict))
+}
+
+// -- Sending -----------------------------------------------------------------
+
+/// The arguments of a call as its message body.
+///
+/// Not a `zbus::Structure`, which writes a signature argument of several types, "ss", as the
+/// one structure "(ss)".
+pub struct Body(pub Vec<Parsed>);
+
+impl DynamicType for Body {
+    fn signature(&self) -> Signature {
+        let types: Vec<Signature> =
+            self.0.iter().map(|arg| arg.value_signature().clone()).collect();
+        Signature::structure(types)
+    }
+}
+
+impl Serialize for Body {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut fields = serializer.serialize_tuple_struct("Structure", self.0.len())?;
+        for arg in &self.0 {
+            fields.serialize_field(&Wire(arg))?;
+        }
+        fields.end()
+    }
+}
+
+/// One value without its signature, unlike `Variant`, which serializes as a D-Bus variant.
+struct Wire<'a>(&'a Parsed);
+
+impl Serialize for Wire<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0 {
+            Variant::Signature(types) => serializer.serialize_str(&types.to_string_no_parens()),
+            Variant::Variant(value) => {
+                let mut variant = serializer.serialize_struct("Variant", 2)?;
+                variant.serialize_field("signature", value.value_signature())?;
+                variant.serialize_field("value", &Wire(value))?;
+                variant.end()
+            }
+            Variant::Array(array) => serializer.collect_seq(array.inner().iter().map(Wire)),
+            Variant::Dict(dict) => {
+                serializer.collect_map(dict.iter().map(|(key, value)| (Wire(key), Wire(value))))
+            }
+            Variant::U8(value) => value.serialize(serializer),
+            Variant::Bool(value) => value.serialize(serializer),
+            Variant::I16(value) => value.serialize(serializer),
+            Variant::U16(value) => value.serialize(serializer),
+            Variant::I32(value) => value.serialize(serializer),
+            Variant::U32(value) => value.serialize(serializer),
+            Variant::I64(value) => value.serialize(serializer),
+            Variant::U64(value) => value.serialize(serializer),
+            Variant::F64(value) => value.serialize(serializer),
+            Variant::Str(value) => value.serialize(serializer),
+            Variant::ObjectPath(value) => value.serialize(serializer),
+            Variant::Structure(_) | Variant::Fd(_) => {
+                unreachable!("no argument syntax has structures or file descriptors")
+            }
+        }
+    }
 }
 
 // -- Text arguments ----------------------------------------------------------
@@ -318,12 +376,17 @@ fn parse_variant_basic(spec: &str) -> Result<Parsed> {
 
 // -- Typed arguments ---------------------------------------------------------
 
+/// Whether Python reads this JSON number as a `float`. Unlike `is_f64`, true for `1e999`.
+fn is_float(number: &Number) -> bool {
+    number.as_str().contains(['.', 'e', 'E'])
+}
+
 /// The Python type name of a JSON value, as the error texts show it.
 fn type_name(value: &Value) -> &'static str {
     match value {
         Value::Null => "NoneType",
         Value::Bool(_) => "bool",
-        Value::Number(number) if number.is_f64() => "float",
+        Value::Number(number) if is_float(number) => "float",
         Value::Number(_) => "int",
         Value::String(_) => "str",
         Value::Array(_) => "list",
@@ -366,12 +429,15 @@ fn coerce_basic(name: &str, value: &Value) -> Result<Parsed> {
             Value::Bool(flag) => Ok(Variant::Bool(*flag)),
             _ => wrong("bool"),
         },
-        "double" => match value.as_f64() {
-            Some(number) => Ok(Variant::F64(number)),
-            None => wrong("number"),
+        "double" => match value {
+            Value::Number(number) if is_float(number) || number.as_f64().is_some() => {
+                parse_basic(name, number.as_str())
+            }
+            Value::Number(_) => Err(Error::invalid("int too large to convert to float")),
+            _ => wrong("number"),
         },
         _ => match value {
-            Value::Number(number) if !number.is_f64() => parse_basic(name, &number.to_string()),
+            Value::Number(number) if !is_float(number) => parse_basic(name, number.as_str()),
             _ if basic_signature(name).is_some() => wrong("int"),
             _ => Err(unknown_type(name)),
         },

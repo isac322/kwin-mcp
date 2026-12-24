@@ -14,6 +14,7 @@ Every call returns ``DbusReply{reply, signature}``; its text is ``render()``.
 from __future__ import annotations
 
 import json
+import math
 import os
 import select
 import subprocess
@@ -177,6 +178,14 @@ def _serve(record_path: Path, service_name: str, introspectable: bool) -> None:
         @method("", "a{sv}")
         def ReplyDict(self, msg: Any) -> dict:  # noqa: N802
             return {"name": dbus.String("x", variant_level=1), "n": dbus.Int32(3, variant_level=1)}
+
+        @method("s", "d")
+        def ReplyDouble(self, text: str, msg: Any) -> float:  # noqa: N802
+            return float(text)
+
+        @method("", "ad")
+        def ReplyDoubles(self, msg: Any) -> list[float]:  # noqa: N802
+            return [1.5, math.inf, -math.inf, math.nan]
 
         @method("", "is")
         def ReplyPair(self, msg: Any) -> tuple:  # noqa: N802
@@ -751,6 +760,28 @@ def test_reply_and_signature_structured(echo: EchoService) -> None:
             assert any(item.endswith(line.strip()) for item in values), (method, line, values)
         if not oracle_lines:
             assert values == [], (method, values)
+
+
+def test_non_finite_double_replies(echo: EchoService) -> None:
+    """JSON has no such numbers: the text shows them and the structured reply has null."""
+
+    def call(method: str, *args: str) -> tuple[dict[str, Any], str]:
+        return echo.engine.call_tool(
+            "dbus_call",
+            service=SERVICE,
+            path=OBJECT_PATH,
+            interface=INTERFACE,
+            method=method,
+            args=args,
+        )
+
+    for text in ("inf", "-inf", "nan"):
+        expected = {"reply": None, "signature": "d"}, f"(reply signature 'd')\n{text}"
+        assert call("ReplyDouble", f"string:{text}") == expected
+    assert call("ReplyDoubles") == (
+        {"reply": [1.5, None, None, None], "signature": "ad"},
+        "(reply signature 'ad')\n[1.5, Infinity, -Infinity, NaN]",
+    )
 
 
 @pytest.mark.qa("QA-ESC-008")

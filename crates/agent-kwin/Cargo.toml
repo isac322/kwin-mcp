@@ -36,6 +36,7 @@ required-features = ["kwin-mcp-package"]
 base64 = "0.22"
 clap = { version = "4.6", features = ["string"] }
 futures-util = "0.3"
+indexmap = { version = "2", features = ["serde"] }
 libc = "0.2"
 png = "0.18"
 quick-xml = "0.38"
@@ -46,7 +47,8 @@ rustix = { version = "1.1", features = ["event", "fs", "mm", "net", "pipe", "pro
 # buffer-redux keeps what was typed ahead for the next line.
 rustyline = { version = "17", default-features = false, features = ["buffer-redux"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+# arbitrary_precision keeps the digits of an integer beyond 64 bits, for the range errors.
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order", "raw_value"] }
 signal-hook = "0.4"
 tempfile = "3"
 tokio = { version = "1.55", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "io-std", "net"] }

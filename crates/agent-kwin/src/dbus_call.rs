@@ -7,17 +7,17 @@ use std::fmt;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use indexmap::IndexMap;
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
-use serde_json::{Map, Value, json};
 use zbus::{DBusError, DynamicType, Message, Signature, Structure, Variant};
 
 use crate::bus::{Bus, BusError};
-use crate::dbus_args::{Parsed, parse_arg, validate_object_path};
+use crate::dbus_args::{Body, Parsed, parse_arg, validate_object_path};
 use crate::error::{Error, Result};
-use crate::models::{DbusArg, DbusReply};
-use crate::pyfmt::{prose_field, repr_str};
+use crate::models::{DbusArg, DbusReply, DbusValue};
+use crate::pyfmt::{prose_field, repr_float, repr_str};
 
 const SERVICE_GRACE: Duration = Duration::from_secs(2);
 const SERVICE_POLL: Duration = Duration::from_millis(50);
@@ -387,21 +387,21 @@ fn decode_reply(message: &Message) -> Result<DbusReply> {
     let body = message.body();
     let signature = body.signature();
     if *signature == Signature::Unit {
-        return Ok(DbusReply { reply: Value::Null, signature: String::new() });
+        return Ok(DbusReply { reply: DbusValue::Void, signature: String::new() });
     }
     let (mut reply, _) =
         body.data().deserialize_with_seed(JsonSeed(signature)).map_err(Failure::from)?;
     // Several out arguments are the fields of one structure. A lone structure argument is
     // wrapped in one too, but is a single value.
-    if let (Signature::Structure(fields), Value::Array(values)) = (signature, &mut reply)
+    if let (Signature::Structure(fields), DbusValue::List(values)) = (signature, &mut reply)
         && fields.len() == 1
     {
-        reply = values.pop().unwrap_or_default();
+        reply = values.pop().unwrap_or(DbusValue::Void);
     }
     Ok(DbusReply { reply, signature: signature.to_string_no_parens() })
 }
 
-/// Decodes a value of this signature straight to JSON: variants are transparent and
+/// Decodes a value of this signature: variants are transparent and
 /// structures become arrays.
 ///
 /// Not through `zbus::Variant`, whose dicts are sorted by key: a reply keeps the order in
@@ -416,46 +416,50 @@ impl DynamicType for JsonSeed<'_> {
 }
 
 impl<'de> DeserializeSeed<'de> for JsonSeed<'_> {
-    type Value = Value;
+    type Value = DbusValue;
 
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<DbusValue, D::Error> {
         deserializer.deserialize_any(self)
     }
 }
 
 impl<'de> Visitor<'de> for JsonSeed<'_> {
-    type Value = Value;
+    type Value = DbusValue;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "a value of signature `{}`", self.0)
     }
 
-    fn visit_bool<E: de::Error>(self, flag: bool) -> Result<Value, E> {
-        Ok(json!(flag))
+    fn visit_bool<E: de::Error>(self, flag: bool) -> Result<DbusValue, E> {
+        Ok(DbusValue::Bool(flag))
     }
 
-    fn visit_i32<E: de::Error>(self, number: i32) -> Result<Value, E> {
+    fn visit_i32<E: de::Error>(self, number: i32) -> Result<DbusValue, E> {
         // A file descriptor arrives as its number, which means nothing to the caller.
-        Ok(if *self.0 == Signature::Fd { json!("<file descriptor>") } else { json!(number) })
+        if *self.0 == Signature::Fd {
+            self.visit_str("<file descriptor>")
+        } else {
+            self.visit_i64(number.into())
+        }
     }
 
-    fn visit_i64<E: de::Error>(self, number: i64) -> Result<Value, E> {
-        Ok(json!(number))
+    fn visit_i64<E: de::Error>(self, number: i64) -> Result<DbusValue, E> {
+        Ok(DbusValue::Int(number))
     }
 
-    fn visit_u64<E: de::Error>(self, number: u64) -> Result<Value, E> {
-        Ok(json!(number))
+    fn visit_u64<E: de::Error>(self, number: u64) -> Result<DbusValue, E> {
+        Ok(DbusValue::Uint(number))
     }
 
-    fn visit_f64<E: de::Error>(self, number: f64) -> Result<Value, E> {
-        Ok(json!(number))
+    fn visit_f64<E: de::Error>(self, number: f64) -> Result<DbusValue, E> {
+        Ok(DbusValue::Double(number))
     }
 
-    fn visit_str<E: de::Error>(self, text: &str) -> Result<Value, E> {
-        Ok(json!(text))
+    fn visit_str<E: de::Error>(self, text: &str) -> Result<DbusValue, E> {
+        Ok(DbusValue::Text(text.to_owned()))
     }
 
-    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Value, A::Error> {
+    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<DbusValue, A::Error> {
         let mut values = Vec::new();
         match self.0 {
             Signature::Variant => {
@@ -475,34 +479,41 @@ impl<'de> Visitor<'de> for JsonSeed<'_> {
             }
             _ => return Err(de::Error::invalid_type(de::Unexpected::Seq, &self)),
         }
-        Ok(Value::Array(values))
+        Ok(DbusValue::List(values))
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<Value, A::Error> {
+    fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<DbusValue, A::Error> {
         let Signature::Dict { key, value } = self.0 else {
             return Err(de::Error::invalid_type(de::Unexpected::Map, &self));
         };
-        let mut map = Map::new();
+        let mut map = IndexMap::new();
         while let Some((key, value)) = entries.next_entry_seed(JsonSeed(key), JsonSeed(value))? {
             map.insert(json_key(key), value);
         }
-        Ok(Value::Object(map))
+        Ok(DbusValue::Dict(map))
     }
 }
 
 /// `str()` of the Python value a dict key decoded to.
-fn json_key(key: Value) -> String {
+fn json_key(key: DbusValue) -> String {
     match key {
-        Value::String(text) => text,
-        Value::Bool(true) => "True".to_owned(),
-        Value::Bool(false) => "False".to_owned(),
-        other => other.to_string(),
+        DbusValue::Text(text) => text,
+        DbusValue::Bool(true) => "True".to_owned(),
+        DbusValue::Bool(false) => "False".to_owned(),
+        DbusValue::Int(number) => number.to_string(),
+        DbusValue::Uint(number) => number.to_string(),
+        DbusValue::Double(number) => repr_float(number),
+        DbusValue::Void | DbusValue::List(_) | DbusValue::Dict(_) => {
+            unreachable!("D-Bus dict keys have a basic type")
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+
+    use serde_json::{Value, json, to_string, to_value};
 
     use super::*;
 
@@ -605,21 +616,52 @@ mod tests {
     #[test]
     fn replies_become_json_with_their_signature() {
         let void = decode_reply(&message(&())).unwrap();
-        assert_eq!((void.reply, void.signature.as_str()), (Value::Null, ""));
+        assert_eq!((to_value(void.reply).unwrap(), void.signature.as_str()), (Value::Null, ""));
 
         let one = decode_reply(&message(&vec![1u8, 2])).unwrap();
-        assert_eq!((one.reply, one.signature.as_str()), (json!([1, 2]), "ay"));
+        assert_eq!((to_value(one.reply).unwrap(), one.signature.as_str()), (json!([1, 2]), "ay"));
 
         let several = decode_reply(&message(&("a", 1.5f64))).unwrap();
-        assert_eq!((several.reply, several.signature.as_str()), (json!(["a", 1.5]), "sd"));
+        assert_eq!(
+            (to_value(several.reply).unwrap(), several.signature.as_str()),
+            (json!(["a", 1.5]), "sd")
+        );
 
         // One structure is one value, not several out arguments.
         let structure = decode_reply(&message(&(("a", true),))).unwrap();
-        assert_eq!((structure.reply, structure.signature.as_str()), (json!(["a", true]), "(sb)"));
+        assert_eq!(
+            (to_value(structure.reply).unwrap(), structure.signature.as_str()),
+            (json!(["a", true]), "(sb)")
+        );
 
         let map = HashMap::from([(true, Variant::from(3u32))]);
         let dict = decode_reply(&message(&map)).unwrap();
-        assert_eq!((dict.reply, dict.signature.as_str()), (json!({"True": 3}), "a{bv}"));
+        assert_eq!(
+            (to_value(dict.reply).unwrap(), dict.signature.as_str()),
+            (json!({"True": 3}), "a{bv}")
+        );
+    }
+
+    #[test]
+    fn non_finite_doubles_show_in_the_text_and_are_null_in_json() {
+        let (inf, nan) = (f64::INFINITY, f64::NAN);
+        let check = |message: Message, json: Value, text: &str| {
+            let reply = decode_reply(&message).unwrap();
+            assert_eq!(reply.render(), format!("(reply signature '{}')\n{text}", reply.signature));
+            assert_eq!(to_value(reply.reply).unwrap(), json, "{text}");
+        };
+        check(message(&inf), Value::Null, "inf");
+        check(message(&-inf), Value::Null, "-inf");
+        check(message(&nan), Value::Null, "nan");
+        check(message(&Variant::from(nan)), Value::Null, "nan");
+        check(
+            message(&vec![1.0, inf, -inf, nan]),
+            json!([1.0, null, null, null]),
+            "[1.0, Infinity, -Infinity, NaN]",
+        );
+        check(message(&(1, inf)), json!([1, null]), "[1, Infinity]");
+        let map = HashMap::from([("a", Variant::from(nan))]);
+        check(message(&map), json!({"a": null}), r#"{"a": NaN}"#);
     }
 
     /// A dict sent in this order; zbus's own `Dict` sorts its entries.
@@ -640,7 +682,7 @@ mod tests {
     fn dict_replies_keep_the_order_they_were_sent_in() {
         let body = Ordered(vec![("name", Variant::from("x")), ("n", Variant::from(3i32))]);
         let flat = decode_reply(&message(&body)).unwrap();
-        assert_eq!(flat.reply.to_string(), r#"{"name":"x","n":3}"#);
+        assert_eq!(to_string(&flat.reply).unwrap(), r#"{"name":"x","n":3}"#);
         assert_eq!(flat.signature, "a{sv}");
 
         let body = Ordered(vec![
@@ -650,7 +692,10 @@ mod tests {
         ]);
         let nested = decode_reply(&message(&body)).unwrap();
         // Compared as text: equality of JSON objects ignores the order.
-        assert_eq!(nested.reply.to_string(), r#"{"z":{"b":1,"a":2},"y":{},"x":{"d":3,"c":4}}"#);
+        assert_eq!(
+            to_string(&nested.reply).unwrap(),
+            r#"{"z":{"b":1,"a":2},"y":{},"x":{"d":3,"c":4}}"#
+        );
         assert_eq!(nested.signature, "a{sa{si}}");
     }
 

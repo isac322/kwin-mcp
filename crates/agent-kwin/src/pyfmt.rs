@@ -4,7 +4,6 @@
 
 use std::borrow::Cow;
 
-use serde_json::{Number, Value};
 use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
 /// Caller text up to this length is echoed as its repr; longer text only as its length, so a
@@ -133,8 +132,11 @@ pub fn fmt_g(value: f64) -> String {
     }
 }
 
-/// `str(float)` of a finite value.
-fn repr_float(value: f64) -> String {
+/// `str(float)`.
+pub fn repr_float(value: f64) -> String {
+    if value.is_nan() {
+        return "nan".to_owned();
+    }
     // `Debug` picks the shortest digits and switches notation at the same magnitudes as Python;
     // only the spelling of the exponent differs ("1e16" for "1e+16").
     let text = format!("{value:?}");
@@ -142,21 +144,6 @@ fn repr_float(value: f64) -> String {
         Some((mantissa, exponent)) => format!("{mantissa}e{exponent:+03}"),
         None => text,
     }
-}
-
-/// `str()` of a JSON number.
-pub fn repr_number(number: &Number) -> String {
-    match number.as_f64() {
-        Some(value) if number.is_f64() => repr_float(value),
-        _ => number.to_string(),
-    }
-}
-
-/// `json.dumps(value)`: ", " and ": " separators, ASCII only.
-pub fn json_dumps(value: &Value) -> String {
-    let mut out = String::new();
-    write_json(&mut out, value);
-    out
 }
 
 /// `str.isspace()` of one character, which is also what `str.split()` and `str.strip()` use.
@@ -192,38 +179,8 @@ fn is_printable(c: char) -> bool {
     )
 }
 
-fn write_json(out: &mut String, value: &Value) {
-    match value {
-        Value::Null => out.push_str("null"),
-        Value::Bool(value) => out.push_str(if *value { "true" } else { "false" }),
-        Value::Number(number) => out.push_str(&repr_number(number)),
-        Value::String(text) => write_json_string(out, text),
-        Value::Array(items) => {
-            out.push('[');
-            for (index, item) in items.iter().enumerate() {
-                if index > 0 {
-                    out.push_str(", ");
-                }
-                write_json(out, item);
-            }
-            out.push(']');
-        }
-        Value::Object(entries) => {
-            out.push('{');
-            for (index, (key, item)) in entries.iter().enumerate() {
-                if index > 0 {
-                    out.push_str(", ");
-                }
-                write_json_string(out, key);
-                out.push_str(": ");
-                write_json(out, item);
-            }
-            out.push('}');
-        }
-    }
-}
-
-fn write_json_string(out: &mut String, text: &str) {
+/// `json.dumps(str)`, ASCII only.
+pub fn write_json_string(out: &mut String, text: &str) {
     out.push('"');
     for c in text.chars() {
         match c {

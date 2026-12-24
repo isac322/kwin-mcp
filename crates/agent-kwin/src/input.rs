@@ -548,7 +548,7 @@ impl InputBackend {
                 let ticks = (delta.signum() * clicks as i64 * SCROLL_DISCRETE_UNIT) as i32;
                 let (dx, dy) = if horizontal { (ticks, 0) } else { (0, ticks) };
                 self.client.pointer_scroll_discrete(dx, dy)?;
-                sleep(STEP);
+                wait(STEP)?;
             }
         } else {
             let step = delta as f64 * SCROLL_STEP_PIXELS / increments as f64;
@@ -556,7 +556,7 @@ impl InputBackend {
             for _ in 0..increments {
                 self.client.pointer_scroll(dx, dy)?;
                 if increments > 1 {
-                    sleep(STEP);
+                    wait(STEP)?;
                 }
             }
         }
@@ -767,7 +767,9 @@ impl InputBackend {
                 }
             }
             self.tap_key(stroke.modifiers(), stroke.code)?;
-            sleep(SETTLE);
+            // No key is down here. An exit that cut in later would disconnect with one pressed,
+            // which can crash KWin.
+            wait(SETTLE)?;
             if last_report.elapsed() >= TYPE_REPORT_INTERVAL {
                 last_report = Instant::now();
                 reported = typed;
@@ -1992,6 +1994,9 @@ mod tests {
                 Key(CTRL, false),
             ]
         );
+        let typed = backend.keyboard_type("aaa");
+        assert!(matches!(typed, Err(Error::Aborted(_))), "{typed:?}");
+        assert_eq!(fake.take(), [Key(KEY_A, true), Key(KEY_A, false)]);
         let tap = backend.touch_tap(5, 6, 60_000);
         assert!(matches!(tap, Err(Error::Aborted(_))), "{tap:?}");
         assert_eq!(fake.take(), [TouchDown(0, 5.0, 6.0), TouchUp(0)]);

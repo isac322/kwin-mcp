@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 use std::thread;
 
 use clap::builder::PossibleValuesParser;
+use clap::parser::ValueSource;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use regex::Regex;
 use serde_json::{Map, Value, json};
@@ -30,7 +31,14 @@ pub fn run(args: &[String]) -> i32 {
     match matches.subcommand().expect("clap requires a subcommand") {
         // `agent-kwin mcp ...` never gets here: main hands it to the server.
         ("mcp", _) => usage_error("options must follow 'mcp'", "mcp"),
-        ("repl", matches) => repl::run(matches.get_flag("default-live-session")),
+        ("repl", matches) => {
+            for option in ["session", "json"] {
+                if matches.value_source(option) == Some(ValueSource::CommandLine) {
+                    return usage_error(&format!("unexpected argument '--{option}' found"), "repl");
+                }
+            }
+            repl::run(matches.get_flag("default-live-session"))
+        }
         (group, matches) => {
             let (verb, matches) = matches.subcommand().expect("clap requires a verb");
             match (group, verb) {
@@ -298,6 +306,9 @@ fn command() -> Command {
         .action(ArgAction::SetTrue)
         .global(true)
         .help("Print the structured result as JSON");
+    // The REPL has neither. Its own hidden copies replace the global ones, which its help would
+    // list; `run` refuses them, also when they come before `repl`.
+    let not_in_repl = [&session, &json].map(|arg| arg.clone().global(false).hide(true));
     let live = Arg::new("default-live-session")
         .long("default-live-session")
         .action(ArgAction::SetTrue)
@@ -339,7 +350,8 @@ fn command() -> Command {
         .subcommand(
             Command::new("repl")
                 .about("Run the tools as commands from a prompt or a pipe, in one process")
-                .arg(live),
+                .arg(live)
+                .args(not_in_repl),
         )
 }
 

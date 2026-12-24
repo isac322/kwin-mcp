@@ -28,6 +28,7 @@ use zbus::{
 
 use crate::bus::{Bus, BusError};
 use crate::error::{Error, Result};
+use crate::input::aborted;
 use crate::kwin::{KWin, KWinWindow};
 use crate::models::{
     DepthLimit, ElementAddress, Locator, MatchMode, NameSource, Rect, UIElement, UnansweredApp,
@@ -377,6 +378,7 @@ impl Accessibility {
     ///
     /// Returns the reading of the last poll, whether the wait was satisfied, and the elapsed
     /// milliseconds; a timeout is data, not an error. `timeout_ms <= 0` polls exactly once.
+    /// Fails at once when the process is exiting.
     /// Progress is reported on the calling thread.
     pub fn wait(
         &mut self,
@@ -410,8 +412,12 @@ impl Accessibility {
             wait_time + REQUEST_TIMEOUT,
             &mut heartbeat,
             async |worker: &Worker, refs: &mut RefTable| {
-                let (walk, satisfied, elapsed) =
-                    worker.wait(&criteria, max_depth, until, wait_time, interval).await;
+                let (walk, satisfied, elapsed) = tokio::select! {
+                    done = worker.wait(&criteria, max_depth, until, wait_time, interval) => done,
+                    () = aborted() => {
+                        return Err("agent-kwin is shutting down; the wait stopped".to_owned());
+                    }
+                };
                 Ok((walk.reading(refs, locator), satisfied, elapsed))
             },
         )

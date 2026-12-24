@@ -294,8 +294,15 @@ calls! {
     "wayland_list" => WaylandList(WaylandListParams), Session;
 }
 
-/// Validate `arguments` for the tool `name`. The error is the complete text a client sees.
+/// Validate the `arguments` a client sent for the tool `name`. The error is the complete text it
+/// sees.
 pub fn parse_call(name: &str, arguments: &Map<String, Value>) -> Result<Call> {
+    let schema = tool(name).map_or(&Value::Null, |tool| &tool.input_schema);
+    parse_decoded_call(name, &decode_json_strings(schema, arguments))
+}
+
+/// [`parse_call`] for arguments in which text is only text, never the JSON of another type.
+pub fn parse_decoded_call(name: &str, arguments: &Map<String, Value>) -> Result<Call> {
     if let Some(text) = removed_tool_text(name) {
         return Err(Error::Invalid(text));
     }
@@ -311,9 +318,8 @@ pub fn parse_call(name: &str, arguments: &Map<String, Value>) -> Result<Call> {
         return Err(failed(&unknown_argument_text(name, key)));
     }
 
-    let arguments = decode_json_strings(&tool.input_schema, arguments);
     let mut validator = Validator { root: &tool.input_schema, errors: Vec::new() };
-    let validated = validator.object(&tool.input_schema, &arguments, "");
+    let validated = validator.object(&tool.input_schema, arguments, "");
     let errors = validator.errors;
     if !errors.is_empty() {
         let plural = if errors.len() == 1 { "" } else { "s" };

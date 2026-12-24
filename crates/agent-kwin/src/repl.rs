@@ -319,6 +319,13 @@ fn parse_call(tool: &ToolDef, text: &str) -> Result<Call, String> {
         let object: Map<String, Value> =
             serde_json::from_str(text).map_err(|error| format!("Invalid JSON: {error}"))?;
         arguments.extend(object.into_iter().map(|(key, value)| (known(&key), value)));
+        if takes_list(tool, "action")
+            && let Some(action) = arguments.get_mut("action")
+            && let Value::Array(names) = &*action
+            && let Some(names) = names.iter().map(Value::as_str).collect::<Option<Vec<_>>>()
+        {
+            *action = names.join("|").into();
+        }
     } else {
         for token in split(text)? {
             let Some((key, value)) = token.split_once('=') else {
@@ -355,7 +362,12 @@ fn parse_call(tool: &ToolDef, text: &str) -> Result<Call, String> {
             missing.len()
         ));
     }
-    schema::parse_call(name, &arguments).map_err(|error| message(name, &error))
+    schema::parse_decoded_call(name, &arguments).map_err(|error| message(name, &error))
+}
+
+/// Whether a JSON object may give the `|`-separated names of this argument as a list.
+fn takes_list(tool: &ToolDef, key: &str) -> bool {
+    tool.name == "element_act" && key == "action"
 }
 
 fn parse_value(tool: &ToolDef, key: &str, property: &Value, text: &str) -> Result<Value, String> {
@@ -443,7 +455,10 @@ fn help(topic: &str) -> String {
         text.push_str("Parameters:\n");
     }
     for (name, property) in properties {
-        let label = type_label(&tool.input_schema, property);
+        let mut label = type_label(&tool.input_schema, property);
+        if takes_list(tool, name) {
+            label.push_str(" | list[str]");
+        }
         if cli::is_required(tool, name) {
             text.push_str(&format!("  {name}: {label} (required)\n"));
         } else if let Some(default) = property.get("default") {
@@ -603,6 +618,37 @@ mod tests {
             let error = parse("session_start", &format!("enable_clipboard='{word}'")).unwrap_err();
             assert!(error.starts_with("Invalid boolean literal"), "{word}: {error}");
         }
+    }
+
+    #[test]
+    fn a_json_object_may_list_the_actions() {
+        let object = r#"{"element": {"ref": "e1.1"}, "action": ["Press", "click"]}"#;
+        let pairs = r#"element='{"ref": "e1.1"}' action="Press|click""#;
+        assert_eq!(parse("element_act", object), parse("element_act", pairs));
+        assert!(parse("element_act", object).is_ok());
+        assert!(help("element_act").contains("  action: str | list[str] (required)\n"));
+
+        let error = parse("element_act", r#"{"element": {"ref": "e1.1"}, "action": ["a", 1]}"#);
+        assert!(error.unwrap_err().contains("validation error"));
+    }
+
+    #[test]
+    fn null_is_no_value_only_where_the_argument_is_json() {
+        for arguments in [
+            r#"target='{"x":1,"y":2}' modifiers=null"#,
+            r#"{"target":{"x":1,"y":2},"modifiers":"null"}"#,
+        ] {
+            let Ok(Call::PointerClick(click)) = parse("pointer_click", arguments) else {
+                panic!("refused: {arguments}");
+            };
+            assert_eq!(click.modifiers.as_deref(), Some("null"), "{arguments}");
+        }
+        let click =
+            |rest: &str| parse("pointer_click", &format!(r#"target='{{"x":1,"y":2}}' {rest}"#));
+        assert_eq!(click("capture=null"), click(""));
+        assert!(click("count=null").unwrap_err().contains("invalid literal for int()"));
+        let error = parse("session_start", "enable_clipboard=null").unwrap_err();
+        assert!(error.contains("Invalid boolean literal"), "{error}");
     }
 
     #[test]

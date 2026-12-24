@@ -4,6 +4,8 @@ use std::sync::{Condvar, Mutex, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use tokio::sync::Notify;
+
 use crate::clipboard::{self, MAX_COPY_BYTES, PasteEvent, PasteHelper, READY_BUDGET};
 use crate::eis::{EisClient, InputClient, Role};
 use crate::error::{Error, Result};
@@ -55,11 +57,24 @@ const CLIPBOARD_TRANSFER_TIMEOUT: Duration = Duration::from_secs(4);
 /// Set once the process is exiting: every long wait inside a gesture then stops at once, and the
 /// gesture's own cleanup releases what it pressed, so the exit path can stop the session.
 static ABORT: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+/// Wakes the async waits when `ABORT` is set.
+static ABORTED: Notify = Notify::const_new();
 
 /// Make every current and later gesture wait end at once (process exit only).
 pub fn abort_waits() {
     *ABORT.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
     ABORT.1.notify_all();
+    ABORTED.notify_waiters();
+}
+
+/// Completes once [`abort_waits`] was called.
+pub async fn aborted() {
+    // Created before the check, so that a call in between is not missed.
+    let notified = ABORTED.notified();
+    if *ABORT.0.lock().unwrap_or_else(PoisonError::into_inner) {
+        return;
+    }
+    notified.await;
 }
 
 /// Sleep inside a gesture; fails once the process is exiting.

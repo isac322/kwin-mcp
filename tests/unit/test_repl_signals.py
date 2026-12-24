@@ -15,7 +15,7 @@ import pytest
 
 from driver._binary import BINARY
 
-from ._server import NO_DESKTOP_ENV
+from ._server import NO_DESKTOP_ENV, output
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -43,6 +43,23 @@ def test_a_shutdown_signal_ends_the_repl(signum: signal.Signals) -> None:
             assert "Interrupted." in repl.stdout.read()
         finally:
             repl.kill()
+
+
+@pytest.mark.parametrize("option", [["--session", "x"], ["--json"]])
+def test_options_of_the_one_shot_commands_are_refused(option: list[str]) -> None:
+    for command in (["repl", *option], [*option, "repl"]):
+        done = subprocess.run(
+            [BINARY, *command],
+            input="",
+            capture_output=True,
+            text=True,
+            check=False,
+            env=NO_DESKTOP_ENV,
+            timeout=10,
+        )
+        assert done.returncode == 2, (command, done)
+        assert f"unexpected argument '{option[0]}'" in done.stderr
+    assert option[0] not in output("repl", "--help")
 
 
 class Terminal:

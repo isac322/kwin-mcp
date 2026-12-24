@@ -662,6 +662,19 @@ def test_cli_errors_pipe_mode_and_cleanup(cli: list[_Cli]) -> None:
     _wait_dead({app_pid, *session_kwin})
 
 
+def test_a_signal_ends_an_element_wait_and_stops_the_session(cli: list[_Cli]) -> None:
+    process = _open(cli)
+    process.ok(_line("session_start", SCREEN), timeout_s=120)
+    assert process.proc.stdin is not None
+    wait = {"locator": {"query": "No Such Element"}, "wait": {"timeout_ms": 60_000}}
+    process.proc.stdin.write(_line("element_query", wait) + "\n")
+    process.proc.stdin.flush()
+    time.sleep(1.5)
+    process.proc.send_signal(signal.SIGINT)
+    lines = [process.next_line() for _ in range(4)]
+    assert lines == ["", "Interrupted.", "Stopping session...", "Session stopped."], lines
+
+
 # ── QA-CLI-007: --default-live-session changes only the intro ───────────────
 
 

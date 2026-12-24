@@ -649,6 +649,14 @@ impl Engine {
     fn element_act(&mut self, params: ElementActParams) -> Result<ElementActResult> {
         let ElementActParams { element, action, capture } = params;
         let actions = action_names(&action)?;
+        if let ElementAddress::Strict(address) = &element
+            && !address.strict.names_elements()
+        {
+            return Err(Error::invalid(
+                "element_act needs a locator that names the element.\n\
+                 Add query, role or states to strict, or pass a ref from element_query.",
+            ));
+        }
         let env = self.require_session()?.env();
         if let ElementAddress::Ref(address) = &element {
             self.a11y.check_ref(&address.r#ref)?;
@@ -1875,6 +1883,21 @@ mod tests {
         assert_eq!(engine.session_info().session, None);
         assert_eq!(engine.gate(Gate::NoSession), Ok(()));
         assert_eq!(runtime(engine.gate(Gate::Input)), NO_SESSION_TEXT);
+    }
+
+    #[test]
+    fn a_strict_act_names_its_element() {
+        for (strict, named) in [
+            (json!({}), false),
+            (json!({"app": "kcalc", "query": "", "role": "", "states": []}), false),
+            (json!({"query": "OK"}), true),
+            (json!({"role": "button"}), true),
+            (json!({"states": ["focused"]}), true),
+        ] {
+            let arguments = json!({"element": {"strict": strict}, "action": "Press"});
+            let error = execute("element_act", arguments).unwrap_err().to_string();
+            assert_eq!(error.starts_with("element_act needs a locator"), !named, "{error}");
+        }
     }
 
     #[test]

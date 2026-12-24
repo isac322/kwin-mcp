@@ -237,8 +237,12 @@ impl Locator {
     /// The depth an element_query searches when none is given. A search for particular elements
     /// must not miss what element_act would find; a listing of everything there would be huge.
     pub fn default_max_depth(&self) -> i64 {
-        let everything = Self { app: None, ..self.clone() }.is_empty();
-        if everything { 15 } else { 64 }
+        if self.names_elements() { 64 } else { 15 }
+    }
+
+    /// Whether the locator says more than which application to look in.
+    pub fn names_elements(&self) -> bool {
+        !Self { app: None, ..self.clone() }.is_empty()
     }
 
     /// Describes the criteria, e.g. `query='7', states=['focused']`, or `(all)`.

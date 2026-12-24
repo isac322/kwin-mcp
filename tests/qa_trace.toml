@@ -1761,7 +1761,7 @@ auto = "e2e"
 check = "pytest"
 file = "tests/e2e/test_eis_held_revalidation.py"
 test = "test_device_replacement_keeps_held_and_warns"
-extra_tests = []
+extra_tests = ["tests/e2e/test_eis_held_revalidation.py::test_a_drag_ends_in_the_app_when_its_device_is_replaced"]
 slow = false
 
 [items."QA-INP-047"]
@@ -1808,8 +1808,8 @@ extra_tests = [
     "crates/agent-kwin/src/input.rs::a_gesture_is_refused_only_for_the_held_controls_it_touches",
     "crates/agent-kwin/src/input.rs::other_gestures_warn_about_held_buttons",
     "crates/agent-kwin/src/input.rs::a_disconnect_clears_everything_and_warns_once",
-    "crates/agent-kwin/src/input.rs::replaced_devices_keep_controls_held_and_release_press_first",
-    "crates/agent-kwin/src/input.rs::release_all_presses_replaced_controls_first",
+    "crates/agent-kwin/src/input.rs::replaced_devices_keep_controls_held",
+    "crates/agent-kwin/src/eis.rs::a_control_pressed_on_a_replaced_device_is_pressed_again_before_its_release",
     "crates/agent-kwin/src/input.rs::a_failed_release_stays_held_until_release_all",
     "crates/agent-kwin/src/input.rs::release_all_ignores_a_closed_connection",
 ]

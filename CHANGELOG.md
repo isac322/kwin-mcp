@@ -118,6 +118,7 @@ These changes are intentional. Each one keeps the capability; only the call shap
 - `keyboard_hold(phase="release")` releases the keys that were pressed even if the keyboard layout changed since. (#165)
 - `keyboard_type(method="unicode")` pastes with Shift+Insert when the keyboard layout has no usable V key, such as on a desktop with only a Russian layout. It used to fail there, and on Dvorak, where Ctrl+V now uses the right key. In terminals, which paste another selection on that chord, it fails with an error instead. (#165)
 - `pointer_scroll` refuses a `delta` of more than 559240 units per step. KWin cannot take it, and scrolled the other way while the tool reported success. (#176)
+- A button or key that a gesture such as `pointer_drag` presses is released in the app even if an output or keyboard layout changes during the gesture. The app used to get the release only with the next click. (#205)
 - Apps of a session start when the server inherited `WAYLAND_SOCKET`. They got the variable too, and it wins over `WAYLAND_DISPLAY`. (#188)
 - `session_start` works when `XDG_RUNTIME_DIR` is unset: the whole session uses `/run/user/UID`. If that does not exist either, the error says so. (#189)
 - `app_log` reads only the end of the log for `last_n_lines`. With `last_n_lines=0`, a log over 10 MB is cut to its end, and the text says how many bytes are left out. It used to read all of it, and a large log could use up the memory. (#203)

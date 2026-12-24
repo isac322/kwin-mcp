@@ -89,12 +89,15 @@ pub trait InputClient: Send {
     /// so the last releases are not dropped with the socket.
     fn sync(&mut self);
     fn pointer_move_absolute(&mut self, x: f64, y: f64) -> Result<()>;
+    /// Press or release a button. The release reaches the app even if KWin replaced the device
+    /// since the press.
     fn pointer_button(&mut self, button: u32, pressed: bool) -> Result<()>;
     /// Scroll by a pixel delta.
     fn pointer_scroll(&mut self, dx: f64, dy: f64) -> Result<()>;
     /// Scroll by 120ths of a wheel detent.
     fn pointer_scroll_discrete(&mut self, dx: i32, dy: i32) -> Result<()>;
     fn pointer_scroll_stop(&mut self) -> Result<()>;
+    /// Press or release a key, with the same promise as [`Self::pointer_button`].
     fn keyboard_key(&mut self, keycode: u32, pressed: bool) -> Result<()>;
     /// The keyboard layout KWin reads the next key with.
     fn layout(&mut self) -> Result<Layout>;
@@ -137,6 +140,8 @@ struct Device {
     regions: Vec<Region>,
     /// KWin drops events of a device that was not resumed and then started.
     emulating: bool,
+    /// The buttons and keys down on this device, as evdev codes.
+    pressed: Vec<u32>,
     /// Axes (x, y) already stopped: only a new scroll makes another stop meaningful.
     scroll_stopped: (bool, bool),
 }
@@ -154,6 +159,7 @@ impl Device {
             touchscreen: None,
             regions: Vec::new(),
             emulating: false,
+            pressed: Vec::new(),
             scroll_stopped: (false, false),
         }
     }
@@ -225,6 +231,8 @@ pub struct EisClient {
     /// When the role's device was removed or paused, until a resume.
     lost_at: [Option<Instant>; 3],
     lost_roles: Vec<Role>,
+    /// The buttons and keys that were down on a device when KWin removed or paused it.
+    orphaned: Vec<u32>,
     next_touch_id: u32,
     active_touches: BTreeMap<u32, Touch>,
     /// Touches whose device KWin removed while they were down.
@@ -282,6 +290,7 @@ impl EisClient {
             slots: [None, None, None],
             lost_at: [None; 3],
             lost_roles: Vec::new(),
+            orphaned: Vec::new(),
             next_touch_id: 0,
             active_touches: BTreeMap::new(),
             abandoned_touches: Vec::new(),
@@ -513,7 +522,9 @@ impl EisClient {
                 self.lost_roles.push(role);
             }
         }
-        self.devices[index].emulating = false;
+        let device = &mut self.devices[index];
+        device.emulating = false;
+        self.orphaned.append(&mut device.pressed);
     }
 
     fn remove(&mut self, index: usize) {
@@ -594,6 +605,33 @@ impl EisClient {
     fn send(&mut self, role: Role, emit: impl FnOnce(&mut Device) -> bool) -> Result<()> {
         let index = self.live_device(role)?;
         self.emit(index, emit);
+        Ok(())
+    }
+
+    /// Press or release a button or key with `emit`.
+    ///
+    /// KWin keeps a control down when it replaces the device, but libeis 1.6 drops a release from
+    /// a device that did not press the control. A press first makes the release count. KWin absorbs
+    /// that press, since the control is already down, so the app does not see it.
+    fn send_state(
+        &mut self,
+        role: Role,
+        code: u32,
+        pressed: bool,
+        emit: impl Fn(&Device, bool) -> bool,
+    ) -> Result<()> {
+        let index = self.live_device(role)?;
+        let orphaned = self.orphaned.contains(&code);
+        self.orphaned.retain(|other| *other != code);
+        if orphaned && !pressed {
+            self.emit(index, |device| emit(device, true));
+        }
+        let down = &mut self.devices[index].pressed;
+        down.retain(|other| *other != code);
+        if pressed {
+            down.push(code);
+        }
+        self.emit(index, |device| emit(device, pressed));
         Ok(())
     }
 
@@ -678,13 +716,13 @@ impl InputClient for EisClient {
     }
 
     fn pointer_button(&mut self, button: u32, pressed: bool) -> Result<()> {
-        let state = if pressed {
-            ei::button::ButtonState::Press
-        } else {
-            ei::button::ButtonState::Released
-        };
-        self.send(Role::Pointer, |device| {
+        self.send_state(Role::Pointer, button, pressed, |device, pressed| {
             let Some(proxy) = &device.button else { return false };
+            let state = if pressed {
+                ei::button::ButtonState::Press
+            } else {
+                ei::button::ButtonState::Released
+            };
             proxy.button(button, state);
             true
         })
@@ -719,10 +757,13 @@ impl InputClient for EisClient {
     }
 
     fn keyboard_key(&mut self, keycode: u32, pressed: bool) -> Result<()> {
-        let state =
-            if pressed { ei::keyboard::KeyState::Press } else { ei::keyboard::KeyState::Released };
-        self.send(Role::Keyboard, |device| {
+        self.send_state(Role::Keyboard, keycode, pressed, |device, pressed| {
             let Some(keyboard) = &device.keyboard else { return false };
+            let state = if pressed {
+                ei::keyboard::KeyState::Press
+            } else {
+                ei::keyboard::KeyState::Released
+            };
             keyboard.key(keycode, state);
             true
         })
@@ -853,6 +894,7 @@ mod tests {
 
     enum Command {
         ReplaceKeyboard,
+        ReplacePointer,
         Disconnect,
     }
 
@@ -894,7 +936,7 @@ mod tests {
         keyboard
     }
 
-    fn add_pointer(seat: &eis::Seat) {
+    fn add_pointer(seat: &eis::Seat) -> eis::Device {
         let pointer = seat.device(3);
         pointer.device_type(eis::device::DeviceType::Virtual);
         pointer.region(0, 0, 1280, 800, 1.0);
@@ -904,6 +946,7 @@ mod tests {
         pointer.interface::<eis::Touchscreen>(1);
         pointer.done();
         pointer.resumed(2);
+        pointer
     }
 
     fn serve(
@@ -916,6 +959,7 @@ mod tests {
         let mut handshaker = EisHandshaker::new(&context, 1);
         let mut connection: Option<eis::Connection> = None;
         let mut keyboard: Option<(eis::Seat, eis::Device)> = None;
+        let mut pointer: Option<(eis::Seat, eis::Device)> = None;
         loop {
             match commands.try_recv() {
                 Ok(Command::ReplaceKeyboard) => {
@@ -923,6 +967,14 @@ mod tests {
                     old.destroyed(3);
                     let new = add_keyboard(&seat);
                     keyboard = Some((seat, new));
+                    context.flush().unwrap();
+                    acknowledge.send(()).unwrap();
+                }
+                Ok(Command::ReplacePointer) => {
+                    let (seat, old) = pointer.take().unwrap();
+                    old.destroyed(3);
+                    let new = add_pointer(&seat);
+                    pointer = Some((seat, new));
                     context.flush().unwrap();
                     acknowledge.send(()).unwrap();
                 }
@@ -965,7 +1017,7 @@ mod tests {
                         continue;
                     }
                     eis::Request::Seat(seat, eis::seat::Request::Bind { capabilities }) => {
-                        add_pointer(&seat);
+                        pointer = Some((seat.clone(), add_pointer(&seat)));
                         let device = add_keyboard(&seat);
                         keyboard = Some((seat, device));
                         format!("bind {capabilities}")
@@ -1071,6 +1123,30 @@ mod tests {
             kwin.take_log(&mut client),
             ["ready", "start 0", "Key { key: 42, state: Released }", "frame"]
         );
+    }
+
+    #[test]
+    fn a_control_pressed_on_a_replaced_device_is_pressed_again_before_its_release() {
+        let (kwin, mut client) = connected();
+        client.pointer_button(0x110, true).unwrap();
+        client.keyboard_key(42, true).unwrap();
+        kwin.take_log(&mut client);
+        kwin.run(Command::ReplacePointer);
+        kwin.run(Command::ReplaceKeyboard);
+        client.pointer_button(0x110, false).unwrap();
+        client.keyboard_key(42, false).unwrap();
+        let press = "Button { button: 272, state: Press }";
+        let release = "Button { button: 272, state: Released }";
+        let mut log = kwin.take_log(&mut client);
+        log.retain(|line| !["ready", "start 0", "frame"].contains(&line.as_str()));
+        let key_press = "Key { key: 42, state: Press }";
+        let key_release = "Key { key: 42, state: Released }";
+        assert_eq!(log, [press, release, key_press, key_release]);
+
+        // The next press and release are on one device again.
+        client.pointer_button(0x110, true).unwrap();
+        client.pointer_button(0x110, false).unwrap();
+        assert_eq!(kwin.take_log(&mut client), [press, "frame", release, "frame"]);
     }
 
     #[test]

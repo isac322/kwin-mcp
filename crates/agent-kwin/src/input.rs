@@ -234,10 +234,6 @@ pub struct InputBackend {
     held_buttons: Vec<MouseButtonName>,
     /// Keys pressed by `keyboard_key_down` and not yet released, in press order.
     held_keys: Vec<Press>,
-    /// Held controls whose EIS device KWin replaced: KWin keeps them pressed, and their release
-    /// must go through the replacement device.
-    replaced_buttons: Vec<MouseButtonName>,
-    replaced_keys: Vec<u32>,
     disconnect_reported: bool,
 }
 
@@ -253,8 +249,6 @@ impl InputBackend {
             client,
             held_buttons: Vec::new(),
             held_keys: Vec::new(),
-            replaced_buttons: Vec::new(),
-            replaced_keys: Vec::new(),
             disconnect_reported: false,
         }
     }
@@ -270,8 +264,6 @@ impl InputBackend {
     fn forget_held(&mut self) {
         self.held_buttons.clear();
         self.held_keys.clear();
-        self.replaced_buttons.clear();
-        self.replaced_keys.clear();
     }
 
     /// Apply EIS events KWin already sent to the held state, and return one warning per event.
@@ -294,15 +286,12 @@ impl InputBackend {
         let lost = self.client.take_lost_roles();
         let mut warnings = Vec::new();
         if lost.contains(&Role::Pointer) && !self.held_buttons.is_empty() {
-            add_missing(&mut self.replaced_buttons, &self.held_buttons);
             let names = button_names(&self.held_buttons);
             let verb = if self.held_buttons.len() == 1 { "stays" } else { "stay" };
             warnings
                 .push(format!("KWin replaced the EIS pointer device: held {names} {verb} pressed"));
         }
         if lost.contains(&Role::Keyboard) && !self.held_keys.is_empty() {
-            let keycodes: Vec<u32> = self.held_keys.iter().map(|key| key.code).collect();
-            add_missing(&mut self.replaced_keys, &keycodes);
             let names = key_names(&self.held_keys, &self.held_keys).join(", ");
             let (verb, them) = if key_names(&self.held_keys, &self.held_keys).len() == 1 {
                 ("stays", "it as a modifier")
@@ -315,28 +304,6 @@ impl InputBackend {
             ));
         }
         warnings
-    }
-
-    /// Release a button, through the replacement device if needed.
-    ///
-    /// Newer KWin (6.7.5) ignores a release from the new device for a control that device never
-    /// pressed. A press first is absorbed (the control is already down, so no event reaches the
-    /// app) and makes the following release count on every version.
-    fn release_button(&mut self, button: MouseButtonName) -> Result<()> {
-        if self.replaced_buttons.contains(&button) {
-            self.client.pointer_button(button_code(button), true)?;
-            sleep(STEP);
-        }
-        self.client.pointer_button(button_code(button), false)
-    }
-
-    /// Release a key, through the replacement device if needed; see [`Self::release_button`].
-    fn release_key(&mut self, keycode: u32) -> Result<()> {
-        if self.replaced_keys.contains(&keycode) {
-            self.client.keyboard_key(keycode, true)?;
-            sleep(STEP);
-        }
-        self.client.keyboard_key(keycode, false)
     }
 
     /// Refuse a gesture that would press or release a held control, before any event is sent.
@@ -410,11 +377,11 @@ impl InputBackend {
     pub fn release_all(&mut self) -> HeldInput {
         let released = self.held();
         for key in std::mem::take(&mut self.held_keys).into_iter().rev() {
-            let _ = self.release_key(key.code);
+            let _ = self.client.keyboard_key(key.code, false);
             sleep(STEP);
         }
         for button in std::mem::take(&mut self.held_buttons).into_iter().rev() {
-            let _ = self.release_button(button);
+            let _ = self.client.pointer_button(button_code(button), false);
             sleep(STEP);
         }
         self.forget_held();
@@ -659,9 +626,8 @@ impl InputBackend {
         let was_held = self.held_buttons.contains(&button);
         self.mouse_move(x, y)?;
         sleep(SETTLE);
-        self.release_button(button)?;
+        self.client.pointer_button(button_code(button), false)?;
         self.held_buttons.retain(|held| *held != button);
-        self.replaced_buttons.retain(|replaced| *replaced != button);
         Ok(was_held)
     }
 
@@ -834,9 +800,8 @@ impl InputBackend {
         };
         let was_held = self.held_keys.iter().any(|key| keycodes.contains(&key.code));
         for keycode in keycodes.into_iter().rev() {
-            self.release_key(keycode)?;
+            self.client.keyboard_key(keycode, false)?;
             self.held_keys.retain(|key| key.code != keycode);
-            self.replaced_keys.retain(|replaced| *replaced != keycode);
             sleep(STEP);
         }
         Ok(was_held)
@@ -1627,7 +1592,7 @@ mod tests {
     }
 
     #[test]
-    fn replaced_devices_keep_controls_held_and_release_press_first() {
+    fn replaced_devices_keep_controls_held() {
         let (mut backend, fake) = setup();
         fake.state().lost_roles = vec![Role::Pointer, Role::Keyboard];
         assert!(backend.revalidate().is_empty());
@@ -1651,22 +1616,12 @@ mod tests {
         assert_eq!(backend.held(), held(&["left"], &["ctrl", "shift"]));
 
         assert_eq!(backend.keyboard_key_up("ctrl+shift"), Ok(true));
-        assert_eq!(
-            fake.take(),
-            [Key(SHIFT, true), Key(SHIFT, false), Key(CTRL, true), Key(CTRL, false)]
-        );
-        // A key pressed after the replacement releases plainly.
-        backend.keyboard_key_down("shift").unwrap();
-        backend.keyboard_key_up("shift").unwrap();
-        assert_eq!(fake.take(), [Key(SHIFT, true), Key(SHIFT, false)]);
+        assert_eq!(fake.take(), [Key(SHIFT, false), Key(CTRL, false)]);
         // The drag goes on until its release.
         backend.mouse_hold_move(30, 30, Left).unwrap();
         assert_eq!(fake.take(), [Motion(30.0, 30.0)]);
         assert_eq!(backend.mouse_button_up(40, 40, Left), Ok(true));
-        assert_eq!(
-            fake.take(),
-            [Motion(40.0, 40.0), Button(BTN_LEFT, true), Button(BTN_LEFT, false)]
-        );
+        assert_eq!(fake.take(), [Motion(40.0, 40.0), Button(BTN_LEFT, false)]);
     }
 
     #[test]
@@ -1687,30 +1642,6 @@ mod tests {
         assert_eq!(fake.state().syncs, 1);
         assert!(backend.release_all().is_empty());
         assert_eq!(fake.state().syncs, 1);
-    }
-
-    #[test]
-    fn release_all_presses_replaced_controls_first() {
-        let (mut backend, fake) = setup();
-        backend.mouse_button_down(10, 10, Left).unwrap();
-        backend.keyboard_key_down("shift").unwrap();
-        fake.state().lost_roles = vec![Role::Pointer, Role::Keyboard];
-        assert_eq!(backend.revalidate().len(), 2);
-        fake.take();
-        // A failed release keeps the control marked as replaced.
-        fake.fail_on(|event| matches!(event, Key(_, false) | Button(_, false)));
-        assert_eq!(backend.keyboard_key_up("shift"), Err(boom()));
-        assert_eq!(backend.mouse_button_up(40, 40, Left), Err(boom()));
-        assert_eq!(backend.held(), held(&["left"], &["shift"]));
-
-        fake.state().fault = None;
-        fake.take();
-        assert_eq!(backend.release_all(), held(&["left"], &["shift"]));
-        assert_eq!(
-            fake.take(),
-            [Key(SHIFT, true), Key(SHIFT, false), Button(BTN_LEFT, true), Button(BTN_LEFT, false),]
-        );
-        assert!(backend.held().is_empty());
     }
 
     #[test]

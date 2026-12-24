@@ -19,6 +19,7 @@ importable: ``test_eis_held_revalidation.py`` and the held-input tests reuse the
 from __future__ import annotations
 
 import time
+from functools import partial
 from typing import TYPE_CHECKING
 
 import dbus
@@ -100,17 +101,24 @@ class KeyboardLayoutTrigger:
         self._announced += 1
 
 
-def change_output(engine: AutomationEngine, log_dir: Path) -> None:
-    """Rescale every output through KScreen: KWin replaces the absolute pointer device."""
+def output_change(engine: AutomationEngine, log_dir: Path) -> Callable[[], None]:
+    """A call that rescales every output through KScreen: KWin replaces the absolute pointer
+    device. The call does not use ``engine``, which may be busy then."""
     info = engine.session_info().session
     assert info is not None
-    _apply_output_scale(
+    return partial(
+        _apply_output_scale,
         dbus_address=info.dbus_address,
         wayland_display=info.wayland_socket,
         scale=OUTPUT_SCALE,
         log_path=log_dir / "kscreen-doctor.log",
         isolated_home={},
     )
+
+
+def change_output(engine: AutomationEngine, log_dir: Path) -> None:
+    """Rescale every output now; see ``output_change``."""
+    output_change(engine, log_dir)()
 
 
 def disconnect_eis(engine: AutomationEngine) -> None:

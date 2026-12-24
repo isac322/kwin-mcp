@@ -769,9 +769,13 @@ impl InputBackend {
     /// Press a key combination such as `ctrl+c` for `tool`.
     pub fn keyboard_key(&mut self, tool: &str, chord: &str) -> Result<()> {
         match self.resolve_tap(tool, chord)?.split_last() {
-            Some((key, modifiers)) => self.tap_key(modifiers, *key),
-            None => Ok(()),
+            Some((key, modifiers)) => self.tap_key(modifiers, *key)?,
+            None => return Ok(()),
         }
+        // The next call may press the same modifiers. An app sees them released and pressed in
+        // one go otherwise, and may take the next key without them.
+        sleep(SETTLE);
+        Ok(())
     }
 
     /// Press and hold the keys of a chord that are not held yet, modifiers first. Returns whether

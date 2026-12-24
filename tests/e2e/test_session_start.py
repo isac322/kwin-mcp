@@ -503,6 +503,31 @@ def test_virtual_session_env_matches_0_11(
     assert actual["QT_ACCESSIBILITY"] == "1"
 
 
+def test_a_failed_start_reports_the_end_of_what_kwin_printed(
+    engine: AutomationEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Lives long enough for the session's sound server to be probed.
+    flood = "yes 'kwin noise' | head -n 100000 >&2"
+    _install_stub(
+        tmp_path, monkeypatch, "kwin_wayland", f"#!/bin/sh\nsleep 2\n{flood}\necho 'the end' >&2\n"
+    )
+    probed = tmp_path / "probed"
+    _install_stub(
+        tmp_path,
+        monkeypatch,
+        "wpctl",
+        f"#!/bin/sh\ntouch '{probed}'\necho probe-out\necho probe-err >&2\nexit 1\n",
+    )
+    with pytest.raises(RuntimeError) as excinfo:
+        engine.session_start(screen_width=1280, screen_height=800)
+    message = str(excinfo.value)
+    assert probed.exists()
+    assert "stderr: [...]\nkwin noise\n" in message, message[:300]
+    assert "\nthe end\n" in message, message[-300:]
+    assert "probe-" not in message, message
+    assert len(message) < 5000, len(message)
+
+
 @pytest.mark.qa("QA-SES-008")
 def test_failed_startup_rolls_back(
     engine: AutomationEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -10,7 +10,7 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use rustix::fs::{AtFlags, Mode, OFlags, open, openat, unlinkat};
@@ -372,8 +372,9 @@ async fn wait_for_socket(
     Ok(())
 }
 
-/// Run a short command to its end; killed when the caller's deadline drops this.
-async fn succeeds(command: Command) -> Result<bool, String> {
+/// Run a short command to its end; killed when the caller's deadline drops this. A failure is an
+/// expected answer, so its output does not belong into the diagnostics of the session.
+async fn succeeds(mut command: Command) -> Result<bool, String> {
     struct Probe(Child);
     impl Drop for Probe {
         fn drop(&mut self) {
@@ -381,6 +382,7 @@ async fn succeeds(command: Command) -> Result<bool, String> {
             let _ = self.0.wait();
         }
     }
+    command.stdout(Stdio::null()).stderr(Stdio::null());
     let mut probe = Probe(spawn(command)?);
     loop {
         match probe.0.try_wait() {

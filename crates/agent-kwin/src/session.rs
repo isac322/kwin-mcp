@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions, Permissions};
-use std::io::{self, Read, Seek};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::mem;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -50,6 +50,8 @@ const SOCKET_TIMEOUT: Duration = Duration::from_secs(10);
 const SESSION_STOP_GRACE: Duration = Duration::from_secs(5);
 /// Stdout is diagnostics, not a stream: only this much of it is kept.
 const MAX_STDOUT_TAIL: usize = 4096;
+/// How much of the end of stderr, where the reason of a failure is, an error contains.
+const MAX_STDERR_TAIL: u64 = 4096;
 
 type Vars = BTreeMap<OsString, OsString>;
 
@@ -936,12 +938,25 @@ fn wait_for_socket(registry: &Registry, child: &mut Child, socket: &Path) -> boo
     false
 }
 
-/// What the session wrote to its stderr file, as far as it can be read.
+/// The end of what the session wrote to its stderr file, as far as it can be read.
 fn read_stderr(file: &mut File) -> String {
     let mut data = Vec::new();
+    let mut read = || {
+        let skipped = file.seek(SeekFrom::End(0))?.saturating_sub(MAX_STDERR_TAIL);
+        file.seek(SeekFrom::Start(skipped))?;
+        // Bounded as well: a process that left the session's group may still be writing.
+        file.take(MAX_STDERR_TAIL).read_to_end(&mut data)?;
+        io::Result::Ok(skipped > 0)
+    };
     // Diagnostics of a failure that is reported anyway; a read error must not mask it.
-    let _ = file.rewind().and_then(|()| file.read_to_end(&mut data));
-    String::from_utf8_lossy(&data).trim().to_owned()
+    let cut = read().unwrap_or(false);
+    let text = String::from_utf8_lossy(&data);
+    let text = text.trim();
+    if !cut {
+        return text.to_owned();
+    }
+    // The first line is most likely incomplete.
+    format!("[...]\n{}", text.split_once('\n').map_or(text, |(_, rest)| rest))
 }
 
 /// Captured stderr and stray stdout as an error suffix.
@@ -1184,6 +1199,17 @@ mod tests {
              stderr: broken; stdout: WARN: odd\nFAILED"
         );
         assert_only_retained_dirs_exist(&harness, Retention::default(), "failed");
+    }
+
+    #[test]
+    fn a_failed_start_reports_only_the_end_of_a_long_stderr() {
+        let harness = Harness::new();
+        let script = "yes 'flood é' | head -n 100000 >&2; echo broken >&2; echo FAILED";
+        let error = harness.start_script(HomeMode::Host, Retention::default(), script).unwrap_err();
+        let error = error.to_string();
+        assert!(error.contains(" stderr: [...]\nflood é\n"), "{error}");
+        assert!(error.ends_with("\nflood é\nbroken; stdout: FAILED"), "{error}");
+        assert!(error.len() < 4300, "{}", error.len());
     }
 
     #[test]

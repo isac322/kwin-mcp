@@ -715,6 +715,7 @@ fn own_command(subcommand: &str, env: &SessionEnv) -> Command {
         .stdout(Stdio::piped())
         // An owner outlives this process, so it must not hold on to our stderr.
         .stderr(Stdio::null());
+    process::close_descriptors(&mut command);
     command
 }
 

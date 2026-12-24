@@ -7,7 +7,8 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -27,7 +28,7 @@ use zbus::address::transport::{Transport, Unix, UnixSocket};
 use zbus::{Address, Connection, DynamicType, Message, Variant};
 
 use crate::bus::BusError;
-use crate::process::{KILL_GRACE, TERM_GRACE, own_command};
+use crate::process::{KILL_GRACE, TERM_GRACE, close_descriptors, own_command};
 use crate::session::{
     A11Y_BUS_NAME, A11Y_BUS_PATH, A11Y_STATUS_INTERFACE, ATSPI_DIRECT_START_ENV,
     ATSPI_REGISTRY_BUS_NAME,
@@ -258,6 +259,7 @@ pub fn child_command(mut command: Command) -> Command {
     ] {
         command.env_remove(name);
     }
+    close_descriptors(&mut command);
     command
 }
 
@@ -269,15 +271,20 @@ async fn start_bus(wayland_socket: &Path, slot: &mut Option<Child>) -> Result<St
     let listen = Address::from(Transport::Unix(Unix::new(UnixSocket::File(socket))));
 
     let (read, write) = pipe_with(PipeFlags::CLOEXEC).map_err(|error| failed(&error))?;
-    // The daemon inherits only the write end. It is no other child's business, but none is
-    // spawned before it is closed below.
-    fcntl_setfd(&write, FdFlags::empty()).map_err(|error| failed(&error))?;
-    let child = child_command(Command::new("dbus-daemon"))
+    let descriptor = write.as_raw_fd();
+    let mut command = child_command(Command::new("dbus-daemon"));
+    command
         .args(["--session", "--nofork"])
         .arg(format!("--address={listen}"))
-        .arg(format!("--print-address={}", write.as_raw_fd()))
-        .spawn()
-        .map_err(|error| failed(&error))?;
+        .arg(format!("--print-address={descriptor}"));
+    // The daemon alone inherits the write end, so this comes after `child_command` closed it.
+    // SAFETY: fcntl is async-signal-safe, and `write` is open until the daemon was spawned.
+    unsafe {
+        command.pre_exec(move || {
+            Ok(fcntl_setfd(BorrowedFd::borrow_raw(descriptor), FdFlags::empty())?)
+        });
+    }
+    let child = command.spawn().map_err(|error| failed(&error))?;
     *slot = Some(child);
     drop(write);
 

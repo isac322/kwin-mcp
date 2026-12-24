@@ -380,3 +380,34 @@ def test_sigterm_during_a_stalled_direct_accessibility_start(
             assert neighbor.poll() is None, "an unrelated process was killed"
     finally:
         _reap(neighbor)
+
+
+@pytest.mark.parametrize("kind", ["virtual", "live"])
+def test_children_get_no_descriptor_of_the_client(kind: str, tmp_path: Path) -> None:
+    """A client that waits for the end of a pipe it left open must not wait for the children."""
+    pipe = tmp_path / "left-open"
+    os.mkfifo(pipe)
+    program = tmp_path / "server"
+    program.write_text(f'#!/bin/sh\nexec 9<>{shlex.quote(str(pipe))}\nexec kwin-mcp "$@"\n')
+    program.chmod(0o755)
+
+    def holders() -> dict[int, str]:
+        found = {}
+        for entry in Path("/proc").iterdir():
+            with contextlib.suppress(OSError):
+                if any(os.readlink(fd) == str(pipe) for fd in (entry / "fd").iterdir()):
+                    found[int(entry.name)] = (entry / "comm").read_text().strip()
+        return found
+
+    with live_kwin() if kind == "live" else contextlib.nullcontext() as live:
+        with _server(str(program)) as (server, reader):
+            if live is not None:
+                _connect_live_session(server, reader, live)
+            else:
+                _start_server_session(server, reader, {"enable_clipboard": True})
+            _launch_server_app(server, reader, 3, "sleep 600")
+            call: dict[str, object] = {"name": "clipboard_write", "arguments": {"text": "kept"}}
+            _structured(_rpc(reader, server, 4, "tools/call", call))
+            assert holders() == {server.pid: "agent-kwin"}
+            _leave(server, "eof", SERVER_EXIT_TIMEOUT_SECONDS)
+        assert holders() == {}

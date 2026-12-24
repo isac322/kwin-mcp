@@ -325,7 +325,7 @@ fn spawn(session: &str, paths: &Paths) -> Result<()> {
     })?;
     // The command owns this process's copy of the socket and drops it with this statement.
     // A copy left open would make connections to a dead daemon hang.
-    let spawned = process::own_command("__daemon")
+    let spawned = process::close_descriptors(&mut process::own_command("__daemon"))
         .arg(session)
         .stdin(OwnedFd::from(listener))
         .stdout(Stdio::null())

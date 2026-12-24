@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::process::close_descriptors;
 use crate::remove::{MOUNTINFO, unescape};
 
 /// Name and filesystem type of each mount: xdg-document-portal's and gvfsd-fuse's.
@@ -25,7 +26,7 @@ pub fn unmount_services(dir: &Path) {
     };
     for mount in service_mounts(&table, &parent.join(name)) {
         // Lazily, because an app that outlived the session may still use it.
-        let child = Command::new("fusermount3")
+        let child = close_descriptors(&mut Command::new("fusermount3"))
             .args(["-u", "-z", "--"])
             .arg(&mount)
             .stdin(Stdio::null())

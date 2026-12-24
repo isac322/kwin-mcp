@@ -54,6 +54,22 @@ pub fn own_command(subcommand: &str) -> Command {
     command
 }
 
+/// Give `command` its standard streams and no other descriptor that whoever started this process
+/// left open: a child that outlives us would hold on to it.
+pub fn close_descriptors(command: &mut Command) -> &mut Command {
+    let close = || {
+        // Closed by the exec and not at once, because a failing exec is reported through one.
+        let flags = libc::CLOSE_RANGE_CLOEXEC;
+        // SAFETY: the system call takes no pointers.
+        match unsafe { libc::syscall(libc::SYS_close_range, 3, libc::c_uint::MAX, flags) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    };
+    // SAFETY: a plain system call is async-signal-safe, and it changes only the child's table.
+    unsafe { command.pre_exec(close) }
+}
+
 /// A spawned process that leads its own session and process group.
 #[derive(Debug)]
 pub struct Child {
@@ -117,7 +133,7 @@ impl Registry {
     pub fn spawn(&self, command: &mut Command) -> Result<Child> {
         // SAFETY: setsid is async-signal-safe and touches no memory shared with the parent.
         unsafe {
-            command.pre_exec(|| {
+            close_descriptors(command).pre_exec(|| {
                 setsid()?;
                 Ok(())
             });
@@ -435,6 +451,18 @@ mod tests {
     fn a_missing_program_reads_like_python() {
         let error = Registry::new().spawn(&mut Command::new("agent-kwin-no-such")).unwrap_err();
         assert_eq!(error.to_string(), "[Errno 2] No such file or directory: 'agent-kwin-no-such'");
+    }
+
+    #[test]
+    fn a_child_gets_only_its_standard_streams() {
+        // As a client leaves it: inherited by every child that nobody protects from it.
+        let left_open = fs::File::open("/dev/null").unwrap();
+        rustix::io::fcntl_setfd(&left_open, rustix::io::FdFlags::empty()).unwrap();
+        let mut command = Command::new("sh");
+        // The shell lists its own descriptors without opening one.
+        command.args(["-c", "for fd in /proc/$$/fd/*; do [ -e $fd ] && echo ${fd##*/}; done"]);
+        let output = close_descriptors(&mut command).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "0\n1\n2\n");
     }
 
     #[test]

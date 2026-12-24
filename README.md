@@ -596,7 +596,7 @@ Firefox, like other apps that check it, exposes an accessibility tree only while
 
 | Requirement | Details |
 |-------------|---------|
-| **OS** | Linux 5.6 or later (`openat2`, used for safe cleanup) with KDE Plasma 6 (Wayland session) |
+| **OS** | Linux 5.11 or later (`openat2` for safe cleanup, `close_range` to start programs) with KDE Plasma 6 (Wayland session) |
 | **CPU and C library** | x86_64 or aarch64 with glibc 2.39 or later for the prebuilt wheels. On other platforms uv or pip builds the source distribution, which needs [Rust](https://rustup.rs/) 1.89 or later and a C linker such as the one in `gcc` |
 | **Python** | 3.12 or later, only to install the package. uv downloads one when it is missing; the program itself does not use Python |
 | **KWin** | `kwin_wayland` with `--virtual` flag support (KDE Plasma 6.x), and KWin's EIS plugin for mouse, keyboard and touch input |

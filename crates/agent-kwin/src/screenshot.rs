@@ -29,6 +29,7 @@ use crate::deps;
 use crate::error::{Error, Result};
 use crate::kwin::KWin;
 use crate::models::{Frame, ImageMapping, Point, Rect};
+use crate::process::close_descriptors;
 use crate::progress;
 use crate::pyfmt::fmt_g;
 use crate::session::RunningInfo;
@@ -1107,7 +1108,7 @@ fn run_bounded(command: &mut Command, timeout: Duration) -> io::Result<Finished>
     let mut stdout = tempfile::tempfile()?;
     let mut stderr = tempfile::tempfile()?;
     command.stdin(Stdio::null()).stdout(stdout.try_clone()?).stderr(stderr.try_clone()?);
-    let mut child = command.spawn()?;
+    let mut child = close_descriptors(command).spawn()?;
     let deadline = Instant::now() + timeout;
     let status = loop {
         if let Some(status) = child.try_wait()? {

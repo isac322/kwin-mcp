@@ -439,8 +439,8 @@ def test_touch_swipe_multi_finger_delivers_both_fingers_to_the_app(
 
 
 @pytest.mark.qa("QA-INP-069")
-def test_fingers_unbounded_above(engine: AutomationEngine, tmp_path: Path) -> None:
-    """``fingers`` has no upper bound; contacts sit at y offsets (i - (n-1)/2) * 20.
+def test_fingers_up_to_the_limit_of_kwin(engine: AutomationEngine, tmp_path: Path) -> None:
+    """KWin takes 16 ``fingers``; contacts sit at y offsets (i - (n-1)/2) * 20.
 
     KWin may claim >= 3 fingers as a compositor gesture (see
     ``test_three_to_five_finger_swipe_consumed_by_kwin``), so the assertion is on
@@ -449,7 +449,7 @@ def test_fingers_unbounded_above(engine: AutomationEngine, tmp_path: Path) -> No
     probe = start_probe_session(engine, tmp_path)
     start = probe.to_global(460, 350)
     end = probe.to_global(660, 350)
-    for fingers in (3, 12):
+    for fingers in (3, 12, 16):
         mark = _quiet_mark(probe)
         result = engine.touch_swipe(start, end, fingers=fingers)
         assert isinstance(result, TouchSwipeResult)
@@ -465,6 +465,14 @@ def test_fingers_unbounded_above(engine: AutomationEngine, tmp_path: Path) -> No
 
     with pytest.raises(ValueError, match=r"fingers\n  Input should be greater than or equal to 1"):
         engine.touch_swipe(start, end, fingers=0)
+    # KWin closes the input connection at the 17th contact, so none is sent (#201).
+    mark = _quiet_mark(probe)
+    for fingers in (17, 1_000_000_000):
+        with pytest.raises(ValueError, match=f"fingers must be at most 16, got {fingers}$"):
+            engine.touch_swipe(start, end, fingers=fingers)
+    assert probe.settle(since=mark) == []
+    engine.touch_tap(start)
+    assert of_kind(_touch(_gesture(probe, mark)), "touch_end")
 
 
 @pytest.mark.qa("QA-INP-069")

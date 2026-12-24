@@ -69,6 +69,9 @@ const PLACE_SETTLE: Duration = Duration::from_millis(500);
 /// How long an app gets to handle the last input before the session goes away.
 const INPUT_SETTLE: Duration = Duration::from_millis(50);
 const PLACE_POLL: Duration = Duration::from_millis(15);
+/// The most contacts libeis 1.6 lets a device have down (`EIS_MAX_TOUCHES`); with one more KWin
+/// closes the input connection.
+const MAX_FINGERS: i64 = 16;
 const A11Y_ACTIVATION_FAILED: &str =
     "AT-SPI bus activation failed, accessibility tools may be unavailable";
 
@@ -1115,6 +1118,11 @@ impl Engine {
                 "touch_swipe fingers must be at least 1, got {fingers}"
             )));
         }
+        if fingers > MAX_FINGERS {
+            return Err(Error::Invalid(format!(
+                "touch_swipe fingers must be at most {MAX_FINGERS}, got {fingers}"
+            )));
+        }
         let warnings = self.input_prologue()?;
         let [(start, _), (end, element)] = self.resolve_targets([&from, &to])?;
         let input = self.require_input()?;
@@ -1899,6 +1907,20 @@ mod tests {
             let arguments = json!({"element": {"strict": strict}, "action": "Press"});
             let error = execute("element_act", arguments).unwrap_err().to_string();
             assert_eq!(error.starts_with("element_act needs a locator"), !named, "{error}");
+        }
+    }
+
+    #[test]
+    fn a_swipe_has_at_most_the_fingers_kwin_takes() {
+        let swipe = |fingers: i64| {
+            let point = json!({"x": 1, "y": 2});
+            execute("touch_swipe", json!({"from": point, "to": point, "fingers": fingers}))
+        };
+        // Past the check of the arguments, which comes first.
+        assert_eq!(runtime(swipe(16)), NO_SESSION_TEXT);
+        for fingers in [17, 1_000_000_000] {
+            let expected = format!("touch_swipe fingers must be at most 16, got {fingers}");
+            assert_eq!(invalid(swipe(fingers)), expected);
         }
     }
 

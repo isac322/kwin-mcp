@@ -402,7 +402,7 @@ Element rectangles are screen-global logical coordinates only when AT-SPI report
 | Tool | Parameters | Description |
 |------|-----------|-------------|
 | `touch_tap` | `target`, `hold_ms?=0`, `capture?=null` | Tap `target` with one touch contact (does not move the pointer). `hold_ms` is the contact duration (minimum 10 ms; above 500 ms is a long-press). |
-| `touch_swipe` | `from`, `to`, `fingers?=1`, `duration_ms?=300`, `capture?=null` | Swipe with `fingers` parallel contacts from one target to another over `duration_ms` (10 ms per step). Contacts are spread vertically 20 px apart around the path. KWin consumes swipes with 3 or more fingers as global gestures (see [Limitations](#limitations)). |
+| `touch_swipe` | `from`, `to`, `fingers?=1`, `duration_ms?=300`, `capture?=null` | Swipe with `fingers` parallel contacts (1 to 16) from one target to another over `duration_ms` (10 ms per step). Contacts are spread vertically 20 px apart around the path. KWin consumes swipes with 3 or more fingers as global gestures (see [Limitations](#limitations)). |
 | `touch_pinch` | `center`, `start_distance`, `end_distance`, `duration_ms?=500`, `capture?=null` | Two contacts move symmetrically around `center`: `end_distance < start_distance` pinches in, `end_distance > start_distance` zooms out. |
 
 ### Clipboard (2 tools)
@@ -548,7 +548,7 @@ Mouse, keyboard, and touch events are injected through KWin's private `org.kde.K
 - **Absolute pointer positioning** in KWin's global logical coordinates, the space that window frames, element rectangles, and screenshot pixels (after applying the frame mapping) share
 - **evdev keycodes** for keyboard input: a virtual session is pinned to the US layout; on a live desktop the keys come from the keymap KWin sends and the active layout
 - **Smooth drag interpolation** (10+ intermediate steps) for realistic drag operations
-- **EIS touch emulation** for multi-touch gestures (tap, swipe with any number of fingers, pinch)
+- **EIS touch emulation** for multi-touch gestures (tap, swipe with up to 16 fingers, pinch)
 
 ### Screenshot Capture
 

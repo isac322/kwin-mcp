@@ -2002,12 +2002,12 @@ extra_tests = []
 slow = false
 
 [items."QA-INP-069"]
-title = "fingers=N vertical 20 px spread, unbounded above, 0 rejected"
+title = "fingers=N vertical 20 px spread, 1 to 16, others rejected"
 priority = "P1"
 auto = "e2e"
 check = "pytest"
 file = "tests/e2e/test_touch.py"
-test = "test_fingers_unbounded_above"
+test = "test_fingers_up_to_the_limit_of_kwin"
 extra_tests = ["tests/e2e/test_touch.py::test_three_to_five_finger_swipe_consumed_by_kwin"]
 slow = false
 

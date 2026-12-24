@@ -119,6 +119,7 @@ These changes are intentional. Each one keeps the capability; only the call shap
 - Ctrl, Alt, Shift and Super are pressed on the key that the live desktop's keyboard options put them on, such as `ctrl:swapcaps`. `keyboard_press("ctrl+a")` used to press Caps Lock there and report success. A modifier that the layout has on no key is refused. (#202)
 - `keyboard_type(method="unicode")` pastes with Shift+Insert when the keyboard layout has no usable V key, such as on a desktop with only a Russian layout. It used to fail there, and on Dvorak, where Ctrl+V now uses the right key. In terminals, which paste another selection on that chord, it fails with an error instead. (#165)
 - `pointer_scroll` refuses a `delta` of more than 559240 units per step. KWin cannot take it, and scrolled the other way while the tool reported success. (#176)
+- `touch_swipe` refuses more than 16 `fingers`. KWin takes no more and closed the input connection, and a huge number used up the memory. (#201)
 - A button or key that a gesture such as `pointer_drag` presses is released in the app even if an output or keyboard layout changes during the gesture. The app used to get the release only with the next click. (#205)
 - Apps of a session start when the server inherited `WAYLAND_SOCKET`. They got the variable too, and it wins over `WAYLAND_DISPLAY`. (#188)
 - `session_start` works when `XDG_RUNTIME_DIR` is unset: the whole session uses `/run/user/UID`. If that does not exist either, the error says so. (#189)

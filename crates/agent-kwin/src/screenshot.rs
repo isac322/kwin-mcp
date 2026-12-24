@@ -221,7 +221,8 @@ fn write_png(path: &Path, image: &Image) -> io::Result<()> {
     let mut encoder = png::Encoder::new(&mut file, image.width as u32, image.height as u32);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_compression(png::Compression::Fast);
+    // A client may send the file to its model, so half the size is worth the time.
+    encoder.set_compression(png::Compression::Balanced);
     encoder
         .write_header()
         .and_then(|mut writer| {

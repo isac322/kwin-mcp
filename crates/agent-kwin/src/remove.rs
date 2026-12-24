@@ -9,9 +9,11 @@ use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::vec;
 
 use rustix::fs::{
-    AtFlags, CWD, Dir, Mode, OFlags, ResolveFlags, chmod, fchmod, fstat, openat, openat2, unlinkat,
+    AtFlags, CWD, Dir, DirEntry, Mode, OFlags, ResolveFlags, StatxFlags, chmod, fchmod, fstat,
+    openat, openat2, statx, unlinkat,
 };
 use rustix::io::Errno;
 
@@ -107,22 +109,86 @@ pub(crate) fn unescape(field: &[u8]) -> PathBuf {
     OsString::from_vec(bytes).into()
 }
 
+/// How many of the deepest directories a removal keeps open.
+const OPEN_LEVELS: usize = 32;
+
 /// A directory that is being emptied.
 struct Level {
     name: CString,
-    dir: Dir,
+    /// `None` while the directory is set aside; the deepest level is always open.
+    dir: Option<Dir>,
+    /// Which directory it is and what was left to read when it was first set aside.
+    rest: Option<(Identity, vec::IntoIter<Result<DirEntry, Errno>>)>,
 }
 
 impl Level {
     fn fd(&self) -> BorrowedFd<'_> {
-        self.dir.fd().expect("a Dir always has a descriptor")
+        let dir = self.dir.as_ref().expect("the deepest level is open");
+        dir.fd().expect("a Dir always has a descriptor")
+    }
+
+    fn next(&mut self) -> Option<Result<DirEntry, Errno>> {
+        match &mut self.rest {
+            Some((_, entries)) => entries.next(),
+            None => self.dir.as_mut()?.next(),
+        }
+    }
+
+    /// Close the directory until the removal is back from the levels below it.
+    fn set_aside(&mut self) {
+        if self.rest.is_none() {
+            // A directory that could not be recognized later stays open.
+            let Ok(identity) = Identity::of(self.fd()) else { return };
+            let Some(dir) = &mut self.dir else { return };
+            self.rest = Some((identity, dir.collect::<Vec<_>>().into_iter()));
+        }
+        self.dir = None;
+    }
+
+    /// Open the directory again if it was set aside, as the parent of `child`.
+    ///
+    /// Another process may have moved `child`, and its parent is then a directory outside the
+    /// tree. So nothing is changed before the parent proves to be the one that was set aside.
+    fn resume(&mut self, child: BorrowedFd<'_>) -> Result<(), Errno> {
+        let (None, Some((identity, _))) = (&self.dir, &self.rest) else { return Ok(()) };
+        let parent = open_unchanged(child, c"..", OFlags::RDONLY)?;
+        if Identity::of(parent.as_fd())? != *identity {
+            return Err(Errno::STALE);
+        }
+        self.dir = Some(Dir::new(parent)?);
+        Ok(())
     }
 }
 
-/// Where a removal is: the open directories from the root of the tree down.
+/// What tells a directory from every other one. The time of its creation is part of it because a
+/// filesystem may give the inode number of a deleted directory to a new one.
+#[derive(Debug, PartialEq, Eq)]
+struct Identity {
+    device: (u32, u32),
+    inode: u64,
+    created: (i64, u32),
+}
+
+impl Identity {
+    fn of(dir: BorrowedFd<'_>) -> Result<Self, Errno> {
+        let fields = StatxFlags::INO | StatxFlags::BTIME;
+        let stat = statx(dir, c"", AtFlags::EMPTY_PATH, fields)?;
+        if !StatxFlags::from_bits_retain(stat.stx_mask).contains(fields) {
+            return Err(Errno::OPNOTSUPP);
+        }
+        Ok(Self {
+            device: (stat.stx_dev_major, stat.stx_dev_minor),
+            inode: stat.stx_ino,
+            created: (stat.stx_btime.tv_sec, stat.stx_btime.tv_nsec),
+        })
+    }
+}
+
+/// Where a removal is: the directories from the root of the tree down.
 ///
 /// Every step is relative to an open directory, so a path component that is swapped meanwhile
-/// leads nowhere else. The levels are on the heap: an application decides how deep they go.
+/// leads nowhere else. The levels are on the heap and only the deepest [`OPEN_LEVELS`] are open:
+/// an application decides how deep they go.
 struct Removal<'a> {
     parent: BorrowedFd<'a>,
     parent_path: &'a Path,
@@ -135,7 +201,7 @@ fn remove_beneath(parent: BorrowedFd<'_>, parent_path: &Path, name: &CStr) -> Re
     let mut removal = Removal { parent, parent_path, levels: Vec::new(), obstacle: None };
     removal.remove(name);
     while let Some(level) = removal.levels.last_mut() {
-        match level.dir.next() {
+        match level.next() {
             Some(Ok(entry)) => {
                 let name = entry.file_name();
                 if name != c"." && name != c".." {
@@ -144,7 +210,16 @@ fn remove_beneath(parent: BorrowedFd<'_>, parent_path: &Path, name: &CStr) -> Re
             }
             Some(Err(error)) => removal.note(c"", error),
             None => {
-                let Some(Level { name, dir }) = removal.levels.pop() else { break };
+                let Some(level) = removal.levels.pop() else { break };
+                if let Some(parent) = removal.levels.last_mut()
+                    && let Err(error) = parent.resume(level.fd())
+                {
+                    // Not NOENT, which would pass for a directory that is already gone.
+                    let error = if error == Errno::NOENT { Errno::STALE } else { error };
+                    removal.note(c"", error);
+                    break;
+                }
+                let Level { name, dir, .. } = level;
                 drop(dir);
                 if let Err(error) = unlinkat(removal.current(), &name, AtFlags::REMOVEDIR) {
                     removal.note(&name, error);
@@ -166,7 +241,12 @@ impl Removal<'_> {
         // Not only on ISDIR: without write permission here that says no more than ACCESS, and
         // the contents of a directory can still go.
         match open_dir(self.current(), name).and_then(Dir::new) {
-            Ok(dir) => self.levels.push(Level { name: name.to_owned(), dir }),
+            Ok(dir) => {
+                self.levels.push(Level { name: name.to_owned(), dir: Some(dir), rest: None });
+                if let Some(index) = self.levels.len().checked_sub(OPEN_LEVELS + 1) {
+                    self.levels[index].set_aside();
+                }
+            }
             Err(Errno::NOTDIR | Errno::LOOP) => self.note(name, refused),
             // An empty directory of another user can go although it cannot be opened.
             Err(error) if error == Errno::XDEV || self.remove_empty(name).is_err() => {
@@ -198,15 +278,7 @@ impl Removal<'_> {
 /// Open a directory for emptying it. Neither follows a symlink nor enters a mount, not even one
 /// that came after the look at the mount table: that fails with `XDEV`.
 fn open_dir(parent: BorrowedFd<'_>, name: &CStr) -> Result<OwnedFd, Errno> {
-    let open = |flags| {
-        openat2(
-            parent,
-            name,
-            flags | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-            ResolveFlags::NO_XDEV | ResolveFlags::NO_SYMLINKS,
-        )
-    };
+    let open = |flags| open_unchanged(parent, name, flags);
     let dir = match open(OFlags::RDONLY) {
         Err(Errno::ACCESS) => {
             // Only a path descriptor opens an unreadable directory, and fchmod refuses those.
@@ -224,10 +296,26 @@ fn open_dir(parent: BorrowedFd<'_>, name: &CStr) -> Result<OwnedFd, Errno> {
     Ok(dir)
 }
 
+/// Like [`open_dir`], but leave the mode of the directory alone.
+fn open_unchanged(dir: BorrowedFd<'_>, name: &CStr, flags: OFlags) -> Result<OwnedFd, Errno> {
+    openat2(
+        dir,
+        name,
+        flags | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::NO_XDEV | ResolveFlags::NO_SYMLINKS,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs::Permissions;
     use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::process::CommandExt;
+    use std::process::Command;
+
+    use rustix::fs::{mkdirat, symlinkat};
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
     use super::*;
 
@@ -271,6 +359,81 @@ mod tests {
         assert_eq!(fs::read_to_string(outside.join("file")).unwrap(), "keep");
         assert_eq!(mode(&outside), 0o555);
         set_mode(&outside, 0o700);
+    }
+
+    /// Runs again in a process of its own, because the limit is one of the whole process.
+    #[test]
+    fn a_tree_deeper_than_the_descriptor_limit_goes() {
+        const TREE: &str = "AGENT_KWIN_TEST_DEEP_TREE";
+        if let Some(tree) = std::env::var_os(TREE) {
+            assert_eq!(remove_tree(Path::new(&tree)), Ok(()));
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let outside = root.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("file"), "keep").unwrap();
+        let tree = root.path().join("tree");
+        fs::create_dir(&tree).unwrap();
+        let mut dir = openat(CWD, &tree, OFlags::RDONLY, Mode::empty()).unwrap();
+        for level in 0..3000 {
+            // What comes before and after the way down in the order of the directory.
+            for name in [c"a", c"y"] {
+                symlinkat(&outside, &dir, name).unwrap();
+            }
+            for name in [c"b", c"x"] {
+                mkdirat(&dir, name, Mode::RWXU).unwrap();
+            }
+            let below = openat(&dir, c"x", OFlags::RDONLY, Mode::empty()).unwrap();
+            if level % 7 == 0 {
+                fchmod(&dir, Mode::empty()).unwrap();
+            }
+            dir = below;
+        }
+        drop(dir);
+
+        let mut again = Command::new(std::env::current_exe().unwrap());
+        again.args(["--exact", "remove::tests::a_tree_deeper_than_the_descriptor_limit_goes"]);
+        again.env(TREE, &tree);
+        let limit = Rlimit { current: Some(64), ..getrlimit(Resource::Nofile) };
+        // SAFETY: setrlimit is async-signal-safe.
+        unsafe { again.pre_exec(move || Ok(setrlimit(Resource::Nofile, limit)?)) };
+        let output = again.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}");
+        assert!(!tree.exists());
+        assert_eq!(fs::read_to_string(outside.join("file")).unwrap(), "keep");
+    }
+
+    #[test]
+    fn a_directory_set_aside_is_resumed_only_as_itself() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        fs::create_dir_all(path.join("tree/child")).unwrap();
+        fs::write(path.join("tree/file"), "x").unwrap();
+        fs::create_dir(path.join("outside")).unwrap();
+        let handle = openat(CWD, path, OFlags::PATH, Mode::empty()).unwrap();
+        let dir = Dir::new(open_dir(handle.as_fd(), c"tree").unwrap()).unwrap();
+        let child = open_dir(dir.fd().unwrap(), c"child").unwrap();
+        let mut level = Level { name: c"tree".to_owned(), dir: Some(dir), rest: None };
+
+        level.set_aside();
+        assert!(level.dir.is_none());
+        assert_eq!(level.resume(child.as_fd()), Ok(()));
+        let mut names = Vec::new();
+        while let Some(entry) = level.next() {
+            names.push(entry.unwrap().file_name().to_owned());
+        }
+        names.sort();
+        assert_eq!(names, [c".", c"..", c"child", c"file"].map(CStr::to_owned));
+
+        level.set_aside();
+        fs::rename(path.join("tree/child"), path.join("outside/child")).unwrap();
+        set_mode(&path.join("outside"), 0o555);
+        assert_eq!(level.resume(child.as_fd()), Err(Errno::STALE));
+        assert!(level.dir.is_none());
+        assert_eq!(mode(&path.join("outside")), 0o555);
+        set_mode(&path.join("outside"), 0o700);
     }
 
     #[test]

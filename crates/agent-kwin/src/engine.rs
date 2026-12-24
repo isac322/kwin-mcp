@@ -1364,8 +1364,15 @@ fn aim(target: &Target, elements: &[UIElement]) -> Result<(Point, Option<UIEleme
             element.unavailable.as_deref().unwrap_or("None")
         )));
     };
-    let point =
-        Point { x: rect.x + rect.width / 2 + target.dx, y: rect.y + rect.height / 2 + target.dy };
+    let offset = |name: &str, centre: i64, offset: i64| {
+        centre.checked_add(offset).ok_or_else(|| {
+            Error::Invalid(format!("{name}={offset} puts the target out of the integer range."))
+        })
+    };
+    let point = Point {
+        x: offset("dx", rect.x + rect.width / 2, target.dx)?,
+        y: offset("dy", rect.y + rect.height / 2, target.dy)?,
+    };
     Ok((point, Some(element.clone())))
 }
 
@@ -1728,6 +1735,19 @@ mod tests {
         let (point, found) = aim(&at_element("e3.17", 5, -3), &elements).unwrap();
         assert_eq!(point, Point { x: 125, y: 207 });
         assert_eq!(found.unwrap().r#ref, "e3.17");
+    }
+
+    #[test]
+    fn an_offset_beyond_the_integer_range_is_refused() {
+        let elements =
+            [element("e3.1", Some(Rect { x: -100, y: 200, width: 41, height: 21 }), None)];
+        for (dx, dy, name) in [(i64::MIN, 0, "dx"), (0, i64::MAX, "dy")] {
+            assert_eq!(
+                invalid(aim(&at_element("e3.1", dx, dy), &elements)),
+                format!("{name}={} puts the target out of the integer range.", dx + dy)
+            );
+        }
+        assert!(aim(&at_element("e3.1", i64::MAX, i64::MIN), &elements).is_ok());
     }
 
     #[test]

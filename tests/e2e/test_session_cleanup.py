@@ -146,6 +146,19 @@ def test_a_start_replaces_a_session_whose_compositor_crashed(
         _cli("session", "stop")
 
 
+def test_a_failed_connect_leaves_a_crashed_session_to_stop() -> None:
+    with _server() as (server, reader):
+        _start_server_session(server, reader)
+        supervisor = next(pid for pid in _children(server.pid) if b"__supervisor" in _argv(pid))
+        kwin = next(pid for pid in _children(supervisor) if b"kwin_wayland" in _argv(pid)[0])
+        os.kill(kwin, signal.SIGKILL)
+        assert _wait_until(lambda: not _is_live(supervisor), SERVER_EXIT_TIMEOUT_SECONDS)
+        arguments = {"dbus_address": "unix:path=/nope", "wayland_display": "wayland-unused"}
+        call: dict[str, object] = {"name": "session_connect", "arguments": arguments}
+        assert _rpc(reader, server, 81, "tools/call", call)["result"]["isError"]
+        assert _call(server, reader, "session_stop", {})["stopped"] is True
+
+
 def _children(parent: int) -> list[int]:
     listing = Path(f"/proc/{parent}/task").glob("*/children")
     return [int(pid) for path in listing for pid in path.read_text().split()]

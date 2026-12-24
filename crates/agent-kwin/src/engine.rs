@@ -424,7 +424,6 @@ impl Engine {
             ));
         }
         self.require_no_session()?;
-        let leftovers = self.reset_session_state();
 
         let dbus_address = or_env(dbus_address, "DBUS_SESSION_BUS_ADDRESS").ok_or_else(|| {
             Error::runtime(
@@ -446,6 +445,8 @@ impl Engine {
             Error::Runtime(format!("Cannot reach Wayland display ({wayland_display}): {why}"))
         })?;
         progress::report(2.0, Some(3.0), Some("Wayland display reachable"));
+        // Only now: a failed attempt leaves a crashed session to session_stop.
+        let leftovers = self.reset_session_state();
 
         let screenshot_dir = tempfile::Builder::new()
             .prefix("agent-kwin-screenshots-")

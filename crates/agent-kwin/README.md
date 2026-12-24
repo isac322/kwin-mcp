@@ -311,6 +311,7 @@ kwin-mcp up to 0.12 was a Python program. The [CHANGELOG](../../CHANGELOG.md) ma
 - **Unicode typing.** `keyboard_type` with `method=unicode` uses a built-in virtual-keyboard client instead of wtype. As before, it pastes through the clipboard when the compositor does not offer that protocol to it. The result still calls the direct route `wtype`.
 - **Validation errors.** Errors from argument validation name the argument and the reason, but neither echo the rejected input (the `input_value=...` part) nor link to the documentation of pydantic. An integer beyond 64 bits is refused, except in the arguments of `dbus_call`, which checks it against the D-Bus type.
 - **Texts from libraries.** What follows this program's own words in an error, such as the reason of a failed D-Bus connection, a timeout or a program that cannot be started, comes from other libraries and is worded differently. So are the usage and help texts, and the message of a JSON-RPC error; its code is the same.
+- **MCP details.** Capabilities that the server does not have are left out instead of declared as `false`, and results in protocol version 2026-07-28 carry no `serverInfo` metadata. A client that closes the server's output and then its input ends it with status 0.
 - **Options.** Long options cannot be abbreviated.
 - **D-Bus dictionaries.** `dbus_call` sends the entries of a dictionary sorted by key.
 - **Accessibility bus.** Several sessions of one user no longer share one accessibility bus socket, so they do not replace each other's.

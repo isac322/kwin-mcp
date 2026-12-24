@@ -69,7 +69,7 @@ def test_action_results_and_refusals_keep_app_strings_in_their_fields(
 
     bus = start_session().dbus_address
     hostile = Node(NAME, role=ROLE, actions=[ACTION], do_action="error", error=ERROR)
-    everything = StrictAddr(strict=HOSTILE)
+    everything = StrictAddr(strict=Locator(app="hostile", query="Cancel"))
     with FakeApp(bus, APP, [hostile, hostile]):
         # Two candidates, then none.
         assert_contained(refusal(everything, ACTION), 2)
@@ -84,7 +84,7 @@ def test_action_results_and_refusals_keep_app_strings_in_their_fields(
         assert_contained(engine.element_act(everything, ACTION).render(), 2)
     unreadable = Node(NAME, actions=["Press"], fault="name", error=ERROR)
     with FakeApp(bus, APP, [unreadable]):
-        assert_contained(refusal(everything, "Press"), 2)
+        assert_contained(refusal(StrictAddr(strict=Locator(app="hostile", query="x")), "Press"), 2)
         assert_contained(refusal(StrictAddr(strict=Locator(role="button")), "Press"), 2)
 
 

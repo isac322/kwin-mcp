@@ -188,10 +188,12 @@ def test_former_environment_names_reach_agent_kwin(
         proc = Path("/proc") / str(process.pid)
         program = VENV_BIN / "agent-kwin"
         deadline = time.monotonic() + 10
-        while (proc / "exe").resolve() != program.resolve():
+        entries: list[str] = []
+        # For a moment during the exec, the new program is there and its environment is not.
+        while (proc / "exe").resolve() != program.resolve() or not any(entries):
             assert time.monotonic() < deadline, f"{launcher} did not start {program}"
             time.sleep(0.01)
-        entries = (proc / "environ").read_bytes().decode().split("\0")
+            entries = (proc / "environ").read_bytes().decode().split("\0")
     finally:
         process.communicate(timeout=10)
 

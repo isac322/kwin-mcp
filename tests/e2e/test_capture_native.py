@@ -117,6 +117,7 @@ class KWinProxy:
         self._ready = threading.Event()
         self._error: Exception | None = None
         self._script = ""
+        self._held: list[int] = []
         self._reset()
         self._daemon = subprocess.Popen(
             ["dbus-daemon", "--session", "--nofork", "--nopidfile", "--print-address"],
@@ -138,6 +139,11 @@ class KWinProxy:
         # Called with the number of the request, from 1; an exception becomes the D-Bus error.
         self.on_capture: Callable[[int], None] = _screenshot2_unavailable
         self.on_layout: Callable[[int], None] = lambda _number: None
+        # Keep a copy of each capture's pipe open, as a process that inherited it would.
+        self.hold_pipe = False
+        for descriptor in self._held:
+            os.close(descriptor)
+        self._held.clear()
         self.captures: list[float] = []
         self.layout_reads = 0
 
@@ -251,6 +257,8 @@ class KWinProxy:
         self.on_capture(len(self.captures))
         _, (_, _, width, height) = self.layout or SESSION
         descriptor = invocation.get_message().get_unix_fd_list().get(0)
+        if self.hold_pipe:
+            self._held.append(os.dup(descriptor))
         with os.fdopen(descriptor, "wb") as pipe:
             pipe.write(b"\x9f\x5f\x1f\xff" * (width * height))
         fields = {"width": width, "height": height, "stride": width * 4, "format": 4}
@@ -452,6 +460,20 @@ def test_a_frame_that_cannot_be_written_ends_the_burst(
     [warning] = result.warnings
     assert warning.startswith(f"{WARNING_PREFIX}[Errno 13] Permission denied: "), warning
     assert spectacle.captures() == []
+
+
+def test_a_frame_is_used_although_its_pipe_stays_open(
+    engine: AutomationEngine, session: SessionInfo, proxy: KWinProxy, spectacle: Spectacle
+) -> None:
+    proxy.layout = SMALL
+    proxy.on_capture = lambda _number: None
+    proxy.hold_pipe = True
+
+    with Image.open(_capture(engine, "screenshot").path) as image:
+        assert image.convert("RGB").getpixel((5, 5)) == (31, 95, 159)
+
+    assert spectacle.captures() == []
+    assert len(_pngs(session)) == 1
 
 
 @pytest.mark.qa("QA-CAP-007")

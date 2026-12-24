@@ -22,6 +22,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use regex::Regex;
 use tokio::io::AsyncReadExt;
 use tokio::net::unix::pipe;
+use tokio::sync::oneshot;
 use zbus::{Connection, Fd, Message, Variant};
 
 use crate::bus::{Bus, BusError};
@@ -243,8 +244,15 @@ fn load_png(path: &Path) -> Result<Image> {
     let size = reader.output_buffer_size().ok_or_else(|| png_error(path, "image too large"))?;
     let mut data = vec![0; size];
     let info = reader.next_frame(&mut data).map_err(|error| png_error(path, error))?;
-    if info.color_type != png::ColorType::Rgba {
-        return Err(png_error(path, "grayscale images are not supported"));
+    data.truncate(info.buffer_size());
+    // The transformations leave RGBA or gray with alpha.
+    if info.color_type == png::ColorType::GrayscaleAlpha {
+        data = data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|&[gray, alpha]| [gray, gray, gray, alpha])
+            .collect();
     }
     Ok(Image { width: info.width as usize, height: info.height as usize, data })
 }
@@ -940,26 +948,32 @@ async fn exchange_raw_frame(
         |error: io::Error| BusError::Local(format!("KWin ScreenShot2 pipe read failed: {error}"));
     let (reader, writer) = io::pipe().map_err(pipe_error)?;
     let mut receiver = pipe::Receiver::from_owned_fd(reader.into()).map_err(pipe_error)?;
-    let drain = tokio::spawn(async move {
+    let (stop, mut stopped) = oneshot::channel::<()>();
+    let mut drain = tokio::spawn(async move {
         let mut data = Vec::new();
-        receiver.read_to_end(&mut data).await.map(|_| data)
+        loop {
+            tokio::select! {
+                biased;
+                // Also when the call failed and dropped the sender.
+                _ = &mut stopped => return Ok(data),
+                length = receiver.read_buf(&mut data) => if length? == 0 {
+                    return Ok(data);
+                },
+            }
+        }
     });
-    let reader_task = drain.abort_handle();
-    let result = async {
-        let reply = request_workspace(connection, include_cursor, writer).await?;
-        let data = tokio::time::timeout(DRAIN_TIMEOUT, drain)
-            .await
-            .map_err(|_| {
-                BusError::Local("KWin ScreenShot2 pipe reader did not terminate".to_owned())
-            })?
-            .map_err(|error| pipe_error(error.into()))?
-            .map_err(pipe_error)?;
-        Ok::<_, BusError>((reply, data))
-    }
-    .await;
-    // Dropping a tokio task handle detaches the task, so stop a reader that is still waiting.
-    reader_task.abort();
-    result
+    let reply = request_workspace(connection, include_cursor, writer).await?;
+    let drained = match tokio::time::timeout(DRAIN_TIMEOUT, &mut drain).await {
+        Ok(drained) => drained,
+        // Another process holds the pipe open. What arrived may still be the whole frame, which
+        // the decoder checks.
+        Err(_) => {
+            drop(stop);
+            drain.await
+        }
+    };
+    let data = drained.map_err(|error| pipe_error(error.into()))?.map_err(pipe_error)?;
+    Ok((reply, data))
 }
 
 /// `writer` is closed on return, so that the pipe ends once KWin has closed its copy.
@@ -1233,6 +1247,17 @@ mod tests {
         let path = directory.path().join("screenshot.png");
         save_png(&path, image).unwrap();
         (directory, path)
+    }
+
+    #[test]
+    fn a_grayscale_png_is_read_as_rgba() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("gray.png");
+        let mut encoder = png::Encoder::new(File::create(&path).unwrap(), 2, 1);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder.write_header().unwrap().write_image_data(&[7, 200]).unwrap();
+        let image = load_png(&path).unwrap();
+        assert_eq!(image.data, [7, 7, 7, 255, 200, 200, 200, 255]);
     }
 
     fn names(directory: &Path) -> Vec<String> {

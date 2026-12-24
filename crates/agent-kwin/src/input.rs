@@ -421,6 +421,11 @@ impl InputBackend {
             sleep(STEP);
             self.client.keyboard_key(modifier, false)?;
         }
+        if pressed > 0 {
+            // A KWin that was busy handles what piled up in one go, and then tells the app wrong
+            // modifiers if that is the end of one chord and the start of the next.
+            self.client.sync();
+        }
         outcome
     }
 
@@ -772,8 +777,6 @@ impl InputBackend {
             Some((key, modifiers)) => self.tap_key(modifiers, *key)?,
             None => return Ok(()),
         }
-        // The next call may press the same modifiers. An app sees them released and pressed in
-        // one go otherwise, and may take the next key without them.
         sleep(SETTLE);
         Ok(())
     }
@@ -1351,6 +1354,16 @@ mod tests {
         assert_eq!(backend.keyboard_type("b"), Ok(()));
         assert_eq!(backend.keyboard_key("keyboard_press", "1"), Ok(()));
         assert_eq!(fake.take().len(), 4);
+    }
+
+    #[test]
+    fn a_chord_ends_with_kwin_having_handled_it() {
+        let (mut backend, fake) = setup();
+        backend.keyboard_key("keyboard_press", "a").unwrap();
+        assert_eq!(fake.state().syncs, 0);
+        backend.keyboard_key("keyboard_press", "ctrl+a").unwrap();
+        backend.mouse_click(5, 5, Left, 1, &[SHIFT], 0).unwrap();
+        assert_eq!(fake.state().syncs, 2);
     }
 
     #[test]

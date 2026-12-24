@@ -227,8 +227,11 @@ def test_cli_command_set() -> None:
     help_line, quit_line, *answers = rest.splitlines()
     assert help_line.split()[:2] == ["help", "<command>"]
     assert quit_line.split()[0] == "quit"
-    assert answers == [
-        f"Unknown command: {name}. Type 'help' for available commands." for name in old_names
+    *removed, first, second = answers
+    for name, answer in zip(REMOVED_TOOL_NAMES, removed, strict=True):
+        assert answer.startswith(f"Unknown tool: {name}. Removed in kwin-mcp 1.0; use "), answer
+    assert [first, second] == [
+        f"Unknown command: {name}. Type 'help' for available commands." for name in old_names[-2:]
     ]
 
 

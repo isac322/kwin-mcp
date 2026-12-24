@@ -2,7 +2,7 @@
 
 The entry must follow Keep a Changelog, map every 0.11 and 0.12 tool name to a 1.0
 call that uses only 1.0 tool names, map every removed or renamed 0.11/0.12 parameter,
-and state each of the 24 intentional behavior changes of the design. The
+and state each of the 27 intentional behavior changes of the design. The
 expected sets are written out here, not read from the server or the CHANGELOG itself.
 """
 
@@ -125,7 +125,7 @@ REMOVED_PARAMETERS = frozenset(
     }
 )
 
-# The 24 intentional behavior changes of the design (S §5.4), each with the terms its
+# The 27 intentional behavior changes of the design (S §5.4), each with the terms its
 # CHANGELOG line must contain.
 BEHAVIOR_CHANGES: dict[int, tuple[str, ...]] = {
     1: ("37 become 29", "9 kept, 28 removed, 20 new", "Removed in kwin-mcp 1.0; use"),
@@ -152,6 +152,9 @@ BEHAVIOR_CHANGES: dict[int, tuple[str, ...]] = {
     22: ("No session running.", "No input backend (KWin EIS unavailable)"),
     23: ("keyboard_type", "keyboard_hold", "shift"),
     24: ("EIS device replacement", "stays pressed", "session_info", "replacement device"),
+    25: ("window_id", "app_name", "only if both match"),
+    26: ('action="Press|click"', "cannot be named"),
+    27: ("(no reply)", 'method="unicode"', "no longer accepted as numbers"),
 }
 
 _CALL = re.compile(r"\b([a-z][a-z_]*)\(")
@@ -264,7 +267,7 @@ def test_changelog_1_0_0_migration_table() -> None:
             r"^(\d+)\. (.+)$", subsections["Behavior changes"], flags=re.MULTILINE
         )
     }
-    assert sorted(items) == list(range(1, 25))
+    assert sorted(items) == list(range(1, 28))
     for number, terms in BEHAVIOR_CHANGES.items():
         for term in terms:
             assert term in items[number], (number, term)

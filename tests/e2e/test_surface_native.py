@@ -190,8 +190,11 @@ async def test_help_lists_29_commands_without_kwin_and_old_names_are_unknown(
     for name, summary in listing.items():
         assert published[name].startswith(summary.removesuffix("...")), (name, summary)
     assert [line.split()[0] for line in rest.splitlines()[:2]] == ["help", "quit"]
-    assert rest.splitlines()[2:] == [
-        f"Unknown command: {name}. Type 'help' for available commands." for name in old_names
+    *removed, first, second = rest.splitlines()[2:]
+    for name, answer in zip(REMOVED_TOOL_NAMES, removed, strict=True):
+        assert answer.startswith(f"Unknown tool: {name}. Removed in kwin-mcp 1.0; use "), answer
+    assert [first, second] == [
+        f"Unknown command: {name}. Type 'help' for available commands." for name in old_names[-2:]
     ]
 
 

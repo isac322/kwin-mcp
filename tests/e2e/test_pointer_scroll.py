@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import pytest
 from probe_session import (
@@ -230,3 +230,20 @@ def test_scroll_moves_to_target_first(engine: AutomationEngine, probe: Probe) ->
     assert kinds(events) == ["motion", "motion", "scroll", "scroll"], events
     assert (events[1]["x"], events[1]["y"]) == (300, 200)
     assert all((e["x"], e["y"]) == (300, 200) for e in of_kind(events, "scroll")), events
+
+
+@pytest.mark.parametrize("unit", ["smooth_step", "detent"])
+def test_the_largest_scroll_keeps_its_direction(
+    unit: Literal["smooth_step", "detent"], engine: AutomationEngine, probe: Probe
+) -> None:
+    """KWin sends 15 px per unit in 24.8 fixed point, so one unit more would turn around."""
+    target = probe.to_global(300, 200)
+    mark = probe.park()
+    engine.pointer_scroll(target, delta=559240, unit=unit)
+    assert [e["dy"] for e in _smooth(_scroll_events(probe, mark))] == [838860.0]
+
+    mark = probe.park()
+    for delta in (559241, -559241, 17895698):
+        with pytest.raises(RuntimeError, match=f"delta {delta} is too large for KWin"):
+            engine.pointer_scroll(target, delta=delta, unit=unit)
+    assert probe.events_since(mark) == []

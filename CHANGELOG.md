@@ -110,6 +110,7 @@ These changes are intentional. Each one keeps the capability; only the call shap
 - `keyboard_type(method="keys")`, `keyboard_press` and `keyboard_hold` press the right keys on a live desktop (`session_connect`) whose keyboard layout is not US. They sent the keys of the US layout and reported success, so `/` arrived as `-` on a Spanish layout and `ctrl+a` as `ctrl+q` on a French one. The active layout is read at each call, and `keyboard_type` stops with an error that says how much was typed if the layout changes meanwhile. A client without `libxkbcommon` gets an error that names the package to install. (#165)
 - `keyboard_hold(phase="release")` releases the keys that were pressed even if the keyboard layout changed since. (#165)
 - `keyboard_type(method="unicode")` pastes with Shift+Insert when the keyboard layout has no usable V key, such as on a desktop with only a Russian layout. It used to fail there, and on Dvorak, where Ctrl+V now uses the right key. In terminals, which paste another selection on that chord, it fails with an error instead. (#165)
+- `pointer_scroll` refuses a `delta` of more than 559240 units per step. KWin cannot take it, and scrolled the other way while the tool reported success. (#176)
 
 ### Security
 

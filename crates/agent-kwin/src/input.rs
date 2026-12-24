@@ -39,6 +39,9 @@ const SETTLE: Duration = Duration::from_millis(20);
 const SCROLL_STEP_PIXELS: f64 = 15.0;
 /// EIS expresses discrete scrolling in 120ths of a wheel detent.
 const SCROLL_DISCRETE_UNIT: i64 = 120;
+/// The most units of either kind that one event can carry. KWin passes both on as 15 px each, in
+/// a signed 24.8 fixed-point number, and beyond its range the scroll changes its direction.
+const MAX_SCROLL_UNITS: u64 = 559_240;
 const FINGER_SPACING_PIXELS: f64 = 20.0;
 
 /// Parent waits are the helper's own worst-case budgets plus a margin for process startup and
@@ -503,20 +506,26 @@ impl InputBackend {
         discrete: bool,
         steps: i64,
     ) -> Result<()> {
+        let increments = steps.max(1).unsigned_abs();
+        let magnitude = delta.unsigned_abs();
+        if magnitude.div_ceil(increments) > MAX_SCROLL_UNITS {
+            return Err(Error::invalid(format!(
+                "pointer_scroll refused: delta {delta} is too large for KWin.\n\
+                 Use at most {MAX_SCROLL_UNITS} per step: lower delta or raise steps."
+            )));
+        }
         self.mouse_move(x, y)?;
         sleep(SETTLE);
-        let increments = steps.max(1);
         if discrete {
             // Split whole detents across the increments. The split works on the magnitude: floor
             // division on a negative delta would hand out more clicks than were asked for.
-            let magnitude = delta.abs();
             for index in 0..increments {
-                let extra = i64::from(index < magnitude % increments);
+                let extra = u64::from(index < magnitude % increments);
                 let clicks = magnitude / increments + extra;
                 if clicks == 0 {
                     continue;
                 }
-                let ticks = (delta.signum() * clicks * SCROLL_DISCRETE_UNIT) as i32;
+                let ticks = (delta.signum() * clicks as i64 * SCROLL_DISCRETE_UNIT) as i32;
                 let (dx, dy) = if horizontal { (ticks, 0) } else { (0, ticks) };
                 self.client.pointer_scroll_discrete(dx, dy)?;
                 sleep(STEP);
@@ -1716,6 +1725,34 @@ mod tests {
             assert_eq!(events[..2], [Motion(299.0, 200.0), Motion(300.0, 200.0)]);
             assert_eq!(events[2..events.len() - 1], *expected, "{delta} {steps}");
             assert_eq!(events.last(), Some(&ScrollStop));
+        }
+    }
+
+    #[test]
+    fn a_scroll_beyond_what_an_event_carries_is_refused_before_any_input() {
+        let limit = MAX_SCROLL_UNITS as i64;
+        for discrete in [false, true] {
+            let (mut backend, fake) = setup();
+            let refused =
+                [(limit + 1, 1), (-limit - 1, 0), (2 * limit + 1, 2), (i64::MAX, 1), (i64::MIN, 9)];
+            for (delta, steps) in refused {
+                let error = refusal(backend.mouse_scroll(1, 1, delta, false, discrete, steps));
+                assert_eq!(
+                    error,
+                    format!(
+                        "pointer_scroll refused: delta {delta} is too large for KWin.\n\
+                         Use at most 559240 per step: lower delta or raise steps."
+                    )
+                );
+                assert!(fake.take().is_empty());
+            }
+            backend.mouse_scroll(1, 1, -2 * limit, false, discrete, 2).unwrap();
+            let step = if discrete {
+                Event::ScrollDiscrete(0, -67_108_800)
+            } else {
+                Event::Scroll(0.0, -8_388_600.0)
+            };
+            assert_eq!(fake.take()[2..4], [step, step]);
         }
     }
 

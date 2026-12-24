@@ -46,7 +46,7 @@ rustix = { version = "1.1", features = ["event", "fs", "mm", "net", "pipe", "pro
 # buffer-redux keeps what was typed ahead for the next line.
 rustyline = { version = "17", default-features = false, features = ["buffer-redux"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 signal-hook = "0.4"
 tempfile = "3"
 tokio = { version = "1.55", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "io-std", "net"] }

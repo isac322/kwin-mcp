@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, mpsc as sync_mpsc};
@@ -17,27 +17,26 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use regex::Regex;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ClientRequest, CompleteRequestParams,
-    CompleteResult, CompletionInfo, ContentBlock, ElicitRequest, ElicitRequestParams, ElicitResult,
+    CallToolRequestParams, CallToolResponse, CallToolResult, CompleteRequestParams, CompleteResult,
+    CompletionInfo, ContentBlock, ElicitRequest, ElicitRequestParams, ElicitResult,
     ElicitationAction, ElicitationSchema, ErrorCode, GetPromptRequestParams, GetPromptResponse,
     Icon, Implementation, InputRequest, InputRequiredResult, InputResponses, JsonObject,
-    JsonRpcMessage, ListResourceTemplatesResult, ListResourcesResult, ListToolsResult,
-    PaginatedRequestParams, ProgressNotificationParam, ProtocolVersion, ReadResourceRequestParams,
-    ReadResourceResponse, ReadResourceResult, Reference, Resource, ResourceContents,
-    ResourceTemplate, ServerCapabilities, ServerConfig, SubscriptionFilter, Tool,
+    ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
+    ProgressNotificationParam, ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse,
+    ReadResourceResult, Reference, Resource, ResourceContents, ResourceTemplate,
+    ServerCapabilities, ServerConfig, SubscriptionFilter, Tool,
 };
 use rmcp::service::{
     QuitReason, RequestContext, RxJsonRpcMessage, ServerInitializeError, SubscriptionContext,
     TxJsonRpcMessage,
 };
 use rmcp::transport::Transport;
-use rmcp::transport::async_rw::AsyncRwTransport;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceError, ServiceExt};
+use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
-use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
-use tokio::runtime::{Builder, Handle};
+use tokio::runtime::Builder;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::engine::{CloseTarget, Engine, NO_SESSION_TEXT};
@@ -1042,12 +1041,34 @@ impl ServerHandler for Server {
 
 // -- Transport ---------------------------------------------------------------------------
 
-const PIPE_BYTES: usize = 64 * 1024;
+/// How many lines may wait between a pipe's thread and the protocol, in each direction.
+const QUEUED_LINES: usize = 16;
 
 /// The newline-delimited JSON-RPC stream, which also reports the client's hang-up.
+///
+/// rmcp's own line transport drops a request that it cannot decode. The client would wait for
+/// the answer until its timeout, so this one answers every line that is recognisably a request.
 struct Stdio {
-    lines: AsyncRwTransport<RoleServer, DuplexStream, DuplexStream>,
+    requests: mpsc::Receiver<Vec<u8>>,
+    responses: mpsc::Sender<Vec<u8>>,
+    /// The answer to a malformed request, kept here because `receive` can be cancelled.
+    refusal: Option<String>,
     hang_up: watch::Sender<bool>,
+}
+
+impl Stdio {
+    async fn next_message(&mut self) -> Option<RxJsonRpcMessage<RoleServer>> {
+        loop {
+            if self.refusal.is_some() {
+                let slot = self.responses.reserve().await.ok()?;
+                slot.send(self.refusal.take()?.into_bytes());
+            }
+            match parse_line(&self.requests.recv().await?) {
+                Ok(message) => return Some(message),
+                Err(refusal) => self.refusal = refusal,
+            }
+        }
+    }
 }
 
 impl Transport<RoleServer> for Stdio {
@@ -1057,40 +1078,77 @@ impl Transport<RoleServer> for Stdio {
         &mut self,
         item: TxJsonRpcMessage<RoleServer>,
     ) -> impl Future<Output = io::Result<()>> + Send + 'static {
-        self.lines.send(item)
+        let responses = self.responses.clone();
+        async move {
+            let mut line = serde_json::to_vec(&item)?;
+            line.push(b'\n');
+            responses.send(line).await.map_err(|_| io::ErrorKind::BrokenPipe.into())
+        }
     }
 
     async fn receive(&mut self) -> Option<RxJsonRpcMessage<RoleServer>> {
-        let message = self.lines.receive().await;
+        let message = self.next_message().await;
         if message.is_none() {
             self.hang_up.send_replace(true);
         }
-        message.map(accept_null_params)
+        message
     }
 
+    /// Nothing to do: the pipe closes once the transport and its last `send` are gone.
     async fn close(&mut self) -> io::Result<()> {
-        self.lines.close().await
+        Ok(())
     }
 }
 
-/// Read `"arguments": null` (and the other optional `tools/call` fields) as absent. rmcp leaves
-/// such a request untyped and would refuse it, but clients do send it for tools without arguments.
-fn accept_null_params(message: RxJsonRpcMessage<RoleServer>) -> RxJsonRpcMessage<RoleServer> {
-    let untyped_call = matches!(
-        &message,
-        JsonRpcMessage::Request(request) if matches!(
-            &request.request,
-            ClientRequest::CustomRequest(custom) if custom.method == "tools/call"
-        )
-    );
-    if !untyped_call {
-        return message;
+/// The message on one line, or the reply to a malformed request; `Err(None)` for a malformed
+/// line that is not a request, which gets no reply.
+fn parse_line(line: &[u8]) -> Result<RxJsonRpcMessage<RoleServer>, Option<String>> {
+    let text = String::from_utf8_lossy(line);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let mut value: Value = serde_json::from_str(text)
+        .map_err(|_| refuse(text, ErrorCode::PARSE_ERROR, "Parse error"))?;
+    accept_nulls(&mut value);
+    serde_json::from_value(value)
+        .map_err(|_| refuse(text, ErrorCode::INVALID_REQUEST, "Invalid request"))
+}
+
+/// Read `null` as absent where rmcp refuses it but clients send it: the optional `tools/call`
+/// fields of a tool without arguments, and the id that a notification does not have.
+fn accept_nulls(message: &mut Value) {
+    let Some(message) = message.as_object_mut() else { return };
+    let Some(method) = message.get("method").and_then(Value::as_str) else { return };
+    if method == "tools/call" {
+        if let Some(params) = message.get_mut("params").and_then(Value::as_object_mut) {
+            params.retain(|_, param| !param.is_null());
+        }
+    } else if method.starts_with("notifications/") && message.get("id").is_some_and(Value::is_null)
+    {
+        message.remove("id");
     }
-    let Ok(mut value) = serde_json::to_value(&message) else { return message };
-    if let Some(params) = value.get_mut("params").and_then(Value::as_object_mut) {
-        params.retain(|_, param| !param.is_null());
+}
+
+/// The error reply to a malformed line, if that line is a request.
+///
+/// Responses and errors never get one: a client that sends our errors back would otherwise start
+/// an endless exchange. For the same reason text that is no JSON at all stays unanswered.
+fn refuse(line: &str, code: ErrorCode, message: &str) -> Option<String> {
+    // Raw values pass what a `Value` refuses: lone surrogates, deep nesting, huge numbers.
+    let members: HashMap<String, &RawValue> = serde_json::from_str(line).ok()?;
+    let (id, method) = (members.get("id")?.get(), members.get("method")?.get());
+    if members.contains_key("error") {
+        return None;
     }
-    serde_json::from_value(value).unwrap_or(message)
+    let id_is_valid = match id.as_bytes()[0] {
+        b'"' => serde_json::from_str::<String>(id).is_ok(),
+        b'-' | b'0'..=b'9' => !id.contains(['.', 'e', 'E']),
+        _ => false,
+    };
+    if !id_is_valid && method.starts_with("\"notifications/") {
+        return None;
+    }
+    let id = if id_is_valid { id } else { "null" };
+    let error = json!({"code": code.0, "message": message});
+    Some(format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"error\":{error}}}\n"))
 }
 
 /// Move the client's pipes to private descriptors and serve them from two plain threads, so a
@@ -1098,49 +1156,39 @@ fn accept_null_params(message: RxJsonRpcMessage<RoleServer>) -> RxJsonRpcMessage
 ///
 /// Fd 0 becomes `/dev/null` and fd 1 stderr: neither a child process nor a stray print can touch
 /// the protocol stream. The receiver resolves once everything sent has been written.
-fn open_stdio(
-    runtime: &Handle,
-    hang_up: watch::Sender<bool>,
-) -> io::Result<(Stdio, oneshot::Receiver<()>)> {
-    let mut input = File::from(rustix::io::fcntl_dupfd_cloexec(rustix::stdio::stdin(), 3)?);
+fn open_stdio(hang_up: watch::Sender<bool>) -> io::Result<(Stdio, oneshot::Receiver<()>)> {
+    let mut input =
+        BufReader::new(File::from(rustix::io::fcntl_dupfd_cloexec(rustix::stdio::stdin(), 3)?));
     let mut output = File::from(rustix::io::fcntl_dupfd_cloexec(rustix::stdio::stdout(), 3)?);
     rustix::stdio::dup2_stdin(File::open("/dev/null")?)?;
     rustix::stdio::dup2_stdout(rustix::stdio::stderr())?;
 
-    let (mut received, requests) = tokio::io::duplex(PIPE_BYTES);
-    let handle = runtime.clone();
+    let (received, requests) = mpsc::channel(QUEUED_LINES);
     thread::Builder::new().name("agent-kwin-stdin".to_owned()).spawn(move || {
-        let mut buffer = vec![0; PIPE_BYTES];
         loop {
-            let length = match input.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(length) => length,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
-            };
-            if handle.block_on(received.write_all(&buffer[..length])).is_err() {
+            // The client started this process, so its lines are trusted and have no size limit:
+            // a clipboard text of many megabytes is a valid argument.
+            let mut line = Vec::new();
+            let read = input.read_until(b'\n', &mut line);
+            // The last line may end without a newline.
+            if line.is_empty() || received.blocking_send(line).is_err() || read.is_err() {
                 break;
             }
         }
     })?;
 
-    let (responses, mut to_send) = tokio::io::duplex(PIPE_BYTES);
+    let (responses, mut to_send) = mpsc::channel::<Vec<u8>>(QUEUED_LINES);
     let (written, all_written) = oneshot::channel();
-    let handle = runtime.clone();
     thread::Builder::new().name("agent-kwin-stdout".to_owned()).spawn(move || {
-        let mut buffer = vec![0; PIPE_BYTES];
-        while let Ok(length @ 1..) = handle.block_on(to_send.read(&mut buffer)) {
-            if output.write_all(&buffer[..length]).is_err() {
+        while let Some(line) = to_send.blocking_recv() {
+            if output.write_all(&line).is_err() {
                 break;
             }
         }
         let _ = written.send(());
     })?;
 
-    // The client started this process, so its lines are trusted: a clipboard text of many
-    // megabytes is a valid argument, and rmcp's default cap would refuse it.
-    let lines = AsyncRwTransport::new(requests, responses).with_max_line_length(usize::MAX);
-    Ok((Stdio { lines, hang_up }, all_written))
+    Ok((Stdio { requests, responses, refusal: None, hang_up }, all_written))
 }
 
 // -- Process lifetime --------------------------------------------------------------------
@@ -1195,8 +1243,7 @@ fn serve_stdio(flags: ServerFlags, engine: Arc<EngineThread>) -> Result<(), Stri
     let runtime =
         Builder::new_current_thread().enable_all().build().map_err(|error| error.to_string())?;
     let (hang_up, mut hung_up) = watch::channel(false);
-    let (transport, all_written) =
-        open_stdio(runtime.handle(), hang_up).map_err(|error| error.to_string())?;
+    let (transport, all_written) = open_stdio(hang_up).map_err(|error| error.to_string())?;
     let server = Server::new(flags, engine, hung_up.clone());
     runtime.block_on(async {
         let session = async {
@@ -1250,9 +1297,14 @@ fn finish(engine: &EngineThread, code: i32, failure: &str) -> ! {
 
 #[cfg(test)]
 mod tests {
-    use tokio::io::{AsyncBufReadExt, BufReader, Lines, ReadHalf, WriteHalf};
+    use rmcp::model::{ClientRequest, JsonRpcMessage};
+    use tokio::io::{
+        AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines, ReadHalf, WriteHalf,
+    };
 
     use super::*;
+
+    const PIPE_BYTES: usize = 64 * 1024;
 
     fn parse(args: &[&str]) -> Result<ServerFlags, UsageError> {
         parse_flags(&args.iter().map(ToString::to_string).collect::<Vec<_>>())
@@ -1377,29 +1429,41 @@ mod tests {
 
     #[test]
     fn null_tool_arguments_count_as_absent() {
-        let message = serde_json::from_value(json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {
-                "name": "session_info",
-                "arguments": null,
-                "_meta": {"progressToken": "t"},
-            },
-        }))
-        .expect("a JSON-RPC request");
-        let value = serde_json::to_value(accept_null_params(message)).expect("serializable");
-        assert_eq!(
-            value["params"],
-            json!({"name": "session_info", "_meta": {"progressToken": "t"}})
-        );
-        let typed: RxJsonRpcMessage<RoleServer> =
-            serde_json::from_value(value).expect("a JSON-RPC request");
-        assert!(matches!(
-            typed,
-            JsonRpcMessage::Request(request)
-                if matches!(request.request, ClientRequest::CallToolRequest(_))
-        ));
+        let line = br#"{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params":
+            {"name": "session_info", "arguments": null, "_meta": {"progressToken": "t"}}}"#;
+        let Ok(JsonRpcMessage::Request(request)) = parse_line(line) else {
+            panic!("not a request");
+        };
+        let ClientRequest::CallToolRequest(call) = request.request else {
+            panic!("not a tool call: {request:?}");
+        };
+        assert_eq!(call.params.arguments, None);
+    }
+
+    #[test]
+    fn a_notification_may_have_a_null_id() {
+        let line = br#"{"jsonrpc": "2.0", "id": null, "method": "notifications/initialized"}"#;
+        assert!(matches!(parse_line(line), Ok(JsonRpcMessage::Notification(_))));
+    }
+
+    #[tokio::test]
+    async fn a_refusal_survives_a_cancelled_receive() {
+        let (received, requests) = mpsc::channel(1);
+        let (responses, mut to_send) = mpsc::channel(1);
+        let (hang_up, _hung_up) = watch::channel(false);
+        responses.send(b"earlier".to_vec()).await.expect("a free slot");
+        let mut stdio = Stdio { requests, responses, refusal: None, hang_up };
+        received.send(br#"{"id": 5, "method": "ping"}"#.to_vec()).await.expect("a free slot");
+
+        // The full queue holds the refusal back until the caller gives up.
+        let cancelled = tokio::time::timeout(Duration::from_millis(1), stdio.receive()).await;
+        assert!(cancelled.is_err(), "{cancelled:?}");
+        assert_eq!(to_send.recv().await.as_deref(), Some(b"earlier".as_slice()));
+        drop(received);
+        assert!(stdio.receive().await.is_none());
+        let refusal = to_send.recv().await.expect("the refusal");
+        let refusal: Value = serde_json::from_slice(&refusal).expect("a JSON message");
+        assert_eq!(refusal["id"], 5, "{refusal}");
     }
 
     #[test]

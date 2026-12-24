@@ -65,19 +65,20 @@ def test_options_of_the_one_shot_commands_are_refused(option: list[str]) -> None
 class Terminal:
     """``agent-kwin repl`` on a terminal of its own."""
 
-    def __init__(self) -> None:
+    def __init__(self, term: str | None = "xterm") -> None:
         self._master, slave = pty.openpty()
         self.mode = termios.tcgetattr(slave)
         self.slave = slave
+        env = {name: value for name, value in NO_DESKTOP_ENV.items() if name != "TERM"}
         self.process = subprocess.Popen(
             [BINARY, "repl"],
             stdin=slave,
             stdout=slave,
             stderr=slave,
-            env={**NO_DESKTOP_ENV, "TERM": "xterm"},
+            env=env if term is None else {**env, "TERM": term},
         )
         self._unread = b""
-        self.read_until("agent-kwin> ")
+        self.greeting = self.read_until("agent-kwin> ")
 
     def type(self, keys: str) -> None:
         os.write(self._master, keys.encode())
@@ -118,6 +119,18 @@ def terminal() -> Iterator[Terminal]:
 def test_the_prompt_edits_and_completes(terminal: Terminal, keys: str) -> None:
     terminal.type(keys)
     terminal.read_until("No session running.")
+
+
+@pytest.mark.parametrize("term", [None, ""])
+def test_a_terminal_of_unknown_type_gets_no_escape_codes(term: str | None) -> None:
+    terminal = Terminal(term)
+    try:
+        terminal.type("session_info\r")
+        shown = terminal.greeting + terminal.read_until("No session running.")
+        shown += terminal.read_until("agent-kwin> ")
+        assert "\x1b" not in shown
+    finally:
+        terminal.close()
 
 
 def test_the_prompt_recalls_history(terminal: Terminal) -> None:

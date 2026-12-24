@@ -9,6 +9,7 @@
 //! agent-kwin> quit
 //! ```
 
+use std::env;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::sync::{LazyLock, mpsc};
 use std::thread;
@@ -43,9 +44,11 @@ const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(2);
 /// Run the REPL until `quit`, end of input or a signal; returns the exit code.
 pub fn run(live: bool) -> i32 {
     let interactive = io::stdin().is_terminal();
-    // Without a terminal on both sides there is nothing to edit on.
+    // Without a terminal on both sides there is nothing to edit on, and without its type nothing
+    // says that it understands escape codes.
+    let known = env::var_os("TERM").is_some_and(|name| !name.is_empty());
     // The editor sets a handler for SIGINT, so it comes before the handlers of this program.
-    let editor = if interactive && io::stdout().is_terminal() { editor() } else { None };
+    let editor = if interactive && known && io::stdout().is_terminal() { editor() } else { None };
     let cooked = editor.is_some().then(|| tcgetattr(io::stdin()).ok()).flatten();
 
     let (signal_sender, signals) = unbounded_channel();
@@ -296,7 +299,10 @@ fn parse_line(line: &str, last: &mut String) -> Input {
     if let Some(topic) = line.strip_prefix('?') {
         line = format!("help {topic}");
     }
-    last.clone_from(&line);
+    // Python's `cmd` does not count a line with a `!` as a command.
+    if !line.starts_with('!') {
+        last.clone_from(&line);
+    }
 
     let word = line.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(line.len());
     match &line[..word] {
@@ -740,6 +746,9 @@ mod tests {
         let mut last = String::new();
         assert_eq!(parse_line("\n", &mut last), Input::Nothing);
         assert_eq!(parse_line(" app_log  pid=1 \n", &mut last), tool("app_log", "pid=1"));
+        assert_eq!(parse_line("\n", &mut last), tool("app_log", "pid=1"));
+        // Python takes no line with a `!` for a command, so it is not repeated.
+        assert_eq!(parse_line("!ls", &mut last), tool("!ls", ""));
         assert_eq!(parse_line("\n", &mut last), tool("app_log", "pid=1"));
         assert_eq!(
             parse_line("help pointer_click", &mut last),

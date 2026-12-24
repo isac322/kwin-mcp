@@ -683,7 +683,7 @@ impl InputBackend {
     ) -> impl Iterator<Item = u32> {
         self.held_keys
             .iter()
-            .filter(|key| key.is_implied() || (moved_symbol && key.code == SHIFT_KEYCODE))
+            .filter(move |key| key.is_implied() || (moved_symbol && key.code == SHIFT_KEYCODE))
             .map(|key| key.code)
             .filter(|code| !keycodes.contains(code))
     }

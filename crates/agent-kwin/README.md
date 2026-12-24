@@ -311,7 +311,7 @@ kwin-mcp up to 0.12 was a Python program. The [CHANGELOG](../../CHANGELOG.md) ma
 - **Unicode typing.** `keyboard_type` with `method=unicode` uses a built-in virtual-keyboard client instead of wtype. As before, it pastes through the clipboard when the compositor does not offer that protocol to it. The result still calls the direct route `wtype`.
 - **Validation errors.** Errors from argument validation name the argument and the reason, but neither echo the rejected input (the `input_value=...` part) nor link to the documentation of pydantic. An integer beyond 64 bits is refused, except in the arguments of `dbus_call`, which checks it against the D-Bus type.
 - **Texts from libraries.** What follows this program's own words in an error, such as the reason of a failed D-Bus connection, a timeout or a program that cannot be started, comes from other libraries and is worded differently. So are the usage and help texts, and the message of a JSON-RPC error; its code is the same.
-- **MCP details.** Capabilities that the server does not have are left out instead of declared as `false`, and results in protocol version 2026-07-28 carry no `serverInfo` metadata. A client that closes the server's output and then its input ends it with status 0.
+- **MCP details.** Capabilities that the server does not have are left out instead of declared as `false`, and results in protocol version 2026-07-28 carry no `serverInfo` metadata. A client that closes the server's output and then its input ends it with status 0. A failed tool call is not logged on stderr as well.
 - **Options.** Long options cannot be abbreviated.
 - **`dbus_call`.** It sends the entries of a dictionary sorted by key. A file descriptor in a reply is printed as `<file descriptor>`. An argument that D-Bus cannot carry, such as a NUL in a string, a non-ASCII object path or more than 32 nested containers, is refused with a text of its own.
 - **Accessibility bus.** Several sessions of one user no longer share one accessibility bus socket, so they do not replace each other's.
@@ -319,6 +319,7 @@ kwin-mcp up to 0.12 was a Python program. The [CHANGELOG](../../CHANGELOG.md) ma
 - **Private bus.** `session_start` fails when the session's bus refuses the environment for the services it starts, because they would then work on the host's directories.
 - **Window placement.** `window_place` waits up to 0.5 s for the requested frame to be applied before it reports `applied` and `pending`.
 - **Connecting.** `session_connect` waits up to 2 s for a compositor whose Wayland socket exists but whose D-Bus name does not yet.
+- **REPL prompt.** Tab lists several matches at the second press, and ending the prompt with Ctrl-C or Ctrl-D prints one more line break.
 - **REPL texts.** An argument out of range gives the same validation error as over MCP, and the summaries in `help` are the published tool descriptions.
 - **Colour management.** `wayland_list` always lists what `wp_color_manager_v1` supports; `wayland-info` did so only in recent versions.
 - **One-shot commands.** These are new, and so is the daemon behind them. The daemon ends when its compositor dies; the next command then reports that no session is running.

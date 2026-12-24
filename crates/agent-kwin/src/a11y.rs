@@ -271,9 +271,8 @@ const ACTION_SEARCH_MAX_DEPTH: i64 = 64;
 
 /// Keeps a wait with a poll interval of 0 from occupying a CPU core.
 const MIN_POLL_INTERVAL: Duration = Duration::from_millis(20);
-/// How long a wait for present elements re-polls matches whose window mapping failed because
-/// KWin's window list changed during the walk.
-const WINDOWS_CHANGED_SETTLE: Duration = Duration::from_secs(1);
+/// How long a wait for present elements re-polls matches that have no position yet.
+const POSITION_SETTLE: Duration = Duration::from_secs(1);
 
 /// Roles a warning about an unmatched role lists.
 const MAX_WARNED_ROLES: usize = 8;
@@ -1764,9 +1763,10 @@ impl Worker {
 
     /// Poll the walk; returns the last one, whether the wait was satisfied and the elapsed ms.
     ///
-    /// Present matches whose window mapping failed only because KWin's window list changed during
-    /// the walk are re-polled for up to [`WINDOWS_CHANGED_SETTLE`], bounded by the timeout, and
-    /// then returned as they are.
+    /// Present matches that will have a position in a moment are re-polled for up to
+    /// [`POSITION_SETTLE`], bounded by the timeout, and then returned as they are. That is so if
+    /// KWin's window list changed during the walk, or if the application has not laid out the
+    /// matches yet and none of them has a position.
     async fn wait(
         &self,
         criteria: &Criteria,
@@ -1786,13 +1786,19 @@ impl Worker {
                 WaitUntil::Present => !walk.found.is_empty(),
                 WaitUntil::Absent => walk.found.is_empty() && walk.is_complete(),
             };
-            let changed =
-                |found: &Found| found.element.unavailable.as_deref() == Some("windows-changed");
-            if satisfied && walk.found.iter().any(changed) && until == WaitUntil::Present {
-                // Typically a window that is still opening: re-poll briefly so the caller gets
+            let settling = until == WaitUntil::Present && {
+                let is =
+                    |found: &Found, reason| found.element.unavailable.as_deref() == Some(reason);
+                let shown =
+                    |found: &Found| found.element.states.iter().any(|name| name == "showing");
+                walk.found.iter().any(|found| is(found, "windows-changed"))
+                    || (walk.found.iter().any(|found| is(found, "empty-extents") && shown(found))
+                        && walk.found.iter().all(|found| found.element.rect.is_none()))
+            };
+            if satisfied && settling {
+                // Typically a window that is still opening or a page that is loading: re-poll briefly so the caller gets
                 // coordinates, then return what is there.
-                let settle =
-                    *settle_deadline.get_or_insert(deadline.min(now + WINDOWS_CHANGED_SETTLE));
+                let settle = *settle_deadline.get_or_insert(deadline.min(now + POSITION_SETTLE));
                 if now < settle {
                     sleep(interval.min(settle - now)).await;
                     continue;
@@ -3448,6 +3454,37 @@ mod tests {
         assert!(satisfied);
         assert_eq!(found[0].rect, Some(Rect { x: 160, y: 140, width: 30, height: 40 }));
         assert_eq!(found[0].unavailable, None);
+    }
+
+    #[test]
+    fn a_match_that_is_not_laid_out_yet_is_repolled_briefly() {
+        let wait = |states: &[&'static str], laid_out: bool| {
+            let windows = Arc::new(|_: &str| Some(vec![kcalc_window()]));
+            let mut fixture = Fixture::with_windows(vec![placed_kcalc()], windows);
+            fixture.edit(|button| {
+                button.extents = Some((0, 0, 0, 0));
+                button.states = states.to_vec();
+            });
+            let desktop = fixture.desktop.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                if laid_out {
+                    let mut desktop = desktop.lock().expect("no panic");
+                    desktop.apps[0].children[0].children[0].extents = Some((10, 20, 30, 40));
+                }
+            });
+            let (found, satisfied, elapsed) =
+                fixture.wait(json!({"query": "Seven"}), WaitUntil::Present, 5000);
+            assert!(satisfied);
+            (found[0].rect.is_some(), elapsed)
+        };
+        let shown = ["visible", "showing"];
+        assert!(wait(&shown, true).0);
+        let (placed, elapsed) = wait(&shown, false);
+        assert!(!placed && elapsed >= 1000, "{elapsed}");
+        // A hidden element is not about to get a position.
+        let (placed, elapsed) = wait(&[], false);
+        assert!(!placed && elapsed < 1000, "{elapsed}");
     }
 
     #[test]

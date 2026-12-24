@@ -76,19 +76,22 @@ class Terminal:
             stderr=slave,
             env={**NO_DESKTOP_ENV, "TERM": "xterm"},
         )
+        self._unread = b""
         self.read_until("agent-kwin> ")
 
     def type(self, keys: str) -> None:
         os.write(self._master, keys.encode())
 
     def read_until(self, text: str) -> str:
-        output = b""
+        """The output up to and including ``text``; what follows stays for the next call."""
+        end = text.encode()
         deadline = time.monotonic() + 10
-        while text.encode() not in output:
+        while end not in self._unread:
             ready, _, _ = select.select([self._master], [], [], deadline - time.monotonic())
-            assert ready, f"no {text!r} in {output!r}"
-            output += os.read(self._master, 4096)
-        return output.decode()
+            assert ready, f"no {text!r} in {self._unread!r}"
+            self._unread += os.read(self._master, 4096)
+        before, _, self._unread = self._unread.partition(end)
+        return (before + end).decode()
 
     def close(self) -> None:
         self.process.kill()

@@ -17,10 +17,11 @@ use crate::keymap::{ALTGR_KEYCODE, SHIFT_KEYCODE, us_stroke};
 /// XKB keycodes are evdev keycodes plus 8.
 const XKB_OFFSET: u32 = 8;
 
-/// The keys that type characters: the four rows and the extra key next to the left shift of ISO
-/// keyboards. The keypad is left out, since Num Lock changes what it types.
+/// The keys that type characters: the four rows, the extra key next to the left shift of ISO
+/// keyboards, and those of Japanese and Brazilian keyboards, Ro next to the right shift and Yen
+/// next to backspace. The keypad is left out, since Num Lock changes what it types.
 fn typing_keycodes() -> impl Iterator<Item = u32> {
-    (2..=13).chain(16..=27).chain(30..=41).chain(43..=53).chain([86])
+    (2..=13).chain(16..=27).chain(30..=41).chain(43..=53).chain([86, 89, 124])
 }
 
 /// One key press with the modifiers that select a character on it.
@@ -324,6 +325,83 @@ mod tests {
         assert_eq!(layout.stroke('<'), Some(us_less));
         let layout = desktop(vec![("de", vec![('<', plain(86)), ('<', plain(87))])], 0);
         assert_eq!(layout.stroke('<'), Some(plain(86)));
+    }
+
+    /// The layout of a keymap with shift, AltGr and `keys`: each has an evdev keycode and its
+    /// keysyms without a modifier, with shift, with AltGr and with both.
+    fn compiled(keys: &[(u32, &str)]) -> Layout {
+        let codes: String =
+            keys.iter().map(|(code, _)| format!("<K{code}> = {};\n", code + XKB_OFFSET)).collect();
+        let symbols: String = keys
+            .iter()
+            .map(|(code, levels)| format!("key <K{code}> {{ type = \"KEY\", [{levels}] }};\n"))
+            .collect();
+        let text = format!(
+            r#"xkb_keymap {{
+            xkb_keycodes {{ minimum = 8; maximum = 255; <SHFT> = 50; <ALGR> = 108; {codes} }};
+            xkb_types {{
+                virtual_modifiers LevelThree;
+                type "MODIFIER" {{ modifiers = none; }};
+                type "KEY" {{
+                    modifiers = Shift+LevelThree;
+                    map[Shift] = Level2;
+                    map[LevelThree] = Level3;
+                    map[Shift+LevelThree] = Level4;
+                }};
+            }};
+            xkb_compat {{
+                virtual_modifiers LevelThree;
+                interpret Shift_L {{ action = SetMods(modifiers=Shift); }};
+                interpret ISO_Level3_Shift {{
+                    virtualModifier = LevelThree;
+                    action = SetMods(modifiers=LevelThree);
+                }};
+            }};
+            xkb_symbols {{
+                name[Group1] = "Test";
+                key <SHFT> {{ type = "MODIFIER", [Shift_L] }};
+                key <ALGR> {{ type = "MODIFIER", [ISO_Level3_Shift] }};
+                modifier_map Shift {{ <SHFT> }};
+                modifier_map Mod5 {{ <ALGR> }};
+                {symbols}
+            }};
+            }};"#
+        );
+        Layout::Desktop { keymap: Arc::new(Keymap::parse(text.as_bytes()).unwrap()), group: 0 }
+    }
+
+    #[test]
+    fn japanese_backslash_underscore_and_bar_are_on_the_ro_and_yen_keys() {
+        let layout = compiled(&[
+            (43, "bracketright, braceright"),
+            (89, "backslash, underscore"),
+            (124, "yen, bar"),
+        ]);
+        let shift = |code| Stroke { code, shift: true, altgr: false };
+        assert_eq!(layout.stroke('\\'), Some(plain(89)));
+        assert_eq!(layout.stroke('_'), Some(shift(89)));
+        assert_eq!(layout.stroke('|'), Some(shift(124)));
+        assert_eq!(layout.stroke(']'), Some(plain(43)));
+    }
+
+    #[test]
+    fn brazilian_slash_and_question_mark_need_no_altgr() {
+        let layout = compiled(&[
+            (16, "q, Q, slash, slash"),
+            (17, "w, W, question, question"),
+            (89, "slash, question, degree, questiondown"),
+        ]);
+        assert_eq!(layout.stroke('/'), Some(plain(89)));
+        assert_eq!(layout.stroke('?'), Some(Stroke { code: 89, shift: true, altgr: false }));
+        // Without a cheaper key, AltGr still selects a character.
+        assert_eq!(layout.stroke('°'), Some(Stroke { code: 89, shift: false, altgr: true }));
+    }
+
+    #[test]
+    fn a_main_key_wins_over_an_extra_key_at_equal_cost() {
+        let layout = compiled(&[(53, "minus, underscore"), (89, "minus, underscore")]);
+        assert_eq!(layout.stroke('-'), Some(plain(53)));
+        assert_eq!(layout.stroke('_'), Some(Stroke { code: 53, shift: true, altgr: false }));
     }
 
     #[test]

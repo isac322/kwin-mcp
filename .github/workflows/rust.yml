@@ -28,11 +28,12 @@ jobs:
       - uses: actions/checkout@v7
 
       # The accessibility tests serve a fake desktop on a private dbus-daemon.
+      # The keyboard layout tests compile keymaps with libxkbcommon.
       # The Rust image has the minimal toolchain profile, without these components.
-      - name: Install dbus-daemon, rustfmt and clippy
+      - name: Install dbus-daemon, libxkbcommon, rustfmt and clippy
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends dbus-daemon
+          apt-get install -y --no-install-recommends dbus-daemon libxkbcommon0
           rustup component add rustfmt clippy
 
       - run: cargo fmt --check

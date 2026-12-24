@@ -64,7 +64,7 @@ _REMOVED_TOOL_REMEDIES = {
 _REMOVED_ARGUMENT_ROWS: list[tuple[str, str, str]] = [
     ("session_start", "app_command", "Call app_launch(command) after session_start instead."),
     ("session_start", "env", "Pass env to app_launch(command, env) instead."),
-    ("session_start", "screenshot_after_ms", "Use capture={delays_ms:[...]} instead."),
+    ("element_act", "screenshot_after_ms", "Use capture={delays_ms:[...]} instead."),
     ("pointer_click", "screenshot_after_ms", "Use capture={delays_ms:[...]} instead."),
     ("session_start", "keep_screenshots", "Use retention={artifacts:true} instead."),
     ("session_connect", "keep_screenshots", "Use retention={artifacts:true} instead."),
@@ -87,12 +87,12 @@ _REMOVED_ARGUMENT_ROWS: list[tuple[str, str, str]] = [
     ("touch_pinch", "center_y", "Use center={x,y} instead."),
     ("window_focus", "window_id", "Use window={id} instead."),
     ("window_close", "window_id", "Use window={id} instead."),
-    ("element_act", "window_id", "Use window={id} instead."),
+    ("window_list", "window_id", "Use filter={id} instead."),
     ("window_place", "desktop_id", "Use desktop=<id from desktop_list> instead."),
     ("element_query", "app_name", "Use locator={app} instead."),
-    ("element_act", "app_name", "Use locator={app} instead."),
-    ("window_focus", "app_name", "Use window={app_id} (or filter={app_id}) instead."),
-    ("window_list", "app_name", "Use window={app_id} (or filter={app_id}) instead."),
+    ("element_act", "app_name", "Use element={strict:{app}} instead."),
+    ("window_focus", "app_name", "Use window={app_id} instead."),
+    ("window_list", "app_name", "Use filter={app_id} instead."),
     ("element_query", "query", "Use locator={query, role, states} instead."),
     ("element_query", "expected_states", "Use locator={query, role, states} instead."),
     ("element_query", "states", "Use locator={query, role, states} instead."),
@@ -149,12 +149,13 @@ def test_remedy_table_and_difflib(server: Server) -> None:
             "screen_capture",
             {"screenshot_after_ms": [100]},
             "Unknown argument 'screenshot_after_ms' for screen_capture.\n"
-            "Use capture={delays_ms:[...]} instead.",
+            "Valid arguments: region, max_edge, include_cursor.",
         ),
         (
             "element_act",
             {"window_id": "w1", "element": {"ref": "e1.1"}, "action": "Press"},
-            "Unknown argument 'window_id' for element_act.\nUse window={id} instead.",
+            "Unknown argument 'window_id' for element_act.\n"
+            "Valid arguments: element, action, capture.",
         ),
         (
             "session_start",

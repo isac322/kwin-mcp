@@ -48,13 +48,13 @@ UNKNOWN_KEY_CASES: list[tuple[str, dict[str, Any], str, str]] = [
         "screen_capture",
         {"screenshot_after_ms": [100]},
         "screenshot_after_ms",
-        "Use capture={delays_ms:[...]} instead.",
+        "Valid arguments: region, max_edge, include_cursor.",
     ),
     (
         "element_act",
         {"element": {"ref": "e1.1"}, "action": "Press", "window_id": "{x}"},
         "window_id",
-        "Use window={id} instead.",
+        "Valid arguments: element, action, capture.",
     ),
     (
         "pointer_scroll",

@@ -734,55 +734,89 @@ pub fn removed_tool_text(name: &str) -> Option<String> {
     Some(format!("Unknown tool: {name}. Removed in kwin-mcp 1.0; use {replacement}."))
 }
 
-/// The replacement of an argument the previous tool surface accepted.
+const CAPTURING: &[&str] = &[
+    "element_act",
+    "window_focus",
+    "window_place",
+    "window_close",
+    "pointer_click",
+    "pointer_move",
+    "pointer_scroll",
+    "pointer_drag",
+    "pointer_hold",
+    "keyboard_press",
+    "keyboard_type",
+    "keyboard_hold",
+    "touch_tap",
+    "touch_swipe",
+    "touch_pinch",
+];
+const POINTING: &[&str] =
+    &["pointer_click", "pointer_move", "pointer_scroll", "pointer_hold", "touch_tap"];
+const WINDOW: &[&str] = &["window_focus", "window_place", "window_close"];
+const FROM_TO: &[&str] = &["pointer_drag", "touch_swipe"];
+
+/// Arguments the previous tool surface accepted: the tools that have the replacement, the old
+/// names, and the remedy.
+const REMOVED_ARGUMENTS: &[(&[&str], &[&str], &str)] = &[
+    (&["session_start"], &["app_command"], "Call app_launch(command) after session_start instead."),
+    (&["session_start"], &["env"], "Pass env to app_launch(command, env) instead."),
+    (
+        &["session_start", "session_connect"],
+        &["keep_screenshots"],
+        "Use retention={artifacts:true} instead.",
+    ),
+    (&["session_start"], &["isolate_home"], "Use home='isolated' instead."),
+    (&["session_start"], &["keep_home"], "Use home='isolated' with retention={home:true} instead."),
+    (CAPTURING, &["screenshot_after_ms"], "Use capture={delays_ms:[...]} instead."),
+    (POINTING, &["x", "y"], "Use target={x,y} instead."),
+    (FROM_TO, &["from_x", "from_y"], "Use from={x,y} instead."),
+    (FROM_TO, &["to_x", "to_y"], "Use to={x,y} instead."),
+    (&["touch_pinch"], &["center_x", "center_y"], "Use center={x,y} instead."),
+    (&["pointer_click"], &["double", "triple"], "Use count=2 or count=3 instead."),
+    (&["pointer_scroll"], &["horizontal"], "Use axis='horizontal' instead."),
+    (&["pointer_scroll"], &["discrete"], "Use unit='detent' instead."),
+    (&["keyboard_press", "keyboard_hold"], &["key"], "Use keys instead."),
+    (WINDOW, &["app_name"], "Use window={app_id} instead."),
+    (WINDOW, &["window_id"], "Use window={id} instead."),
+    (&["window_list"], &["app_name"], "Use filter={app_id} instead."),
+    (&["window_list"], &["window_id"], "Use filter={id} instead."),
+    (&["window_place"], &["x", "y", "width", "height"], "Use frame={x, y, width, height} instead."),
+    (&["window_place"], &["desktop_id"], "Use desktop=<id from desktop_list> instead."),
+    (&["element_query"], &["app_name"], "Use locator={app} instead."),
+    (
+        &["element_query"],
+        &["query", "expected_states", "states", "role"],
+        "Use locator={query, role, states} instead.",
+    ),
+    (&["element_query"], &["exact_name"], "Use locator={query, match:'exact'} instead."),
+    (&["element_query"], &["spoken_name"], "Use locator={query, match:'spoken'} instead."),
+    (
+        &["element_query"],
+        &["timeout_ms", "poll_interval_ms"],
+        "Use wait={timeout_ms, poll_interval_ms} instead.",
+    ),
+    (&["element_act"], &["app_name"], "Use element={strict:{app}} instead."),
+    (
+        &["element_act"],
+        &["query", "action_name"],
+        "Use element={strict:{query}} and action instead.",
+    ),
+    (&["element_act"], &["exact_name"], "Use element={strict:{query, match:'exact'}} instead."),
+    (&["element_act"], &["spoken_name"], "Use element={strict:{query, match:'spoken'}} instead."),
+    (
+        &["element_act"],
+        &["fallback_action_names"],
+        "Use '|'-separated fallbacks in action='Press|click' instead.",
+    ),
+    (&["wayland_list"], &["filter_protocol"], "Use filter instead."),
+];
+
 fn removed_argument_remedy(tool: &str, key: &str) -> Option<&'static str> {
-    // Replacements that depend on the tool come first.
-    let remedy = match (tool, key) {
-        ("session_start", "app_command") => "Call app_launch(command) after session_start instead.",
-        ("session_start", "env") => "Pass env to app_launch(command, env) instead.",
-        (
-            "pointer_click" | "pointer_move" | "pointer_scroll" | "pointer_hold" | "touch_tap",
-            "x" | "y",
-        ) => "Use target={x,y} instead.",
-        ("window_place", "x" | "y" | "width" | "height") => {
-            "Use frame={x, y, width, height} instead."
-        }
-        ("element_query" | "element_act", "app_name") => "Use locator={app} instead.",
-        ("window_list" | "window_focus" | "window_place" | "window_close", "app_name") => {
-            "Use window={app_id} (or filter={app_id}) instead."
-        }
-        ("element_query", "query" | "expected_states" | "states" | "role") => {
-            "Use locator={query, role, states} instead."
-        }
-        ("element_query", "timeout_ms" | "poll_interval_ms") => {
-            "Use wait={timeout_ms, poll_interval_ms} instead."
-        }
-        ("element_act", "query") => "Use element={strict:{query}} and action instead.",
-        ("element_act", "exact_name") => "Use element={strict:{query, match:'exact'}} instead.",
-        ("element_act", "spoken_name") => "Use element={strict:{query, match:'spoken'}} instead.",
-        (_, "screenshot_after_ms") => "Use capture={delays_ms:[...]} instead.",
-        (_, "keep_screenshots") => "Use retention={artifacts:true} instead.",
-        (_, "isolate_home") => "Use home='isolated' instead.",
-        (_, "keep_home") => "Use home='isolated' with retention={home:true} instead.",
-        (_, "from_x" | "from_y") => "Use from={x,y} instead.",
-        (_, "to_x" | "to_y") => "Use to={x,y} instead.",
-        (_, "center_x" | "center_y") => "Use center={x,y} instead.",
-        (_, "window_id") => "Use window={id} instead.",
-        (_, "desktop_id") => "Use desktop=<id from desktop_list> instead.",
-        (_, "action_name") => "Use element={strict:{query}} and action instead.",
-        (_, "exact_name") => "Use locator={query, match:'exact'} instead.",
-        (_, "spoken_name") => "Use locator={query, match:'spoken'} instead.",
-        (_, "fallback_action_names") => {
-            "Use '|'-separated fallbacks in action='Press|click' instead."
-        }
-        (_, "double" | "triple") => "Use count=2 or count=3 instead.",
-        (_, "horizontal") => "Use axis='horizontal' instead.",
-        (_, "discrete") => "Use unit='detent' instead.",
-        (_, "key") => "Use keys instead.",
-        (_, "filter_protocol") => "Use filter instead.",
-        _ => return None,
-    };
-    Some(remedy)
+    REMOVED_ARGUMENTS
+        .iter()
+        .find(|(tools, keys, _)| tools.contains(&tool) && keys.contains(&key))
+        .map(|(_, _, remedy)| *remedy)
 }
 
 /// The two-line error for an argument key `tool` does not have.
@@ -954,15 +988,22 @@ mod tests {
                 "keep_home",
                 "Use home='isolated' with retention={home:true} instead.",
             ),
-            ("screen_capture", "screenshot_after_ms", "Use capture={delays_ms:[...]} instead."),
+            ("window_focus", "screenshot_after_ms", "Use capture={delays_ms:[...]} instead."),
+            (
+                "screen_capture",
+                "screenshot_after_ms",
+                "Valid arguments: region, max_edge, include_cursor.",
+            ),
             ("pointer_click", "x", "Use target={x,y} instead."),
             ("touch_tap", "y", "Use target={x,y} instead."),
             ("window_place", "x", "Use frame={x, y, width, height} instead."),
             ("pointer_drag", "from_x", "Use from={x,y} instead."),
             ("touch_pinch", "center_y", "Use center={x,y} instead."),
-            ("element_act", "window_id", "Use window={id} instead."),
-            ("element_act", "app_name", "Use locator={app} instead."),
-            ("window_list", "app_name", "Use window={app_id} (or filter={app_id}) instead."),
+            ("element_act", "window_id", "Valid arguments: element, action, capture."),
+            ("element_act", "app_name", "Use element={strict:{app}} instead."),
+            ("window_list", "app_name", "Use filter={app_id} instead."),
+            ("window_list", "window_id", "Use filter={id} instead."),
+            ("window_close", "app_name", "Use window={app_id} instead."),
             ("element_query", "states", "Use locator={query, role, states} instead."),
             ("element_query", "timeout_ms", "Use wait={timeout_ms, poll_interval_ms} instead."),
             ("element_query", "exact_name", "Use locator={query, match:'exact'} instead."),
@@ -978,6 +1019,76 @@ mod tests {
                 "Error executing tool {tool}: Unknown argument '{key}' for {tool}.\n{remedy}"
             );
             assert_eq!(error(tool, json!({ key: true })), expected);
+        }
+    }
+
+    /// Split at the separators that are outside every bracket.
+    fn split_outside<'t>(text: &'t str, separator: &str) -> Vec<&'t str> {
+        let (mut parts, mut start, mut depth) = (Vec::new(), 0, 0);
+        for (at, c) in text.char_indices() {
+            match c {
+                '{' | '[' | '<' => depth += 1,
+                '}' | ']' | '>' => depth -= 1,
+                _ if depth == 0 && at >= start && text[at..].starts_with(separator) => {
+                    parts.push(&text[start..at]);
+                    start = at + separator.len();
+                }
+                _ => {}
+            }
+        }
+        parts.push(&text[start..]);
+        parts
+    }
+
+    /// Whether `schema`, or one of the types it allows, has the field `text` names, with the
+    /// fields and the choice that its value names: `match:'exact'`, `strict={query, app}`.
+    fn accepts(root: &Value, schema: &Value, text: &str) -> bool {
+        if let Some(path) = schema["$ref"].as_str() {
+            return accepts(root, root.pointer(&path[1..]).expect("a definition"), text);
+        }
+        if let Some(arms) = schema["anyOf"].as_array() {
+            return arms.iter().any(|arm| accepts(root, arm, text));
+        }
+        let (name, value) = text.split_once(['=', ':']).unwrap_or((text, ""));
+        let Some(field) = schema["properties"].get(name.trim()) else { return false };
+        if let Some(fields) = value.strip_prefix('{').and_then(|value| value.strip_suffix('}')) {
+            return split_outside(fields, ",").iter().all(|text| accepts(root, field, text));
+        }
+        match (field["enum"].as_array(), value.trim_matches('\'')) {
+            (Some(choices), choice) if !value.is_empty() => choices.iter().any(|c| c == choice),
+            _ => true,
+        }
+    }
+
+    #[test]
+    fn every_remedy_names_arguments_of_a_tool_that_has_them() {
+        let schema = |name: &str| &tool(name).expect("a tool").input_schema;
+        for (tools, keys, remedy) in REMOVED_ARGUMENTS {
+            for tool in *tools {
+                for key in *keys {
+                    assert!(!accepts(schema(tool), schema(tool), key), "{tool} has {key}");
+                }
+                let hint = remedy.strip_suffix(" instead.").expect(remedy);
+                // Either another tool to call, or arguments of this one.
+                let (tool, arguments) = if let Some(call) = hint.split_once("app_launch(") {
+                    let (arguments, _) = call.1.split_once(')').expect(remedy);
+                    ("app_launch", split_outside(arguments, ","))
+                } else {
+                    let hint = hint.strip_prefix("Use ").expect(remedy);
+                    let hint = hint.strip_prefix("'|'-separated fallbacks in ").unwrap_or(hint);
+                    let parts =
+                        [" and ", " or ", " with "].iter().fold(vec![hint], |parts, word| {
+                            parts.into_iter().flat_map(|part| split_outside(part, word)).collect()
+                        });
+                    (*tool, parts)
+                };
+                for argument in arguments {
+                    assert!(
+                        accepts(schema(tool), schema(tool), argument),
+                        "{tool} has no {argument}: {remedy}"
+                    );
+                }
+            }
         }
     }
 

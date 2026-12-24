@@ -128,6 +128,11 @@ def test_the_prompt_recalls_history(terminal: Terminal) -> None:
     terminal.read_until("No session running.")
 
 
+def test_an_old_tool_name_gets_its_replacement(terminal: Terminal) -> None:
+    terminal.type("launch_app command=kcalc\r")
+    terminal.read_until("Removed in kwin-mcp 1.0; use app_launch")
+
+
 def test_help_completes_its_topic(terminal: Terminal) -> None:
     terminal.type("help touch_p\t\r")
     terminal.read_until("start_distance")

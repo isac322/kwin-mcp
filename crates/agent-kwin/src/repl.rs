@@ -247,7 +247,9 @@ async fn clean_up(engine: &EngineThread, limit: Option<Duration>) {
 
 async fn run_tool(engine: &EngineThread, name: &str, arguments: &str) {
     let Some(tool) = schema::tool(name) else {
-        say(&format!("Unknown command: {name}. Type 'help' for available commands."));
+        say(&schema::removed_tool_text(name).unwrap_or_else(|| {
+            format!("Unknown command: {name}. Type 'help' for available commands.")
+        }));
         return;
     };
     let result = match parse_call(tool, arguments) {
@@ -342,7 +344,9 @@ fn parse_call(tool: &ToolDef, text: &str) -> Result<Call, String> {
 
     let name = &tool.name;
     if let Some(key) = arguments.keys().find(|key| !properties.contains_key(*key)) {
-        return Err(format!("{name}() got an unexpected keyword argument '{key}'"));
+        let remedy = schema::removed_argument_remedy(name, key);
+        let remedy = remedy.map(|text| format!("\n{text}")).unwrap_or_default();
+        return Err(format!("{name}() got an unexpected keyword argument '{key}'{remedy}"));
     }
     let missing: Vec<String> = properties
         .keys()
@@ -686,6 +690,7 @@ mod tests {
             ("dbus_call", &dbus(r#"[{"value":"hello"}]"#), "validation error"),
             ("pointer_click", "target", "Invalid argument: 'target' (expected key=value)"),
             ("pointer_click", "nosuchparam=1", "unexpected keyword argument 'nosuchparam'"),
+            ("pointer_click", "x=1 y=2", "argument 'x'\nUse target={x,y} instead."),
             ("pointer_click", "", "missing 1 required positional argument: 'target'"),
             ("pointer_drag", "", "missing 2 required positional arguments: 'from' and 'to'"),
             ("pointer_hold", r#"phase=movee target='{"x":1,"y":1}'"#, "validation error"),

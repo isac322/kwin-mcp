@@ -812,7 +812,7 @@ const REMOVED_ARGUMENTS: &[(&[&str], &[&str], &str)] = &[
     (&["wayland_list"], &["filter_protocol"], "Use filter instead."),
 ];
 
-fn removed_argument_remedy(tool: &str, key: &str) -> Option<&'static str> {
+pub fn removed_argument_remedy(tool: &str, key: &str) -> Option<&'static str> {
     REMOVED_ARGUMENTS
         .iter()
         .find(|(tools, keys, _)| tools.contains(&tool) && keys.contains(&key))

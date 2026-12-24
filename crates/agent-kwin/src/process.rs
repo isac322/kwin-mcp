@@ -5,13 +5,16 @@
 //! everything a session creates is recorded here the moment it exists. The KWin of a live
 //! session and any pre-existing process are never recorded, so they are never signalled.
 
+use std::collections::BTreeMap;
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{CString, OsStr, OsString, c_char};
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf, absolute};
 use std::process::{ChildStdout, Command};
+use std::ptr;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -126,6 +129,79 @@ impl Child {
     }
 }
 
+/// A program to execute the way Python's `subprocess` does. [`Command`] uses `execvp`, which gives
+/// a file that the kernel does not recognize, such as a script without `#!`, to `/bin/sh`.
+pub struct Exec {
+    /// Where the program may be, in the order to try.
+    paths: Vec<CString>,
+    argv: CStringArray,
+    envp: CStringArray,
+}
+
+impl Exec {
+    /// `program` without a slash is searched in the `PATH` of `vars`.
+    pub fn new(
+        program: &str,
+        argv: &[String],
+        vars: &BTreeMap<OsString, OsString>,
+    ) -> io::Result<Self> {
+        let paths = if program.contains('/') {
+            vec![CString::new(program)?]
+        } else {
+            let path =
+                vars.get(OsStr::new("PATH")).map_or(OsStr::new("/bin:/usr/bin"), |path| path);
+            env::split_paths(path)
+                .map(|dir| CString::new(dir.join(program).into_os_string().into_vec()))
+                .collect::<Result<_, _>>()?
+        };
+        let argv = argv.iter().map(|arg| CString::new(arg.as_str()));
+        let envp = vars
+            .iter()
+            .map(|(name, value)| CString::new([name.as_bytes(), b"=", value.as_bytes()].concat()));
+        Ok(Self {
+            paths,
+            argv: CStringArray::new(argv.collect::<Result<_, _>>()?),
+            envp: CStringArray::new(envp.collect::<Result<_, _>>()?),
+        })
+    }
+
+    /// Replace this process. Returns only on failure, with the first error that says more than
+    /// that there is no such file. Async-signal-safe.
+    fn run(&self) -> io::Error {
+        let mut error = io::Error::from_raw_os_error(libc::ENOENT);
+        for path in &self.paths {
+            // SAFETY: the path is a C string, and both arrays are null-terminated.
+            unsafe { libc::execve(path.as_ptr(), self.argv.as_ptr(), self.envp.as_ptr()) };
+            if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) {
+                error = io::Error::last_os_error();
+            }
+        }
+        error
+    }
+}
+
+/// A null-terminated array of C strings.
+struct CStringArray {
+    pointers: Vec<*const c_char>,
+    _strings: Vec<CString>,
+}
+
+// SAFETY: the pointers lead to the strings next to them, which nothing changes.
+unsafe impl Send for CStringArray {}
+// SAFETY: as above.
+unsafe impl Sync for CStringArray {}
+
+impl CStringArray {
+    fn new(strings: Vec<CString>) -> Self {
+        let pointers = strings.iter().map(|text| text.as_ptr()).chain([ptr::null()]).collect();
+        Self { pointers, _strings: strings }
+    }
+
+    fn as_ptr(&self) -> *const *const c_char {
+        self.pointers.as_ptr()
+    }
+}
+
 /// Thread-safe record of owned resources.
 ///
 /// A pid is in `leaders` if and only if it is an unreaped child of this process. While it is,
@@ -172,12 +248,27 @@ impl Registry {
 
     /// Spawn `command` in a new session and record it as an owned group leader.
     pub fn spawn(&self, command: &mut Command) -> Result<Child> {
+        self.spawn_with(command, None)
+    }
+
+    /// Like [`Self::spawn`], but run `exec` with its arguments and environment. `command` gives
+    /// the standard streams, and the name of the program for errors.
+    pub fn spawn_exec(&self, command: &mut Command, exec: Exec) -> Result<Child> {
+        self.spawn_with(command, Some(exec))
+    }
+
+    fn spawn_with(&self, command: &mut Command, exec: Option<Exec>) -> Result<Child> {
         // SAFETY: setsid is async-signal-safe and touches no memory shared with the parent.
         unsafe {
             close_descriptors(command).pre_exec(|| {
                 setsid()?;
                 Ok(())
             });
+        }
+        // Last, because nothing registered after it runs.
+        if let Some(exec) = exec {
+            // SAFETY: execve is async-signal-safe, and everything it needs exists already.
+            unsafe { command.pre_exec(move || Err(exec.run())) };
         }
         let mut state = self.lock();
         if state.closed {
@@ -564,6 +655,43 @@ mod tests {
             assert_eq!(registry.lock().leaders, [child.pid]);
             assert_eq!(registry.wait(&mut child, KILL_GRACE), Some(0));
         });
+    }
+
+    #[test]
+    fn programs_are_found_and_refused_like_python() {
+        let root = tempfile::tempdir().unwrap();
+        // The shell writes the files: one that this process has open for writing may be inherited
+        // by the child of another test, and could not be executed then.
+        let script = r##"cd "$0" && mkdir plain good empty && touch file &&
+            echo 'exit 7' > plain/tool && printf '#!/bin/sh\nexit $(($1 + $CODE))\n' > good/tool &&
+            cp plain/tool plain/only && chmod +x */*"##;
+        assert!(
+            Command::new("sh").args(["-c", script]).arg(root.path()).status().unwrap().success()
+        );
+        let dir = |name: &str| root.path().join(name).display().to_string();
+        let run = |program: &str, path: &[&str]| {
+            let path = path.iter().map(|name| dir(name)).collect::<Vec<_>>().join(":");
+            let vars = [("PATH", path.as_str()), ("CODE", "2")];
+            let vars = vars.map(|(name, value)| (name.into(), value.into())).into();
+            let argv = [program, "3"].map(str::to_owned);
+            let registry = Registry::new();
+            registry
+                .spawn_exec(&mut Command::new(program), Exec::new(program, &argv, &vars).unwrap())
+                .map(|mut child| registry.wait(&mut child, KILL_GRACE))
+                .map_err(|error| error.to_string())
+        };
+
+        assert_eq!(run("tool", &["empty", "good"]), Ok(Some(5)));
+        assert_eq!(run(&dir("good/tool"), &[]), Ok(Some(5)));
+        // A later directory may still have a program that runs.
+        assert_eq!(run("tool", &["plain", "good"]), Ok(Some(5)));
+
+        let exec_format = |name: &str| Err(format!("[Errno 8] Exec format error: '{name}'"));
+        assert_eq!(run("only", &["plain", "good"]), exec_format("only"));
+        assert_eq!(run(&dir("plain/only"), &[]), exec_format(&dir("plain/only")));
+        let missing = Err("[Errno 2] No such file or directory: 'tool'".to_owned());
+        assert_eq!(run("tool", &["file", "empty"]), missing);
+        assert_eq!(run("", &["good"]), Err("[Errno 13] Permission denied: ''".to_owned()));
     }
 
     #[test]

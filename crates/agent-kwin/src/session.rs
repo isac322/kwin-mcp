@@ -25,7 +25,7 @@ use crate::bus::{Bus, BusError};
 use crate::deps;
 use crate::error::{Error, Result};
 use crate::models::{AppEntry, AppLogResult, HomeMode, KeptPaths, Retention, SessionKind};
-use crate::process::{self, Child, KILL_GRACE, Registry, TERM_GRACE};
+use crate::process::{self, Child, Exec, KILL_GRACE, Registry, TERM_GRACE};
 use crate::progress;
 use crate::sound;
 use crate::supervisor::{DATA_DIR, Options, SERVICE_DIR_PREFIX};
@@ -536,9 +536,10 @@ impl Apps {
     }
 
     fn launch(&mut self, argv: &[String], vars: Vars, log_dir: &Path) -> Result<App> {
-        let Some((program, args)) = argv.split_first() else {
+        let Some(program) = argv.first() else {
             return Err(Error::invalid("command is empty"));
         };
+        let exec = Exec::new(program, argv, &vars)?;
         self.counter += 1;
         let name = Path::new(program).file_stem().unwrap_or_default().to_string_lossy();
         let log_path = log_dir.join(format!("app_{name}_{}.log", self.counter));
@@ -549,15 +550,12 @@ impl Apps {
             .map_err(|error| process::os_error(&error, &log_path))?;
         let mut command = Command::new(program);
         command
-            .args(args)
-            .env_clear()
-            .envs(vars)
             // An inherited stdin would be the MCP server's JSON-RPC transport, and a program
             // that reads it steals requests.
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)
             .stderr(log);
-        let child = self.registry.spawn(&mut command)?;
+        let child = self.registry.spawn_exec(&mut command, exec)?;
         let app = App { pid: child.pid(), command: argv.join(" "), log_path };
         let launched = LaunchedApp { app: app.clone(), child };
         // The kernel may reuse the pid of an app that was reaped; the pid names the newer one.

@@ -10,11 +10,19 @@
 //! ```
 
 use std::io::{self, BufRead, IsTerminal, Write};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, mpsc};
 use std::thread;
 use std::time::Duration;
 
 use regex::Regex;
+use rustix::termios::{OptionalActions, tcgetattr, tcsetattr};
+use rustyline::completion::Completer;
+use rustyline::error::ReadlineError;
+use rustyline::highlight::Highlighter;
+use rustyline::hint::Hinter;
+use rustyline::history::DefaultHistory;
+use rustyline::validate::Validator;
+use rustyline::{CompletionType, Config, Context, Editor, Helper};
 use serde_json::{Map, Value};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
@@ -34,7 +42,14 @@ const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Run the REPL until `quit`, end of input or a signal; returns the exit code.
 pub fn run(live: bool) -> i32 {
+    let interactive = io::stdin().is_terminal();
+    // Without a terminal on both sides there is nothing to edit on.
+    // The editor sets a handler for SIGINT, so it comes before the handlers of this program.
+    let editor = if interactive && io::stdout().is_terminal() { editor() } else { None };
+    let cooked = editor.is_some().then(|| tcgetattr(io::stdin()).ok()).flatten();
+
     let (signal_sender, signals) = unbounded_channel();
+    let interrupt = signal_sender.clone();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build();
     let (mut received, runtime) = match (Signals::new([SIGTERM, SIGHUP, SIGINT]), runtime) {
         (Ok(received), Ok(runtime)) => (received, runtime),
@@ -51,23 +66,48 @@ pub fn run(live: bool) -> i32 {
         }
     });
 
+    let prompt = if live { "agent-kwin[live]> " } else { "agent-kwin> " };
+
     // Reading blocks, and a signal must end the program even then: a thread of its own reads,
-    // one line ahead at most.
+    // one line ahead at most. An editor prints the prompt itself, so it waits for its turn.
     let (line_sender, lines) = channel(1);
-    thread::spawn(move || {
-        let mut stdin = io::stdin().lock();
-        let mut line = Vec::new();
-        while stdin.read_until(b'\n', &mut line).is_ok_and(|length| length > 0) {
-            if line_sender.blocking_send(String::from_utf8_lossy(&line).into_owned()).is_err() {
-                break;
+    let (turn, turns) = mpsc::channel::<()>();
+    let turn = editor.is_some().then_some(turn);
+    thread::spawn(move || match editor {
+        Some(mut editor) => {
+            while turns.recv().is_ok() {
+                match editor.readline(prompt) {
+                    Ok(line) => {
+                        let _ = editor.add_history_entry(line.as_str());
+                        if line_sender.blocking_send(line).is_err() {
+                            break;
+                        }
+                    }
+                    // The editor reads Ctrl-C as a key. The sender stays, so that the closed
+                    // channel does not read as the end of input.
+                    Err(ReadlineError::Interrupted | ReadlineError::Signal(_)) => {
+                        let _ = interrupt.send(());
+                    }
+                    Err(_) => break,
+                }
             }
-            line.clear();
+        }
+        None => {
+            let mut stdin = io::stdin().lock();
+            let mut line = Vec::new();
+            while stdin.read_until(b'\n', &mut line).is_ok_and(|length| length > 0) {
+                if line_sender.blocking_send(String::from_utf8_lossy(&line).into_owned()).is_err() {
+                    break;
+                }
+                line.clear();
+            }
         }
     });
 
     let engine = EngineThread::spawn(0);
-    let mut shell = Shell { engine: &engine, lines, signals, last: String::new() };
-    runtime.block_on(shell.run(live, io::stdin().is_terminal()));
+    let mut shell =
+        Shell { engine: &engine, lines, signals, turn, cooked, prompt, last: String::new() };
+    runtime.block_on(shell.run(live, interactive));
     // Also terminates what the session does not know about, such as an application whose
     // launch was interrupted.
     for warning in engine.shutdown().leftovers {
@@ -80,24 +120,27 @@ struct Shell<'a> {
     engine: &'a EngineThread,
     lines: Receiver<String>,
     signals: UnboundedReceiver<()>,
+    /// Asks the editor for the next line; `None` without an editor.
+    turn: Option<mpsc::Sender<()>>,
+    /// The terminal's mode from before the editor, which a signal can interrupt in raw mode.
+    cooked: Option<rustix::termios::Termios>,
+    prompt: &'static str,
     /// The previous command; an empty line repeats it.
     last: String,
 }
 
 impl Shell<'_> {
     async fn run(&mut self, live: bool, interactive: bool) {
-        let (mode, prompt) = if live {
-            (" (live session mode)", "agent-kwin[live]> ")
-        } else {
-            ("", "agent-kwin> ")
-        };
         if interactive {
+            let mode = if live { " (live session mode)" } else { "" };
             say(&format!("agent-kwin CLI{mode}. Type 'help' for commands, 'quit' to exit."));
         }
         loop {
-            if interactive {
+            if let Some(turn) = &self.turn {
+                let _ = turn.send(());
+            } else if interactive {
                 let mut stdout = io::stdout();
-                let _ = write!(stdout, "{prompt}").and_then(|()| stdout.flush());
+                let _ = write!(stdout, "{}", self.prompt).and_then(|()| stdout.flush());
             }
             let line = tokio::select! {
                 biased;
@@ -132,10 +175,58 @@ impl Shell<'_> {
     async fn interrupted(&self, limit: Option<Duration>) {
         // A gesture in flight ends now and releases what it pressed.
         abort_waits();
+        if let Some(cooked) = &self.cooked {
+            let _ = tcsetattr(io::stdin(), OptionalActions::Now, cooked);
+        }
         say("\nInterrupted.");
         clean_up(self.engine, limit).await;
     }
 }
+
+fn editor() -> Option<Editor<Commands, DefaultHistory>> {
+    let config = Config::builder().completion_type(CompletionType::List).build();
+    let mut editor = Editor::with_config(config).ok()?;
+    editor.set_helper(Some(Commands));
+    Some(editor)
+}
+
+/// Completes the command names, also as the topic of `help`.
+struct Commands;
+
+impl Completer for Commands {
+    type Candidate = String;
+
+    fn complete(
+        &self,
+        line: &str,
+        pos: usize,
+        _: &Context<'_>,
+    ) -> rustyline::Result<(usize, Vec<String>)> {
+        let typed = &line[..pos];
+        let start = typed.rfind(|c: char| c.is_whitespace() || c == '?').map_or(0, |at| at + 1);
+        let names = match typed[..start].trim() {
+            "" | "help" | "?" => {
+                let tools = schema::tools().iter().map(|tool| tool.name.as_str());
+                let mut names: Vec<String> = tools
+                    .chain(["help", "quit", "exit"])
+                    .filter(|name| name.starts_with(&typed[start..]))
+                    .map(str::to_owned)
+                    .collect();
+                names.sort();
+                names
+            }
+            _ => Vec::new(),
+        };
+        Ok((start, names))
+    }
+}
+
+impl Highlighter for Commands {}
+impl Hinter for Commands {
+    type Hint = String;
+}
+impl Validator for Commands {}
+impl Helper for Commands {}
 
 /// Stop a running session. The caller no longer listens to signals, so none cuts this short.
 /// `limit` bounds the wait for a command that still holds the engine; past it the session is

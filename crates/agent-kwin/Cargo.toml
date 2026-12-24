@@ -43,6 +43,8 @@ regex = "1"
 reis = "0.7"
 rmcp = { version = "3.17", features = ["server", "transport-io", "elicitation"] }
 rustix = { version = "1.1", features = ["event", "fs", "mm", "net", "pipe", "process", "stdio", "termios", "thread", "time"] }
+# buffer-redux keeps what was typed ahead for the next line.
+rustyline = { version = "17", default-features = false, features = ["buffer-redux"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 signal-hook = "0.4"

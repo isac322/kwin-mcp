@@ -1,15 +1,24 @@
-"""A shutdown signal ends ``agent-kwin repl`` although its input stays open."""
+"""``agent-kwin repl``: its end on a shutdown signal, and line editing on a terminal."""
 
 from __future__ import annotations
 
+import os
+import pty
+import select
 import signal
 import subprocess
+import termios
+import time
+from typing import TYPE_CHECKING
 
 import pytest
 
 from driver._binary import BINARY
 
 from ._server import NO_DESKTOP_ENV
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 @pytest.mark.qa("QA-CLI-005")
@@ -34,3 +43,83 @@ def test_a_shutdown_signal_ends_the_repl(signum: signal.Signals) -> None:
             assert "Interrupted." in repl.stdout.read()
         finally:
             repl.kill()
+
+
+class Terminal:
+    """``agent-kwin repl`` on a terminal of its own."""
+
+    def __init__(self) -> None:
+        self._master, slave = pty.openpty()
+        self.mode = termios.tcgetattr(slave)
+        self.slave = slave
+        self.process = subprocess.Popen(
+            [BINARY, "repl"],
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            env={**NO_DESKTOP_ENV, "TERM": "xterm"},
+        )
+        self.read_until("agent-kwin> ")
+
+    def type(self, keys: str) -> None:
+        os.write(self._master, keys.encode())
+
+    def read_until(self, text: str) -> str:
+        output = b""
+        deadline = time.monotonic() + 10
+        while text.encode() not in output:
+            ready, _, _ = select.select([self._master], [], [], deadline - time.monotonic())
+            assert ready, f"no {text!r} in {output!r}"
+            output += os.read(self._master, 4096)
+        return output.decode()
+
+    def close(self) -> None:
+        self.process.kill()
+        self.process.wait()
+        os.close(self._master)
+        os.close(self.slave)
+
+
+@pytest.fixture
+def terminal() -> Iterator[Terminal]:
+    terminal = Terminal()
+    yield terminal
+    terminal.close()
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [
+        pytest.param("session_i\t\r", id="tab-completes"),
+        pytest.param("ession_info\x1b[Hs\r", id="home-moves-the-cursor"),
+        pytest.param("nope\r\x1b[A\x01\x0bsession_info\r", id="history-then-edit"),
+    ],
+)
+def test_the_prompt_edits_and_completes(terminal: Terminal, keys: str) -> None:
+    terminal.type(keys)
+    terminal.read_until("No session running.")
+
+
+def test_the_prompt_recalls_history(terminal: Terminal) -> None:
+    terminal.type("session_info\r")
+    terminal.read_until("No session running.")
+    terminal.read_until("agent-kwin> ")
+    terminal.type("\x1b[A\r")
+    terminal.read_until("No session running.")
+
+
+def test_help_completes_its_topic(terminal: Terminal) -> None:
+    terminal.type("help touch_p\t\r")
+    terminal.read_until("start_distance")
+
+
+@pytest.mark.parametrize("stop", ["\x03", signal.SIGTERM, signal.SIGINT, "\x04"])
+def test_the_editor_leaves_the_terminal_as_it_was(
+    terminal: Terminal, stop: str | signal.Signals
+) -> None:
+    if isinstance(stop, str):
+        terminal.type(stop)
+    else:
+        terminal.process.send_signal(stop)
+    assert terminal.process.wait(timeout=10) == 0
+    assert termios.tcgetattr(terminal.slave) == terminal.mode

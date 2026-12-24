@@ -96,7 +96,7 @@ These changes are intentional. Each one keeps the capability; only the call shap
 24. **Held input survives an EIS device replacement.** When KWin replaces its EIS pointer or keyboard device (an output or keyboard-layout change) while kwin-mcp holds a button or key, the app never receives a release for it, so it stays held and the next result warns `KWin replaced the EIS <role> device: held <controls> stays pressed`. A held button keeps dragging; for a held key KWin resets its modifier state, so the warning adds that new keys no longer see it as a modifier. Reporting sends no input, so `session_info` stays read-only. The release from `pointer_hold`/`keyboard_hold(phase="release")`, `session_stop` or server exit goes through the replacement device and reaches the app on KWin 6.3.6 and 6.7.5 alike.
 25. **A window selector matches all its fields.** 0.12's `window_id` took precedence over `app_name`; `window={id, app_id}` selects a window only if both match.
 26. **`|` separates action names.** `element_act(action="Press|click")` tries one name after the other, so an action whose own name contains `|` cannot be named. An empty `modifiers` text means none, and so does an empty field of a window selector.
-27. **Small results changed.** A `dbus_call` without a reply value prints `(no reply)` instead of an empty text. `keyboard_type(method="unicode")` with an empty text succeeds and sends nothing instead of failing after Ctrl+V. `true` and `false` are no longer accepted as numbers.
+27. **Small results changed.** A `dbus_call` without a reply value prints `(no reply)` instead of an empty text. `keyboard_type(method="unicode")` with an empty text succeeds and sends nothing instead of failing after Ctrl+V. `true` and `false` are no longer accepted as numbers. `pointer_scroll(delta=0)` still moves the pointer.
 
 ### Fixed
 
@@ -127,6 +127,7 @@ These changes are intentional. Each one keeps the capability; only the call shap
 - A button or key that a gesture such as `pointer_drag` presses is released in the app even if an output or keyboard layout changes during the gesture. The app used to get the release only with the next click. (#205)
 - Apps of a session start when the server inherited `WAYLAND_SOCKET`. They got the variable too, and it wins over `WAYLAND_DISPLAY`. (#188)
 - `session_start` works when `XDG_RUNTIME_DIR` is unset: the whole session uses `/run/user/UID`. If that does not exist either, the error says so. (#189)
+- An `element_query` wait that the client cancels ends at once. It used to block the next call until its timeout. (#213)
 - `app_log` reads only the end of the log for `last_n_lines`. With `last_n_lines=0`, a log over 10 MB is cut to its end, and the text says how many bytes are left out. It used to read all of it, and a large log could use up the memory. (#203)
 
 ### Security

@@ -52,6 +52,8 @@ use crate::session::{Session, SessionConfig, SessionEnv, Stopped, accessibility_
 use crate::wayland_globals;
 
 pub const SESSION_RUNNING_TEXT: &str = "Session already running.\nCall session_stop first.";
+/// How long a compositor may take to answer before it counts as busy, not as gone.
+const COMPOSITOR_ANSWER: Duration = Duration::from_secs(2);
 pub const NO_SESSION_TEXT: &str = "No session running.\n\
      Call session_start (virtual) or session_connect (live desktop).";
 pub const NO_INPUT_TEXT: &str = "No input backend (KWin EIS unavailable); \
@@ -201,8 +203,16 @@ impl Engine {
             .ok_or_else(|| Error::runtime(NO_SESSION_TEXT))
     }
 
+    /// Whether the current session keeps a new one from starting. A virtual one whose compositor
+    /// is gone does not, although its supervisor may still be shutting the rest down.
+    pub fn blocks_start(&mut self) -> bool {
+        let Ok(session) = self.require_session() else { return false };
+        session.kind() == SessionKind::Live
+            || !clipboard::compositor_is_gone(&session.env(), COMPOSITOR_ANSWER)
+    }
+
     fn require_no_session(&mut self) -> Result<()> {
-        if self.require_session().is_ok() {
+        if self.blocks_start() {
             return Err(Error::runtime(SESSION_RUNNING_TEXT));
         }
         Ok(())

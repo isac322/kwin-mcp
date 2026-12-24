@@ -646,8 +646,8 @@ fn answer(
 ) -> Outcome {
     let starts = starts_session(&request.tool);
     let had_session = lock(activity).session.is_some();
-    let over = had_session && !engine.is_running();
-    let reply = if abandoned.load(Ordering::SeqCst) || (starts && over) {
+    let over = starts && had_session && !engine.blocks_start();
+    let reply = if abandoned.load(Ordering::SeqCst) || over {
         // A second session belongs in a new daemon, with the environment of its own caller.
         None
     } else {
@@ -663,7 +663,7 @@ fn answer(
     }
     // Another command can arrive before the one that starts the session. It must not end the
     // daemon under it.
-    let ended = !running && (starts || had_session);
+    let ended = over || (!running && (starts || had_session));
     Outcome { reply, ended }
 }
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shlex
@@ -114,6 +115,44 @@ def test_the_session_daemon_removes_a_locked_home(ending: str, outside: Path) ->
     finally:
         _cli("session", "stop")
     _assert_untouched(outside)
+
+
+def test_a_start_replaces_a_session_whose_compositor_crashed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CALLER", "first")
+    first = _cli("session", "start")
+    daemon = _daemon_pid()
+    supervisor = next(pid for pid in _children(daemon) if b"__supervisor" in _argv(pid))
+    kwin = next(pid for pid in _children(supervisor) if b"kwin_wayland" in _argv(pid)[0])
+    # Stopped, the supervisor cannot end: the state right after a crash, for as long as needed.
+    os.kill(supervisor, signal.SIGSTOP)
+    try:
+        monkeypatch.setenv("CALLER", "second")
+        # No wait: the socket of the killed compositor still takes connections for a moment.
+        os.kill(kwin, signal.SIGKILL)
+        second = _cli("session", "start")
+        assert second["wayland_socket"] != first["wayland_socket"]
+        caller = tmp_path / "caller"
+        _cli("app", "launch", f"sh -c 'echo $CALLER > {caller}'")
+        assert _wait_until(lambda: caller.exists() and caller.read_text() == "second\n", 10)
+        # The end of the first daemon does not take the second one's socket along.
+        assert _wait_until(lambda: not _is_live(daemon), SERVER_EXIT_TIMEOUT_SECONDS)
+        session = _cli("session", "info")["session"]
+        assert session["wayland_socket"] == second["wayland_socket"]
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(supervisor, signal.SIGCONT)
+        _cli("session", "stop")
+
+
+def _children(parent: int) -> list[int]:
+    listing = Path(f"/proc/{parent}/task").glob("*/children")
+    return [int(pid) for path in listing for pid in path.read_text().split()]
+
+
+def _argv(pid: int) -> list[bytes]:
+    return Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
 
 
 def _daemon_pid() -> int:

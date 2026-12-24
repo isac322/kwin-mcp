@@ -238,6 +238,21 @@ pub(crate) fn roundtrip<S: 'static>(
     Ok(true)
 }
 
+/// Whether the compositor of `env` has died; one that does not answer within `limit` has not.
+///
+/// Connecting alone does not tell: the socket of a killed compositor takes connections until the
+/// last of its threads has ended.
+pub(crate) fn compositor_is_gone(env: &SessionEnv, limit: Duration) -> bool {
+    use io::ErrorKind::{ConnectionRefused, NotFound};
+    match connect(env) {
+        Ok(conn) => {
+            let mut queue = conn.new_event_queue::<()>();
+            roundtrip(&conn, &mut queue, &mut (), Some(Instant::now() + limit)).is_err()
+        }
+        Err(error) => matches!(error.kind(), ConnectionRefused | NotFound),
+    }
+}
+
 /// Whether `fd` became ready before `deadline`.
 fn wait_ready(fd: BorrowedFd<'_>, flags: PollFlags, deadline: Instant) -> bool {
     loop {
@@ -1985,6 +2000,29 @@ mod tests {
             });
         }
         Ok(seen)
+    }
+
+    #[test]
+    fn only_a_dead_compositor_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("wayland-test");
+        let vars = [
+            ("XDG_RUNTIME_DIR", dir.path().as_os_str()),
+            ("WAYLAND_DISPLAY", "wayland-test".as_ref()),
+        ];
+        let env = SessionEnv::new(vars.map(|(name, value)| (name.into(), value.into())).into());
+        assert!(compositor_is_gone(&env, Duration::ZERO), "no socket");
+
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        assert!(!compositor_is_gone(&env, Duration::from_millis(50)), "busy");
+
+        let dying = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(listener);
+        });
+        assert!(compositor_is_gone(&env, Duration::from_secs(60)), "accepts, then dies");
+        dying.join().unwrap();
+        assert!(compositor_is_gone(&env, Duration::ZERO), "refuses");
     }
 
     #[test]

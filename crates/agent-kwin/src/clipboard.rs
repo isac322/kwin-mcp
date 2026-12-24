@@ -736,7 +736,8 @@ fn own_command(subcommand: &str, env: &SessionEnv) -> Command {
 
 /// Collect the exit status of a child that ends on its own terms, whenever that is.
 fn reap_later(mut child: Child) {
-    thread::spawn(move || child.wait());
+    // Without a thread it stays a zombie until this process ends.
+    let _ = thread::Builder::new().spawn(move || child.wait());
 }
 
 /// Own the session clipboard with `text`. The owner is a process that outlives this one and

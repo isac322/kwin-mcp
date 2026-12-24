@@ -412,13 +412,13 @@ pub fn main(args: &[String]) -> i32 {
 fn serve(session: &str) -> io::Result<i32> {
     let (sender, signals) = unbounded_channel();
     let mut received = Signals::new([SIGTERM, SIGHUP, SIGINT])?;
-    thread::spawn(move || {
+    thread::Builder::new().spawn(move || {
         for signal in received.forever() {
             if sender.send(signal).is_err() {
                 break;
             }
         }
-    });
+    })?;
 
     // A session of its own: no controlling terminal, so neither Ctrl-C nor closing the
     // caller's terminal reaches the daemon.
@@ -430,7 +430,7 @@ fn serve(session: &str) -> io::Result<i32> {
 
     let paths = Paths::new(session);
     let daemon = Arc::new(Daemon {
-        engine: EngineThread::spawn(0),
+        engine: EngineThread::spawn(0)?,
         socket: file_id(&paths.socket),
         paths,
         activity: Arc::new(Mutex::new(Activity::new())),

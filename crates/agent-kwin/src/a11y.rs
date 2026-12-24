@@ -418,6 +418,7 @@ impl Accessibility {
                     () = aborted() => {
                         return Err("agent-kwin is shutting down; the wait stopped".to_owned());
                     }
+                    () = progress::cancelled() => return Err("Request cancelled".to_owned()),
                 };
                 Ok((walk.reading(refs, locator), satisfied, elapsed))
             },
@@ -1338,7 +1339,8 @@ impl Worker {
         // The KWin client blocks on a runtime of its own, which this thread's runtime forbids.
         let (sender, receiver) = oneshot::channel();
         let (windows, address) = (self.windows.clone(), self.session_bus.clone());
-        std::thread::spawn(move || {
+        // Without a thread the sender is dropped, which reads as no answer.
+        let _ = std::thread::Builder::new().spawn(move || {
             // Nobody listens any more when the query outlived its timeout.
             let _ = sender.send(windows(&address));
         });

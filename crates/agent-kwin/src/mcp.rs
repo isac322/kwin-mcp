@@ -9,6 +9,7 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::mem;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::process::exit;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, mpsc as sync_mpsc};
 use std::thread;
@@ -224,6 +225,8 @@ const ICON_SVG: &str = concat!(
     "</svg>"
 );
 
+/// The code of the MCP SDKs.
+const CONNECTION_CLOSED: ErrorCode = ErrorCode(-32000);
 const SHUTDOWN_TEXT: &str = "Server is shutting down; tool not executed.";
 const PANIC_TEXT: &str = "Internal error; the call may have had an effect.\n\
                           Check the UI before retrying. The server's stderr has the details.";
@@ -332,20 +335,17 @@ pub struct EngineThread {
 
 impl EngineThread {
     /// Start the thread; `max_edge` is the default screenshot limit (0 = none).
-    pub fn spawn(max_edge: i64) -> Self {
+    pub fn spawn(max_edge: i64) -> io::Result<Self> {
         let (jobs, queue) = sync_mpsc::channel::<Job>();
-        thread::Builder::new()
-            .name("agent-kwin-tool".to_owned())
-            .spawn(move || {
-                let mut engine =
-                    Engine::new(max_edge).expect("the screenshot limit is validated by the caller");
-                for job in queue {
-                    // The panic hook has already reported it; the caller sees its reply dropped.
-                    let _ = catch_unwind(AssertUnwindSafe(|| job(&mut engine)));
-                }
-            })
-            .expect("the engine thread cannot start");
-        Self { jobs, stopping: Arc::default(), outcome: Mutex::default() }
+        thread::Builder::new().name("agent-kwin-tool".to_owned()).spawn(move || {
+            let mut engine =
+                Engine::new(max_edge).expect("the screenshot limit is validated by the caller");
+            for job in queue {
+                // The panic hook has already reported it; the caller sees its reply dropped.
+                let _ = catch_unwind(AssertUnwindSafe(|| job(&mut engine)));
+            }
+        })?;
+        Ok(Self { jobs, stopping: Arc::default(), outcome: Mutex::default() })
     }
 
     /// Queue `work` now. Dropping the future does not cancel it; work still queued when
@@ -611,12 +611,12 @@ impl Server {
         context: &RequestContext<RoleServer>,
         work: impl Future<Output = Result<T, ErrorData>> + Send,
     ) -> Result<T, ErrorData> {
-        let reason = tokio::select! {
+        let (code, reason) = tokio::select! {
             result = work => return result,
-            () = context.ct.cancelled() => "Request cancelled",
-            () = self.hang_up() => "Connection closed",
+            () = context.ct.cancelled() => (ErrorCode::INTERNAL_ERROR, "Request cancelled"),
+            () = self.hang_up() => (CONNECTION_CLOSED, "Connection closed"),
         };
-        Err(ErrorData::internal_error(reason, None))
+        Err(ErrorData::new(code, reason, None))
     }
 
     /// Run `work` on the engine thread, unless its request was abandoned while it was queued.
@@ -632,7 +632,7 @@ impl Server {
                 if cancelled.is_cancelled() || *hung_up.borrow() {
                     return Err(Error::Aborted("Request cancelled".to_owned()));
                 }
-                work(engine)
+                progress::cancellable(cancelled, || work(engine))
             })
             .await
             .unwrap_or_else(|stopped| Err(Error::Runtime(stopped.to_string())))
@@ -1239,7 +1239,13 @@ pub fn main(args: &[String]) -> ! {
 /// Serve MCP on stdin and stdout until the client hangs up (exit 0), a SIGTERM, SIGHUP or SIGINT
 /// arrives (exit 128 + signal) or the transport fails (exit 1).
 pub fn serve(flags: ServerFlags) -> ! {
-    let engine = Arc::new(EngineThread::spawn(flags.screenshot_max_edge));
+    let engine = match EngineThread::spawn(flags.screenshot_max_edge) {
+        Ok(engine) => Arc::new(engine),
+        Err(error) => {
+            eprintln!("agent-kwin: cannot start: {error}");
+            exit(1);
+        }
+    };
     let served = exit_on_signal(Arc::clone(&engine))
         .map_err(|error| error.to_string())
         .and_then(|()| serve_stdio(flags, Arc::clone(&engine)));
@@ -1506,7 +1512,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_panic_is_not_reported_as_a_shutdown() {
-        let engine = EngineThread::spawn(0);
+        let engine = EngineThread::spawn(0).unwrap();
         let failed = engine.run(|_| -> () { panic!("a test") }).await.unwrap_err();
         assert!(failed.to_string().starts_with("Internal error; "), "{failed}");
         assert_eq!(engine.run(|_| 1).await, Ok(1));
@@ -1516,7 +1522,7 @@ mod tests {
 
     #[test]
     fn queued_work_runs_in_order_on_the_engine_thread() {
-        let engine = EngineThread::spawn(0);
+        let engine = EngineThread::spawn(0).unwrap();
         let ran = Arc::new(Mutex::new(Vec::new()));
         let queued: Vec<_> = (0..3)
             .map(|index| {
@@ -1588,7 +1594,7 @@ mod tests {
 
     #[tokio::test]
     async fn once_shutdown_began_window_close_asks_nobody() {
-        let engine = EngineThread::spawn(0);
+        let engine = EngineThread::spawn(0).unwrap();
         engine.stopping.store(true, Ordering::SeqCst);
         let (server, _hang_up) = server(engine);
         let mut client = Client::connect(server).await;
@@ -1636,7 +1642,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_question_waits_for_the_user_without_a_timeout() {
-        let (server, _hang_up) = server(EngineThread::spawn(0));
+        let (server, _hang_up) = server(EngineThread::spawn(0).unwrap());
         let mut client = Client::connect(Asking(server)).await;
 
         client.call_window_close().await;

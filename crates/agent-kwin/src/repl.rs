@@ -43,6 +43,16 @@ const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Run the REPL until `quit`, end of input or a signal; returns the exit code.
 pub fn run(live: bool) -> i32 {
+    serve(live).map_or_else(
+        |error| {
+            eprintln!("Error: {error}");
+            1
+        },
+        |()| 0,
+    )
+}
+
+fn serve(live: bool) -> io::Result<()> {
     let interactive = io::stdin().is_terminal();
     // Without a terminal on both sides there is nothing to edit on, and without its type nothing
     // says that it understands escape codes.
@@ -54,20 +64,15 @@ pub fn run(live: bool) -> i32 {
     let (signal_sender, signals) = unbounded_channel();
     let interrupt = signal_sender.clone();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build();
-    let (mut received, runtime) = match (Signals::new([SIGTERM, SIGHUP, SIGINT]), runtime) {
-        (Ok(received), Ok(runtime)) => (received, runtime),
-        (Err(error), _) | (_, Err(error)) => {
-            eprintln!("Error: {error}");
-            return 1;
-        }
-    };
-    thread::spawn(move || {
+    let runtime = runtime?;
+    let mut received = Signals::new([SIGTERM, SIGHUP, SIGINT])?;
+    thread::Builder::new().spawn(move || {
         for _ in received.forever() {
             if signal_sender.send(()).is_err() {
                 break;
             }
         }
-    });
+    })?;
 
     let prompt = if live { "agent-kwin[live]> " } else { "agent-kwin> " };
 
@@ -76,7 +81,7 @@ pub fn run(live: bool) -> i32 {
     let (line_sender, lines) = channel(1);
     let (turn, turns) = mpsc::channel::<()>();
     let turn = editor.is_some().then_some(turn);
-    thread::spawn(move || match editor {
+    thread::Builder::new().spawn(move || match editor {
         Some(mut editor) => {
             while turns.recv().is_ok() {
                 match editor.readline(prompt) {
@@ -105,9 +110,9 @@ pub fn run(live: bool) -> i32 {
                 line.clear();
             }
         }
-    });
+    })?;
 
-    let engine = EngineThread::spawn(0);
+    let engine = EngineThread::spawn(0)?;
     let mut shell =
         Shell { engine: &engine, lines, signals, turn, cooked, prompt, last: String::new() };
     runtime.block_on(shell.run(live, interactive));
@@ -116,7 +121,7 @@ pub fn run(live: bool) -> i32 {
     for warning in engine.shutdown().leftovers {
         let _ = writeln!(io::stderr(), "Warning: {warning}");
     }
-    0
+    Ok(())
 }
 
 struct Shell<'a> {

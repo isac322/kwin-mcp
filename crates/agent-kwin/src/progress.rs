@@ -1,6 +1,9 @@
-//! Progress reports of the tool call running on this thread; no-ops outside a [`scope`].
+//! Progress reports of the tool call running on this thread; no-ops outside a [`scope`]. Also
+//! whether its client still waits for it.
 
 use std::cell::RefCell;
+
+use tokio_util::sync::CancellationToken;
 
 pub type ReportFn = Box<dyn FnMut(f64, Option<f64>, Option<&str>) + Send>;
 
@@ -15,6 +18,7 @@ struct Scope {
 
 thread_local! {
     static SCOPE: RefCell<Option<Scope>> = const { RefCell::new(None) };
+    static CANCEL: RefCell<Option<CancellationToken>> = const { RefCell::new(None) };
 }
 
 struct Reset;
@@ -37,6 +41,27 @@ pub fn scope<T>(report: ReportFn, body: impl FnOnce() -> T) -> T {
     });
     let _reset = Reset;
     body()
+}
+
+/// Run `body`, whose client can give it up through `token`.
+pub fn cancellable<T>(token: CancellationToken, body: impl FnOnce() -> T) -> T {
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            CANCEL.set(None);
+        }
+    }
+    CANCEL.set(Some(token));
+    let _clear = Clear;
+    body()
+}
+
+/// Completes once the client gave up the call that runs on this thread.
+pub async fn cancelled() {
+    match CANCEL.with_borrow(Clone::clone) {
+        Some(token) => token.cancelled_owned().await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Emit progress. A `progress` that does not exceed the previous one starts a new phase,

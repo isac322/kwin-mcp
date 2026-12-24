@@ -140,12 +140,12 @@ fn supervise(options: &Options) -> io::Result<i32> {
     let child_exited = Arc::new(Notify::new());
     let mut signals = Signals::new([SIGTERM, SIGINT, SIGHUP, SIGCHLD])?;
     let (on_stop, on_child) = (Arc::clone(&stop), Arc::clone(&child_exited));
-    thread::spawn(move || {
+    thread::Builder::new().spawn(move || {
         for signal in signals.forever() {
             let wake = if signal == SIGCHLD { &on_child } else { &on_stop };
             wake.notify_one();
         }
-    });
+    })?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     Ok(runtime.block_on(async {
         let mut children = Children::default();

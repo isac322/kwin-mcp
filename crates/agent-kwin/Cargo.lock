@@ -29,6 +29,7 @@ dependencies = [
  "signal-hook",
  "tempfile",
  "tokio",
+ "tokio-util",
  "unicode-normalization",
  "unicode-properties",
  "wayland-client",

@@ -637,7 +637,7 @@ async def test_client_cancellation_leaves_server_healthy() -> None:
                     "method": "tools/call",
                     "params": {
                         "name": "element_query",
-                        "arguments": {"locator": NEVER, "wait": {"timeout_ms": 3000}},
+                        "arguments": {"locator": NEVER, "wait": {"timeout_ms": 30000}},
                         "_meta": {"progressToken": "cancelled-wait"},
                     },
                 }
@@ -665,9 +665,8 @@ async def test_client_cancellation_leaves_server_healthy() -> None:
             assert "error" not in info, info
             assert info["result"]["isError"] is False, info
             assert info["result"]["structuredContent"]["session"] is not None, info
-            # session_info ran on the tool thread after the wait body finished.
-            assert answered - submitted >= 3.0 * 0.9, answered - submitted
-            assert answered - submitted <= 3 * 3.0, answered - submitted
+            # The cancelled wait does not hold the tool thread until its timeout.
+            assert answered - submitted < 10.0, answered - submitted
 
             # Anything still in flight arrives within a second; nothing more may.
             with anyio.move_on_after(1.0):

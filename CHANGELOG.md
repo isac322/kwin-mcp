@@ -112,6 +112,7 @@ These changes are intentional. Each one keeps the capability; only the call shap
 - `element_query` and strict `element_act` find an application again after the accessibility registry dropped it for not answering (seen with at-spi2-core 2.60 after about 40 s).
 - A strict `element_act` is refused when a part of an application cannot be read. It used to take the unreadable part for empty and could act on one of several matches.
 - `element_query` finds applications again after the desktop's accessibility bus restarted during a session.
+- `element_act` refuses a strict locator that names no element (`{}` or only `app`), as 0.12 refused an empty query. (#197)
 - An application that stops answering costs an `element_query` one call timeout (0.8 s) instead of up to 30 s, and no longer invalidates every ref. A wait is not held up beyond its `timeout_ms` by an application that is silent from its start.
 - `keyboard_type(method="keys")`, `keyboard_press` and `keyboard_hold` press the right keys on a live desktop (`session_connect`) whose keyboard layout is not US. They sent the keys of the US layout and reported success, so `/` arrived as `-` on a Spanish layout and `ctrl+a` as `ctrl+q` on a French one. The active layout is read at each call, and `keyboard_type` stops with an error that says how much was typed if the layout changes meanwhile. A client without `libxkbcommon` gets an error that names the package to install. (#165)
 - `keyboard_hold(phase="release")` releases the keys that were pressed even if the keyboard layout changed since. (#165)

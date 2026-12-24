@@ -574,3 +574,21 @@ def test_element_act_fallback_reports_the_invoked_action(
         assert f"action: {chosen}" in result.render() or f"action '{chosen}'" in result.render()
     assert dispatched == [chosen]
     assert fake_engine.atspi.calls[-1].kwargs["action_name"] == ["Press", "click"]
+
+
+def test_strict_element_act_requires_query_role_or_states() -> None:
+    """A strict target must name an element; app, blank, or empty locators are refused."""
+    for locator in [
+        Locator(),
+        Locator(app="kcalc"),
+        Locator(query="", role="", states=[], app="kcalc"),
+    ]:
+        with pytest.raises(ValidationError, match="requires query, role or states"):
+            StrictAddr(strict=locator)
+
+    assert StrictAddr(strict=Locator(query="Seven")).strict.query == "Seven"
+    assert StrictAddr(strict=Locator(app="kcalc", role="button")).strict.role == "button"
+    assert StrictAddr(strict=Locator(app="kcalc", states=["enabled"])).strict.states == ["enabled"]
+    # element_query still accepts the app-only and empty locators.
+    assert Locator(app="kcalc").app == "kcalc"
+    assert Locator().is_empty()

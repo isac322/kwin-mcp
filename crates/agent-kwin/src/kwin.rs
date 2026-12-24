@@ -28,7 +28,9 @@ const SINK_PATH: &str = "/geometry";
 
 /// Bound of one whole query.
 const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
-/// Part of [`QUERY_TIMEOUT`] kept back so that a script is unloaded even when KWin hangs.
+/// Bound of an output query. Shorter, because a screenshot makes several of them.
+const OUTPUTS_TIMEOUT: Duration = Duration::from_secs(15);
+/// Part of a query's bound kept back so that a script is unloaded even when KWin hangs.
 const UNLOAD_RESERVE: Duration = Duration::from_secs(5);
 /// How long a started script may take to report.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -650,16 +652,21 @@ impl KWin {
 
     /// Every output's logical geometry and scale.
     pub fn outputs(&self) -> Result<Outputs> {
-        decode(&self.run_script(OUTPUTS_SCRIPT)?, "a malformed output list", |_| true)
+        let reply = self.run_script_within(OUTPUTS_SCRIPT, OUTPUTS_TIMEOUT)?;
+        decode(&reply, "a malformed output list", |_| true)
     }
 
     /// Run a KWin script and return the payload it reports back over D-Bus.
     ///
     /// `{sink}` and `{path}` in the source are replaced with the reply endpoint.
     fn run_script(&self, source: &str) -> Result<String> {
-        let deadline = Instant::now() + QUERY_TIMEOUT;
-        let bus = Bus::connect(&self.dbus_address, QUERY_TIMEOUT - UNLOAD_RESERVE)
-            .map_err(query_error)?;
+        self.run_script_within(source, QUERY_TIMEOUT)
+    }
+
+    fn run_script_within(&self, source: &str, limit: Duration) -> Result<String> {
+        let query_error = |error| query_error(error, limit);
+        let deadline = Instant::now() + limit;
+        let bus = Bus::connect(&self.dbus_address, limit - UNLOAD_RESERVE).map_err(query_error)?;
         let unique_name = bus
             .connection()
             .unique_name()
@@ -750,10 +757,10 @@ async fn receive_report(
     Err(BusError::Local("the D-Bus connection closed before KWin answered the script".to_owned()))
 }
 
-fn query_error(error: BusError) -> Error {
+fn query_error(error: BusError, limit: Duration) -> Error {
     match error {
         BusError::Timeout(_) => {
-            Error::Runtime(format!("KWin query timed out after {}s", QUERY_TIMEOUT.as_secs()))
+            Error::Runtime(format!("KWin query timed out after {}s", limit.as_secs()))
         }
         other => Error::Runtime(other.to_string()),
     }

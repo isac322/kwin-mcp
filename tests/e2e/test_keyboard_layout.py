@@ -48,12 +48,17 @@ _X = 8
 
 @contextmanager
 def _desktop(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, layouts: str, variants: str = ""
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    layouts: str,
+    variants: str = "",
+    options: str = "",
 ) -> Iterator[LiveKWin]:
     config = tmp_path / "desktop-config"
     config.mkdir()
     (config / "kxkbrc").write_text(
         f"[Layout]\nLayoutList={layouts}\nVariantList={variants}\nUse=true\n"
+        f"Options={options}\nResetOldOptions=true\n"
     )
     monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
     with live_kwin() as live:
@@ -133,6 +138,44 @@ def test_text_and_shortcuts_follow_the_desktop_layout(
         engine.keyboard_press("ctrl+a")
         engine.keyboard_type("/é/", method="unicode")
         wait_for_entry_text(probe, "/é/")
+
+
+@pytest.mark.qa("QA-INP-073")
+def test_modifiers_follow_the_keyboard_options(
+    engine: AutomationEngine, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Ctrl is on Caps Lock, and Alt and Super have changed places (#202)."""
+    options = "ctrl:swapcaps,altwin:swap_alt_win"
+    with _desktop(monkeypatch, tmp_path, "us", options=options) as live:
+        _connect(engine, live)
+        probe = launch_probe(engine, tmp_path)
+        engine.keyboard_type("before")
+        wait_for_entry_text(probe, "before")
+        assert _pressed(probe, "ctrl+a") == ["Control_L", "a"]
+        engine.keyboard_type("After")
+        wait_for_entry_text(probe, "After")
+        assert _pressed(probe, "alt") == ["Alt_L"]
+
+        events = _key_events(probe, lambda: engine.keyboard_hold("press", "ctrl"))
+        assert events == [("key_press", "Control_L", 58 + _X)]
+        assert engine.session_info().held == HeldInput(keys=["ctrl"])
+        mark = probe.mark()
+        engine.pointer_click(probe.center("Click Target"))
+        (click,) = of_kind(
+            probe.wait_events(lambda evs: bool(of_kind(evs, "button_press")), since=mark),
+            "button_press",
+        )
+        assert "ctrl" in click["mods"], click
+        events = _key_events(probe, lambda: engine.keyboard_hold("release", "ctrl"))
+        assert events == [("key_release", "Control_L", 58 + _X)]
+
+        mark = probe.mark()
+        engine.pointer_click(probe.center("Click Target"), modifiers="ctrl")
+        (click,) = of_kind(
+            probe.wait_events(lambda evs: bool(of_kind(evs, "button_press")), since=mark),
+            "button_press",
+        )
+        assert "ctrl" in click["mods"], click
 
 
 @pytest.mark.qa("QA-INP-073")

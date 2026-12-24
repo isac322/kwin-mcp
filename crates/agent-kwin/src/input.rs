@@ -10,7 +10,8 @@ use crate::clipboard::{self, MAX_COPY_BYTES, PasteEvent, PasteHelper, READY_BUDG
 use crate::eis::{EisClient, InputClient, Role};
 use crate::error::{Error, Result};
 use crate::keymap::{
-    Chord, Press, SHIFT_KEYCODE, modifier_keycodes, text_needs_layout, text_strokes, us_stroke,
+    ALT_KEYCODE, CTRL_KEYCODE, Chord, Press, SHIFT_KEYCODE, SUPER_KEYCODE, key_on,
+    text_needs_layout, text_strokes, us_stroke,
 };
 use crate::layout::Layout;
 use crate::models::{HeldInput, MouseButtonName, RouteKind, TypeRoute};
@@ -145,8 +146,8 @@ fn key_names(keys: &[Press], held: &[Press]) -> Vec<String> {
     names
 }
 
-fn keycodes(presses: &[Press]) -> Vec<u32> {
-    presses.iter().map(|press| press.code).collect()
+fn keys_of(presses: &[Press]) -> Vec<u32> {
+    presses.iter().map(|press| press.key).collect()
 }
 
 fn is_are(count: usize) -> &'static str {
@@ -222,7 +223,7 @@ pub fn paste_chord(resource_class: Option<&str>) -> Option<&'static str> {
 }
 
 /// The keys that make a letter part of a shortcut: ctrl, alt and super.
-const SHORTCUT_MODIFIERS: [u32; 3] = [29, 56, 125];
+const SHORTCUT_MODIFIERS: [u32; 3] = [CTRL_KEYCODE, ALT_KEYCODE, SUPER_KEYCODE];
 
 /// Input injection for one KWin session. Tracks the buttons and keys the raw hold calls leave
 /// pressed.
@@ -311,12 +312,12 @@ impl InputBackend {
         &self,
         tool: &str,
         buttons: &[MouseButtonName],
-        keycodes: &[u32],
+        keys: &[u32],
     ) -> Result<()> {
         let mut held_buttons = self.held_buttons.clone();
         held_buttons.retain(|button| buttons.contains(button));
         let mut held_keys = self.held_keys.clone();
-        held_keys.retain(|key| keycodes.contains(&key.code));
+        held_keys.retain(|key| keys.contains(&key.key));
         if held_buttons.is_empty() && held_keys.is_empty() {
             return Ok(());
         }
@@ -377,7 +378,7 @@ impl InputBackend {
     pub fn release_all(&mut self) -> HeldInput {
         let released = self.held();
         for key in std::mem::take(&mut self.held_keys).into_iter().rev() {
-            let _ = self.client.keyboard_key(key.code, false);
+            let _ = self.client.keyboard_key(key.key, false);
             sleep(STEP);
         }
         for button in std::mem::take(&mut self.held_buttons).into_iter().rev() {
@@ -423,6 +424,21 @@ impl InputBackend {
         outcome
     }
 
+    /// The layout to look up modifier keys with. A client that cannot read the desktop's keymap
+    /// (without libxkbcommon) presses them where a keyboard without special options has them.
+    fn modifier_layout(&mut self) -> Layout {
+        self.client.layout().unwrap_or_default()
+    }
+
+    /// The keys to press for `modifiers`, the codes of a pointer gesture's modifiers.
+    pub fn modifier_keys(&mut self, modifiers: &[u32]) -> Result<Vec<u32>> {
+        if modifiers.is_empty() {
+            return Ok(Vec::new());
+        }
+        let layout = self.modifier_layout();
+        modifiers.iter().map(|code| key_on(&layout, *code)).collect()
+    }
+
     // -- Pointer ----------------------------------------------------------
 
     /// Move the pointer to absolute coordinates.
@@ -452,14 +468,13 @@ impl InputBackend {
         y: i64,
         button: MouseButtonName,
         click_count: i64,
-        modifiers: Option<&str>,
+        modifiers: &[u32],
         hold_ms: i64,
     ) -> Result<()> {
         let code = button_code(button);
-        let modifiers = modifier_keycodes(modifiers)?;
         self.mouse_move(x, y)?;
         sleep(SETTLE);
-        self.with_modifiers(&modifiers, |this| {
+        self.with_modifiers(modifiers, |this| {
             for click in 0..click_count {
                 if click > 0 {
                     sleep(MULTI_CLICK_GAP);
@@ -540,15 +555,14 @@ impl InputBackend {
         to_x: i64,
         to_y: i64,
         button: MouseButtonName,
-        modifiers: Option<&str>,
+        modifiers: &[u32],
         waypoints: &[(i64, i64, i64)],
         dwell_ms: i64,
     ) -> Result<()> {
         let code = button_code(button);
-        let modifiers = modifier_keycodes(modifiers)?;
         self.mouse_move(from_x, from_y)?;
         sleep(Duration::from_millis(50));
-        self.with_modifiers(&modifiers, |this| {
+        self.with_modifiers(modifiers, |this| {
             this.client.pointer_button(code, true)?;
             sleep(SETTLE);
             let outcome = this
@@ -633,49 +647,51 @@ impl InputBackend {
 
     // -- Keyboard ---------------------------------------------------------
 
-    /// Press and release `keycode` with `modifiers` around it.
-    fn tap_key(&mut self, modifiers: &[u32], keycode: u32) -> Result<()> {
+    /// Press and release `key` with `modifiers` around it.
+    fn tap_key(&mut self, modifiers: &[u32], key: u32) -> Result<()> {
         self.with_modifiers(modifiers, |this| {
-            this.client.keyboard_key(keycode, true)?;
+            this.client.keyboard_key(key, true)?;
             sleep(STEP);
-            this.client.keyboard_key(keycode, false)
+            this.client.keyboard_key(key, false)
         })
     }
 
-    /// The held modifiers that would change a press of `keycodes`.
+    /// The held modifiers that would change a press of `keys`.
     ///
     /// A shift the caller holds by name is meant for the next keys (`1` then types `!`), so it
     /// only gets in the way of a symbol this layout has elsewhere. A modifier held as part of a
     /// character is not.
-    fn unwanted_modifiers(
-        &self,
-        keycodes: &[u32],
-        moved_symbol: bool,
-    ) -> impl Iterator<Item = u32> {
+    fn unwanted_modifiers(&self, keys: &[u32], moved_symbol: bool) -> impl Iterator<Item = u32> {
         self.held_keys
             .iter()
             .filter(move |key| key.is_implied() || (moved_symbol && key.code == SHIFT_KEYCODE))
-            .map(|key| key.code)
-            .filter(|code| !keycodes.contains(code))
+            .map(|key| key.key)
+            .filter(|key| !keys.contains(key))
     }
 
     /// The keys of `chord` on the current layout. Fails when the layout has no reliable key for
     /// it, before anything is sent.
     fn resolve(&mut self, tool: &str, chord: &Chord) -> Result<Vec<Press>> {
-        let layout = if chord.needs_layout() { self.client.layout()? } else { Layout::Us };
+        let layout = if chord.needs_layout() {
+            self.client.layout()?
+        } else if chord.has_modifiers() {
+            self.modifier_layout()
+        } else {
+            Layout::Us
+        };
         let in_shortcut = self.held_keys.iter().any(|key| SHORTCUT_MODIFIERS.contains(&key.code));
         let presses = chord.presses(&layout, in_shortcut)?;
         let unwanted: Vec<u32> =
-            self.unwanted_modifiers(&keycodes(&presses), chord.is_moved_symbol(&layout)).collect();
+            self.unwanted_modifiers(&keys_of(&presses), chord.is_moved_symbol(&layout)).collect();
         self.check_not_held(tool, &[], &unwanted)?;
         Ok(presses)
     }
 
     /// The keys of a chord that is pressed and released, none of which may be held.
     fn resolve_tap(&mut self, tool: &str, chord: &str) -> Result<Vec<u32>> {
-        let keycodes = keycodes(&self.resolve(tool, &Chord::parse(chord)?)?);
-        self.check_not_held(tool, &[], &keycodes)?;
-        Ok(keycodes)
+        let keys = keys_of(&self.resolve(tool, &Chord::parse(chord)?)?);
+        self.check_not_held(tool, &[], &keys)?;
+        Ok(keys)
     }
 
     /// Refuse a chord that `tool` cannot press now, before any event is sent.
@@ -695,15 +711,16 @@ impl InputBackend {
         } else {
             None
         };
-        let strokes = text_strokes(text, layout.as_ref().unwrap_or(&Layout::Us))?;
+        let typing_layout = layout.as_ref().unwrap_or(&Layout::Us);
+        let strokes = text_strokes(text, typing_layout)?;
         // Collected over the whole text, so that one error names every key to release.
         let mut conflicts = Vec::new();
         for (character, stroke) in text.chars().zip(&strokes) {
-            let mut keycodes = stroke.modifiers().to_vec();
-            keycodes.push(stroke.code);
+            let mut keys = typing_layout.modifier_keys(*stroke);
+            keys.push(stroke.code);
             let moved = !character.is_ascii_alphabetic() && us_stroke(character) != Some(*stroke);
-            conflicts.extend(self.unwanted_modifiers(&keycodes, moved));
-            conflicts.append(&mut keycodes);
+            conflicts.extend(self.unwanted_modifiers(&keys, moved));
+            conflicts.append(&mut keys);
         }
         self.check_not_held(TOOL, &[], &conflicts)?;
 
@@ -732,7 +749,7 @@ impl InputBackend {
                     )));
                 }
             }
-            self.tap_key(stroke.modifiers(), stroke.code)?;
+            self.tap_key(&typing_layout.modifier_keys(stroke), stroke.code)?;
             // No key is down here. An exit that cut in later would disconnect with one pressed,
             // which can crash KWin.
             wait(SETTLE)?;
@@ -752,7 +769,7 @@ impl InputBackend {
     /// Press a key combination such as `ctrl+c` for `tool`.
     pub fn keyboard_key(&mut self, tool: &str, chord: &str) -> Result<()> {
         match self.resolve_tap(tool, chord)?.split_last() {
-            Some((keycode, modifiers)) => self.tap_key(modifiers, *keycode),
+            Some((key, modifiers)) => self.tap_key(modifiers, *key),
             None => Ok(()),
         }
     }
@@ -767,10 +784,10 @@ impl InputBackend {
         }
         let mut changed = false;
         for press in self.resolve("keyboard_hold", &chord)? {
-            if self.held_keys.iter().any(|key| key.code == press.code) {
+            if self.held_keys.iter().any(|key| key.code == press.code || key.key == press.key) {
                 continue;
             }
-            self.client.keyboard_key(press.code, true)?;
+            self.client.keyboard_key(press.key, true)?;
             self.held_keys.push(press);
             changed = true;
             sleep(STEP);
@@ -800,7 +817,18 @@ impl InputBackend {
         };
         let was_held = self.held_keys.iter().any(|key| keycodes.contains(&key.code));
         for keycode in keycodes.into_iter().rev() {
-            self.client.keyboard_key(keycode, false)?;
+            let held = self.held_keys.iter().find(|key| key.code == keycode).map(|key| key.key);
+            let key = match held {
+                Some(key) => key,
+                None => {
+                    let key = self.modifier_layout().key(keycode).unwrap_or(keycode);
+                    if self.held_keys.iter().any(|held| held.key == key) {
+                        continue; // down for another name, which stays held
+                    }
+                    key
+                }
+            };
+            self.client.keyboard_key(key, false)?;
             self.held_keys.retain(|key| key.code != keycode);
             sleep(STEP);
         }
@@ -1246,9 +1274,8 @@ mod tests {
         assert!(fake.take().is_empty());
 
         backend.keyboard_key_down("ctrl+shift").unwrap();
-        let modifiers = modifier_keycodes(Some("shift+ctrl")).unwrap();
         assert_eq!(
-            refusal(backend.check_not_held("pointer_click", &[Left], &modifiers)),
+            refusal(backend.check_not_held("pointer_click", &[Left], &[SHIFT, CTRL])),
             "pointer_click refused: left is held by pointer_hold and ctrl, shift are held by \
              keyboard_hold; release it first.\nRelease with pointer_hold(phase='release', \
              button='left', target={x, y}); keyboard_hold(phase='release', keys='ctrl+shift'), \
@@ -1263,10 +1290,10 @@ mod tests {
 
     #[test]
     fn a_gesture_is_refused_only_for_the_held_controls_it_touches() {
-        let modifiers = |chord| modifier_keycodes(Some(chord)).unwrap();
+        let modifiers = |chord| crate::keymap::modifier_keycodes(Some(chord)).unwrap();
         let chord = |chord| {
             let presses = Chord::parse(chord).unwrap().presses(&Layout::Us, false).unwrap();
-            keycodes(&presses)
+            keys_of(&presses)
         };
         // The buttons and keys of a gesture, and the held controls that refuse it.
         let gestures: [(&[MouseButtonName], Vec<u32>, &[&str]); 7] = [
@@ -1368,6 +1395,51 @@ mod tests {
         assert_eq!(fake.take(), [&[Key(16, true), Key(16, false)][..], &slash].concat());
         backend.keyboard_key("keyboard_press", "ctrl+a").unwrap();
         assert_eq!(fake.take(), [Key(CTRL, true), Key(16, true), Key(16, false), Key(CTRL, false)]);
+    }
+
+    #[test]
+    fn modifiers_press_the_keys_the_layout_has_them_on() {
+        const CAPS: u32 = 58;
+        const RIGHT_SHIFT: u32 = 54;
+        let stroke = |shift| Stroke { code: KEY_A, shift, altgr: false };
+        let strokes = vec![('a', stroke(false)), ('A', stroke(true))];
+        let moved = [(CTRL, Some(CAPS)), (SHIFT, Some(RIGHT_SHIFT)), (125, None)];
+        let keymap = Arc::new(Keymap::from_strokes(vec![("us", strokes)]).with_moved(&moved));
+        let (mut backend, fake) = setup();
+        fake.state().layout = Layout::Desktop { keymap, group: 0 };
+
+        backend.keyboard_key("keyboard_press", "ctrl+a").unwrap();
+        assert_eq!(
+            fake.take(),
+            [Key(CAPS, true), Key(KEY_A, true), Key(KEY_A, false), Key(CAPS, false)]
+        );
+        backend.keyboard_key("keyboard_press", "ctrl+Return").unwrap();
+        assert_eq!(fake.take()[0], Key(CAPS, true));
+        backend.keyboard_type("A").unwrap();
+        assert_eq!(fake.take()[0], Key(RIGHT_SHIFT, true));
+        assert_eq!(backend.modifier_keys(&[CTRL, ALT]), Ok(vec![CAPS, ALT]));
+        assert_eq!(
+            refusal(backend.keyboard_key("keyboard_press", "super+a")),
+            "Cannot press super: the active keyboard layout (us) has no key for it."
+        );
+        assert!(fake.take().is_empty());
+
+        // The held key keeps its name, is found by it, and refuses the other name of the key.
+        backend.keyboard_key_down("ctrl+shift").unwrap();
+        assert_eq!(fake.take(), [Key(CAPS, true), Key(RIGHT_SHIFT, true)]);
+        assert_eq!(backend.held(), held(&[], &["ctrl", "shift"]));
+        for chord in ["ctrl+a", "caps_lock"] {
+            let error = refusal(backend.keyboard_key("keyboard_press", chord));
+            assert!(error.contains("ctrl is held by keyboard_hold"), "{chord}: {error}");
+        }
+        assert_eq!(backend.keyboard_key_up("caps_lock"), Ok(false));
+        assert!(fake.take().is_empty());
+        // It goes up with the key it went down with, whatever the layout is now.
+        fake.state().layout = Layout::Us;
+        assert_eq!(backend.keyboard_key_up("ctrl"), Ok(true));
+        assert_eq!(fake.take(), [Key(CAPS, false)]);
+        assert_eq!(backend.release_all(), held(&[], &["shift"]));
+        assert_eq!(fake.take(), [Key(RIGHT_SHIFT, false)]);
     }
 
     #[test]
@@ -1571,7 +1643,7 @@ mod tests {
         );
         // The gesture itself skips the approach nudge.
         fake.take();
-        backend.mouse_click(50, 60, Right, 1, None, 0).unwrap();
+        backend.mouse_click(50, 60, Right, 1, &[], 0).unwrap();
         assert_eq!(
             fake.take(),
             [Motion(50.0, 60.0), Button(BTN_RIGHT, true), Button(BTN_RIGHT, false)]
@@ -1659,7 +1731,7 @@ mod tests {
     #[test]
     fn click_wraps_presses_in_modifiers() {
         let (mut backend, fake) = setup();
-        backend.mouse_click(300, 200, Left, 2, Some("ctrl+shift"), 0).unwrap();
+        backend.mouse_click(300, 200, Left, 2, &[CTRL, SHIFT], 0).unwrap();
         assert_eq!(
             fake.take(),
             [
@@ -1675,11 +1747,6 @@ mod tests {
                 Key(CTRL, false),
             ]
         );
-        assert_eq!(
-            backend.mouse_click(1, 1, Left, 1, Some("ctrl+a"), 0),
-            Err(Error::invalid("Unknown modifier: 'a'"))
-        );
-        assert!(fake.take().is_empty());
     }
 
     #[test]
@@ -1734,7 +1801,7 @@ mod tests {
     fn an_endless_dwell_fails_and_releases_the_button() {
         let (mut backend, fake) = setup();
         let waypoints = [(10, 0, 9_000_000_000_000_000)];
-        let drag = backend.mouse_drag(0, 0, 20, 0, Left, None, &waypoints, 0);
+        let drag = backend.mouse_drag(0, 0, 20, 0, Left, &[], &waypoints, 0);
         assert_eq!(refusal(drag), "timestamp out of range for platform time_t");
         assert_eq!(fake.take().last(), Some(&Button(BTN_LEFT, false)));
     }
@@ -1751,7 +1818,7 @@ mod tests {
     #[test]
     fn drag_visits_waypoints_in_steps_of_ten_pixels() {
         let (mut backend, fake) = setup();
-        backend.mouse_drag(100, 300, 100, 100, Left, None, &[(150, 300, 5)], 0).unwrap();
+        backend.mouse_drag(100, 300, 100, 100, Left, &[], &[(150, 300, 5)], 0).unwrap();
         let events = fake.take();
         assert_eq!(
             events[..3],
@@ -1870,7 +1937,7 @@ mod tests {
             motions += i32::from(matches!(event, Motion(..)));
             motions == 13 && matches!(event, Motion(..))
         });
-        let drag = backend.mouse_drag(10, 10, 60, 10, Left, Some("ctrl"), &[(20, 10, 0)], 0);
+        let drag = backend.mouse_drag(10, 10, 60, 10, Left, &[CTRL], &[(20, 10, 0)], 0);
         assert_eq!(drag, Err(boom()));
         let mut events = fake.take();
         events.retain(|event| !matches!(event, Motion(..)));
@@ -1912,7 +1979,7 @@ mod tests {
         }
         abort_waits();
         let (mut backend, fake) = setup();
-        let click = backend.mouse_click(10, 10, Left, 1, Some("ctrl+shift"), 60_000);
+        let click = backend.mouse_click(10, 10, Left, 1, &[CTRL, SHIFT], 60_000);
         assert!(matches!(click, Err(Error::Aborted(_))), "{click:?}");
         assert_eq!(
             fake.take()[2..],

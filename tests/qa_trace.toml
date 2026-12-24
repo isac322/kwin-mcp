@@ -3727,7 +3727,10 @@ auto = "e2e"
 check = "pytest"
 file = "tests/e2e/test_keyboard_layout.py"
 test = "test_text_and_shortcuts_follow_the_desktop_layout"
-extra_tests = ["tests/e2e/test_keyboard_layout.py::test_select_all_and_undo_reach_kwrite"]
+extra_tests = [
+    "tests/e2e/test_keyboard_layout.py::test_modifiers_follow_the_keyboard_options",
+    "tests/e2e/test_keyboard_layout.py::test_select_all_and_undo_reach_kwrite",
+]
 slow = false
 
 [items."QA-INP-074"]

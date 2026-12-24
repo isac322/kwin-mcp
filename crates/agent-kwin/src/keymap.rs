@@ -6,17 +6,22 @@ use crate::error::{Error, Result};
 use crate::layout::{Layout, Stroke};
 use crate::pyfmt::repr_str;
 
+// The usual keys of the modifiers. The code names them everywhere by these; `Layout::key` says
+// which key to press.
 pub(crate) const SHIFT_KEYCODE: u32 = 42;
+pub(crate) const CTRL_KEYCODE: u32 = 29;
+pub(crate) const ALT_KEYCODE: u32 = 56;
+pub(crate) const SUPER_KEYCODE: u32 = 125;
 pub(crate) const ALTGR_KEYCODE: u32 = 100;
 
 /// The first name of a keycode is its canonical one.
 static MODIFIER_KEYS: [(&str, u32); 6] = [
     ("shift", SHIFT_KEYCODE),
-    ("ctrl", 29),
-    ("control", 29),
-    ("alt", 56),
-    ("super", 125),
-    ("meta", 125),
+    ("ctrl", CTRL_KEYCODE),
+    ("control", CTRL_KEYCODE),
+    ("alt", ALT_KEYCODE),
+    ("super", SUPER_KEYCODE),
+    ("meta", SUPER_KEYCODE),
 ];
 
 /// The first name of a keycode is its canonical one.
@@ -180,7 +185,10 @@ pub fn key_name(keycode: u32) -> String {
 /// A key to press, and what it is pressed for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Press {
+    /// What the key is; a modifier goes by its usual key.
     pub code: u32,
+    /// The key that goes down for it.
+    pub key: u32,
     role: Role,
 }
 
@@ -202,8 +210,9 @@ enum Role {
 }
 
 impl Press {
-    fn named(code: u32) -> Self {
-        Self { code, role: Role::Named }
+    /// A key for `code` on `layout`; fails for a modifier that no key sets.
+    fn on(layout: &Layout, code: u32, role: Role) -> Result<Self> {
+        Ok(Self { code, key: key_on(layout, code)?, role })
     }
 
     pub fn is_implied(&self) -> bool {
@@ -238,6 +247,17 @@ impl Press {
             }
         }
     }
+}
+
+/// The key to press on `layout` for `code`; fails for a modifier that no key sets.
+pub fn key_on(layout: &Layout, code: u32) -> Result<u32> {
+    layout.key(code).ok_or_else(|| {
+        Error::invalid(format!(
+            "Cannot press {}: the active keyboard layout ({}) has no key for it.",
+            key_name(code),
+            layout.name()
+        ))
+    })
 }
 
 /// The name of a character in a chord; `+` separates names, so it has a name of its own.
@@ -296,19 +316,27 @@ impl<'a> Chord<'a> {
         Ok(Self { text, modifiers, main })
     }
 
-    /// Whether the keys to press depend on the keyboard layout.
+    /// Whether the chord has a character, whose key depends on the keyboard layout.
     pub fn needs_layout(&self) -> bool {
         matches!(self.main, MainKey::Character(_))
+    }
+
+    pub fn has_modifiers(&self) -> bool {
+        !self.modifiers.is_empty()
     }
 
     /// The keys to press, modifiers first in chord order. `in_shortcut` says that a held modifier
     /// already makes this key part of a shortcut.
     pub fn presses(&self, layout: &Layout, in_shortcut: bool) -> Result<Vec<Press>> {
-        let mut presses: Vec<Press> = self.modifiers.iter().copied().map(Press::named).collect();
+        let mut presses = self
+            .modifiers
+            .iter()
+            .map(|code| Press::on(layout, *code, Role::Named))
+            .collect::<Result<Vec<Press>>>()?;
         let character = match self.main {
             MainKey::Modifier => return Ok(presses),
             MainKey::Named(code) => {
-                presses.push(Press::named(code));
+                presses.push(Press::on(layout, code, Role::Named)?);
                 return Ok(presses);
             }
             MainKey::Character(character) => character,
@@ -326,7 +354,7 @@ impl<'a> Chord<'a> {
                 ))
             })?;
             let role = Role::Character { character, modifiers: &[], as_on_us: false };
-            presses.push(Press { code, role });
+            presses.push(Press::on(layout, code, role)?);
             return Ok(presses);
         }
 
@@ -344,7 +372,7 @@ impl<'a> Chord<'a> {
         presses.retain(|press| press.code != SHIFT_KEYCODE || stroke.shift);
         for code in stroke.modifiers().iter().copied() {
             if !presses.iter().any(|press| press.code == code) {
-                presses.push(Press { code, role: Role::Implied });
+                presses.push(Press::on(layout, code, Role::Implied)?);
             }
         }
         let own_shift = stroke.shift && !(is_letter && shift);
@@ -353,7 +381,7 @@ impl<'a> Chord<'a> {
             modifiers: Stroke { shift: own_shift, ..stroke }.modifiers(),
             as_on_us: us_stroke(typed) == Some(stroke),
         };
-        presses.push(Press { code: stroke.code, role });
+        presses.push(Press::on(layout, stroke.code, role)?);
         Ok(presses)
     }
 
@@ -385,8 +413,8 @@ impl<'a> Chord<'a> {
         // `shift` and `/` held one after the other make up `shift+/`.
         let base = us_unshifted(character)?;
         let main = held.iter().find(|press| press.is_for(base))?;
-        let shift = Press::named(SHIFT_KEYCODE);
-        if !self.modifiers.contains(&SHIFT_KEYCODE) || !held.contains(&shift) {
+        let is_shift = |press: &Press| press.code == SHIFT_KEYCODE && press.role == Role::Named;
+        if !self.modifiers.contains(&SHIFT_KEYCODE) || !held.iter().any(is_shift) {
             return None;
         }
         let mut codes = self.release_of(main, held);

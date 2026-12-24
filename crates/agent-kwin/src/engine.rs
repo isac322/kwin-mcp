@@ -877,9 +877,10 @@ impl Engine {
         let mut warnings = self.input_prologue()?;
         let [(point, element)] = self.resolve_targets([&target])?;
         let input = self.require_input()?;
-        input.check_not_held("pointer_click", &[button], &modifier_codes)?;
+        let modifier_keys = input.modifier_keys(&modifier_codes)?;
+        input.check_not_held("pointer_click", &[button], &modifier_keys)?;
         warnings.extend(input.moved_while_held(Some(button)));
-        input.mouse_click(point.x, point.y, button, count, modifiers.as_deref(), hold_ms)?;
+        input.mouse_click(point.x, point.y, button, count, &modifier_keys, hold_ms)?;
         Ok(PointerClickResult {
             action: self.input_epilogue(
                 "pointer_click",
@@ -950,7 +951,8 @@ impl Engine {
         let mut warnings = self.input_prologue()?;
         let [(start, _), (end, element)] = self.resolve_targets([&from, &to])?;
         let input = self.require_input()?;
-        input.check_not_held("pointer_drag", &[button], &modifier_codes)?;
+        let modifier_keys = input.modifier_keys(&modifier_codes)?;
+        input.check_not_held("pointer_drag", &[button], &modifier_keys)?;
         warnings.extend(input.moved_while_held(Some(button)));
         input.mouse_drag(
             start.x,
@@ -958,7 +960,7 @@ impl Engine {
             end.x,
             end.y,
             button,
-            modifiers.as_deref(),
+            &modifier_keys,
             &waypoints,
             dwell_ms,
         )?;

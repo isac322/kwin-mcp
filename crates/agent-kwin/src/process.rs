@@ -90,8 +90,14 @@ pub fn temp_dir() -> Result<&'static Path> {
     if let Some(chosen) = CHOSEN.get() {
         return Ok(chosen);
     }
-    let found = first_usable(temp_dir_candidates(|name| env::var_os(name)))?;
+    let found = usable_temp_dir()?;
     Ok(CHOSEN.get_or_init(|| found))
+}
+
+/// Like [`temp_dir`], but chosen anew, for files that need not be with the others: the directory
+/// of this process may have become full.
+pub fn usable_temp_dir() -> Result<PathBuf> {
+    first_usable(temp_dir_candidates(|name| env::var_os(name)))
 }
 
 fn temp_dir_candidates(variable: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {

@@ -295,3 +295,27 @@ def test_an_unusable_temporary_directory_is_passed_over(
         _stop(server, reader)
     assert not list((tmp_path / "work").iterdir())
     assert not list((tmp_path / "temp").iterdir())
+
+
+def _call(
+    server: subprocess.Popen[str], reader: _LineReader, tool: str, arguments: dict[str, object]
+) -> dict:
+    params: dict[str, object] = {"name": tool, "arguments": arguments}
+    return _structured(_rpc(reader, server, 80, "tools/call", params))
+
+
+@pytest.mark.usefixtures("mounts")
+def test_windows_are_listed_after_the_temporary_directory_filled_up(tmp_path: Path) -> None:
+    temp_dir = tmp_path / "tmp"
+    temp_dir.mkdir()
+    quoted = shlex.quote(str(temp_dir))
+    script = f"mount -t tmpfs -o size=4m none {quoted} && TMPDIR={quoted} exec kwin-mcp"
+    with _server(*AS_ROOT_OF_A_NAMESPACE, "sh", "-c", script) as (server, reader):
+        _start_server_session(server, reader)
+        filled = tmp_path / "filled"
+        fill = f'cat /dev/zero >"$TMPDIR/fill"; touch {shlex.quote(str(filled))}'
+        _launch_server_app(server, reader, 3, f"sh -c {shlex.quote(fill)}")
+        assert _wait_until(filled.exists, 10), "the app could not fill the directory"
+
+        _call(server, reader, "window_list", {})
+        assert _call(server, reader, "desktop_list", {})["desktops"]

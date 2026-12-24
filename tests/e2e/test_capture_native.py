@@ -427,6 +427,33 @@ def _assert_spectacle_frame(
 KINDS = pytest.mark.parametrize("kind", ["screenshot", "burst"])
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_a_frame_that_cannot_be_written_ends_the_burst(
+    engine: AutomationEngine, session: SessionInfo, proxy: KWinProxy, spectacle: Spectacle
+) -> None:
+    """Spectacle could not write its image either, and may take minutes to say so."""
+    locked: list[Path] = []
+
+    def lock(number: int) -> None:
+        if number == 2:
+            locked.extend(path.parent for path in _pngs(session))
+            locked[0].chmod(0o500)
+
+    proxy.layout = SMALL
+    proxy.on_capture = lock
+    try:
+        capture = Capture(delays_ms=[0, 10], max_edge=0)
+        result = engine.pointer_move(BURST_TARGET, capture=capture)
+    finally:
+        for directory in locked:
+            directory.chmod(0o700)
+
+    assert result.frames == [], result
+    [warning] = result.warnings
+    assert warning.startswith(f"{WARNING_PREFIX}[Errno 13] Permission denied: "), warning
+    assert spectacle.captures() == []
+
+
 @pytest.mark.qa("QA-CAP-007")
 @pytest.mark.qa("QA-CAP-005")
 @KINDS

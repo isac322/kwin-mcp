@@ -20,7 +20,7 @@ use zbus::{Connection, MessageStream};
 use crate::bus::{Bus, BusError};
 use crate::error::{Error, Result};
 use crate::models::{Desktop, Rect, Window, WindowKind, WindowSelector};
-use crate::process::temp_dir;
+use crate::process::usable_temp_dir;
 use crate::pyfmt::{bare_field, quoted_field, repr_list, repr_str};
 
 const SINK_NAME: &str = "io.github.agent_kwin.Geometry";
@@ -673,7 +673,7 @@ impl KWin {
         let directory = tempfile::Builder::new()
             .prefix("agent-kwin-script-")
             .permissions(Permissions::from_mode(0o700))
-            .tempdir_in(temp_dir()?)?;
+            .tempdir_in(usable_temp_dir()?)?;
         let script_path = directory.path().join("script.js");
         std::fs::write(&script_path, source.replace("{sink}", &sink).replace("{path}", SINK_PATH))?;
         let script_path = script_path

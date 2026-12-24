@@ -8,6 +8,8 @@ pub enum Error {
     Invalid(String),
     /// The operation failed.
     Runtime(String),
+    /// A file of ours could not be written, which no other way to do the operation changes.
+    Unwritable(String),
     /// The process is shutting down and cut a wait short.
     Aborted(String),
 }
@@ -26,7 +28,10 @@ impl Error {
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (Self::Invalid(message) | Self::Runtime(message) | Self::Aborted(message)) = self;
+        let (Self::Invalid(message)
+        | Self::Runtime(message)
+        | Self::Unwritable(message)
+        | Self::Aborted(message)) = self;
         f.write_str(message)
     }
 }

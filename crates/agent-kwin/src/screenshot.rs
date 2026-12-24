@@ -29,7 +29,7 @@ use crate::deps;
 use crate::error::{Error, Result};
 use crate::kwin::KWin;
 use crate::models::{Frame, ImageMapping, Point, Rect};
-use crate::process::{check_sleep, close_descriptors, temp_dir};
+use crate::process::{check_sleep, close_descriptors, os_error, temp_dir};
 use crate::progress;
 use crate::pyfmt::fmt_g;
 use crate::session::RunningInfo;
@@ -206,7 +206,15 @@ fn png_error(path: &Path, error: impl std::fmt::Display) -> Error {
     Error::runtime(format!("{}: {error}", path.display()))
 }
 
+fn unwritable(path: &Path, error: &io::Error) -> Error {
+    Error::Unwritable(os_error(error, path).to_string())
+}
+
 fn save_png(path: &Path, image: &Image) -> Result<()> {
+    write_png(path, image).map_err(|error| unwritable(path, &error))
+}
+
+fn write_png(path: &Path, image: &Image) -> io::Result<()> {
     let mut file = BufWriter::new(File::create(path)?);
     let mut encoder = png::Encoder::new(&mut file, image.width as u32, image.height as u32);
     encoder.set_color(png::ColorType::Rgba);
@@ -218,9 +226,11 @@ fn save_png(path: &Path, image: &Image) -> Result<()> {
             writer.write_image_data(&image.data)?;
             writer.finish()
         })
-        .map_err(|error| png_error(path, error))?;
-    file.flush()?;
-    Ok(())
+        .map_err(|error| match error {
+            png::EncodingError::IoError(error) => error,
+            other => io::Error::other(other),
+        })?;
+    file.flush()
 }
 
 fn load_png(path: &Path) -> Result<Image> {
@@ -601,7 +611,8 @@ fn x11_display() -> Option<String> {
         .then(|| env::var("DISPLAY").unwrap_or_default())
 }
 
-/// The first success of X11 (only when enabled), ScreenShot2 and Spectacle.
+/// The first success of X11 (only when enabled), ScreenShot2 and Spectacle. An image that cannot
+/// be written ends the chain: the next backend could not write its own either.
 fn run_chain<T>(
     what: &str,
     display: Option<String>,
@@ -614,15 +625,18 @@ fn run_chain<T>(
         Some("") => Some(Error::runtime("X11/scrot fallback requires DISPLAY")),
         Some(display) => match via_x11(display) {
             Ok(captured) => return Ok(captured),
+            Err(error @ Error::Unwritable(_)) => return Err(error),
             Err(error) => Some(error),
         },
     };
     let screenshot2_error = match via_screenshot2() {
         Ok(captured) => return Ok(captured),
+        Err(error @ Error::Unwritable(_)) => return Err(error),
         Err(error) => error,
     };
     let spectacle_error = match via_spectacle() {
         Ok(captured) => return Ok(captured),
+        Err(error @ Error::Unwritable(_)) => return Err(error),
         Err(error) => error,
     };
     let x11 = x11_error.map(|error| format!("X11/scrot ({error}); ")).unwrap_or_default();
@@ -731,7 +745,7 @@ fn take_frames(
     on_frame: &dyn Fn(usize, i64),
     mut capture: impl FnMut(&Path) -> Result<FrameMapping>,
 ) -> Result<Vec<(PathBuf, FrameMapping)>> {
-    fs::create_dir(directory)?;
+    fs::create_dir(directory).map_err(|error| unwritable(directory, &error))?;
     let mut frames = Vec::with_capacity(delays.len());
     for (index, &delay_ms) in delays.iter().enumerate() {
         let delay = Duration::from_millis(delay_ms.unsigned_abs());
@@ -1622,6 +1636,17 @@ mod tests {
                  ScreenShot2 (b); Spectacle (c)"
             )
         );
+    }
+
+    #[test]
+    fn an_image_that_cannot_be_written_ends_the_chain() {
+        let unwritten = || save_png(Path::new("/dev/full"), &solid(4, 4, MARKER)).map(|()| 0_u8);
+        let full =
+            Err(Error::Unwritable("[Errno 28] No space left on device: '/dev/full'".to_owned()));
+        let unexpected = || -> Result<u8> { panic!("a later backend ran") };
+        let x11 = run_chain("", Some(":99".to_owned()), |_| unwritten(), unexpected, unexpected);
+        assert_eq!(x11, full);
+        assert_eq!(run_chain("", None, |_| unexpected(), unwritten, unexpected), full);
     }
 
     #[test]

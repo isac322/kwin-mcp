@@ -534,7 +534,7 @@ def test_a_failed_start_reports_the_end_of_what_kwin_printed(
         engine.session_start(screen_width=1280, screen_height=800)
     message = str(excinfo.value)
     assert probed.exists()
-    assert "stderr: [...]\nkwin noise\n" in message, message[:300]
+    assert "stderr: [...]" in message and "\nkwin noise\n" in message, message[:300]
     assert "\nthe end\n" in message, message[-300:]
     assert "probe-" not in message, message
     assert len(message) < 5000, len(message)

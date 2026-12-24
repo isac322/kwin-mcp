@@ -1041,12 +1041,9 @@ fn read_stderr(file: &mut File) -> String {
     // Diagnostics of a failure that is reported anyway; a read error must not mask it.
     let cut = read().unwrap_or(false);
     let text = String::from_utf8_lossy(&data);
-    let text = text.trim();
-    if !cut {
-        return text.to_owned();
-    }
-    // The first line is most likely incomplete.
-    format!("[...]\n{}", text.split_once('\n').map_or(text, |(_, rest)| rest))
+    // A cut character at the start is no text. A cut line stays: it may hold everything there is.
+    let text = text.trim_start_matches(char::REPLACEMENT_CHARACTER).trim();
+    if cut { format!("[...]{text}") } else { text.to_owned() }
 }
 
 /// Captured stderr and stray stdout as an error suffix.
@@ -1296,12 +1293,16 @@ mod tests {
     #[test]
     fn a_failed_start_reports_only_the_end_of_a_long_stderr() {
         let harness = Harness::new();
-        let script = "yes 'flood é' | head -n 100000 >&2; echo broken >&2; echo FAILED";
-        let error = harness.start_script(HomeMode::Host, Retention::default(), script).unwrap_err();
-        let error = error.to_string();
-        assert!(error.contains(" stderr: [...]\nflood é\n"), "{error}");
-        assert!(error.ends_with("\nflood é\nbroken; stdout: FAILED"), "{error}");
-        assert!(error.len() < 4300, "{}", error.len());
+        // With and without line breaks.
+        for flood in ["yes 'flood é'", "yes 'flood é' | tr '\\n' ' '"] {
+            let script = format!("{flood} | head -c 1000000 >&2; echo broken >&2; echo FAILED");
+            let start = harness.start_script(HomeMode::Host, Retention::default(), &script);
+            let error = start.unwrap_err().to_string();
+            assert!(error.contains(" stderr: [...]"), "{error}");
+            assert!(error.contains("flood é"), "{error}");
+            assert!(error.ends_with("broken; stdout: FAILED"), "{error}");
+            assert!((4000..4300).contains(&error.len()), "{}", error.len());
+        }
     }
 
     #[test]

@@ -334,7 +334,7 @@ fn write_configs(dir: &Path) -> std::io::Result<()> {
 }
 
 fn command(program: &str, dir: &Path, bus_address: &str) -> Command {
-    let mut command = child_command(program);
+    let mut command = child_command(Command::new(program));
     let config = dir.join(CONFIG_DIR);
     command
         .env_remove("PIPEWIRE_REMOTE")

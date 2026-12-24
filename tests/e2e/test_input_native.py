@@ -2,17 +2,19 @@
 
 The binary is its own clipboard helper: it runs itself as ``__clipboard-owner`` for
 ``clipboard_write`` and as ``__clipboard-paste`` for unicode typing. ``replace_helper`` swaps that
-program for a script while the server keeps running, which is how a slow, stuck or failing helper
-is made. The compositor is stopped or replaced for everything else.
+process for a script, which is how a slow, stuck or failing helper is made. The compositor is
+stopped or replaced for everything else.
 """
 
 from __future__ import annotations
 
 import contextlib
 import os
+import shlex
 import shutil
 import signal
 import sys
+import tempfile
 import textwrap
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -35,6 +37,7 @@ from probe_session import (
     stop_process,
 )
 from session_harness import live_kwin
+from test_atspi_start_native import DIRECT_START_ENV, STARTED_DIRECTLY, _deny_activation
 from test_clipboard_helper_protocol import _Compositor, _kwin_pid
 from test_held_input import _key_refusal
 from test_keyboard_type import (
@@ -56,7 +59,7 @@ from driver.core import NO_CLIPBOARD_TEXT, AutomationEngine
 from driver.models import HeldInput, Locator, WindowSelector
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Generator
 
     from driver.models import AppLaunchResult, ElementList, SessionInfo
 
@@ -90,24 +93,62 @@ def _helpers(display: str, name: str) -> set[int]:
 
 
 @pytest.fixture
-def replace_helper(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callable[[str], None]:
-    """Run the engine from a private copy of the binary, and swap the copy for a script later.
-
-    The server starts its helpers from ``/proc/self/exe``. The kernel names an executable that was
-    unlinked ``<path> (deleted)``, so a script of that name takes its place.
-    """
-    program = tmp_path / "program" / "agent-kwin"
-    program.parent.mkdir()
-    shutil.copy2(BINARY, program)
+def replace_helper(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> Generator[Callable[[str], None]]:
+    """Run the engine so that a script can take the place of its helpers later."""
+    # The name must be short, see _exec_redirect.py.
+    descriptor, name = tempfile.mkstemp(prefix="", dir="/tmp")
+    os.close(descriptor)
+    stand_in = Path(name)
+    stand_in.unlink()
+    program = tmp_path / "redirected-server"
+    tracer = Path(__file__).with_name("_exec_redirect.py")
+    command = shlex.join([sys.executable, str(tracer), name, BINARY])
+    program.write_text(f'#!/bin/sh\nexec {command} "$@"\n')
+    program.chmod(0o755)
     monkeypatch.setattr("driver.core.BINARY", str(program))
 
     def replace(script: str) -> None:
-        stand_in = program.with_name("agent-kwin (deleted)")
-        stand_in.write_text(f"#!{sys.executable}\n{textwrap.dedent(script)}", encoding="utf-8")
+        text = f"#!{sys.executable}\n{textwrap.dedent(script)}"
+        stand_in.write_text(text, encoding="utf-8")
         stand_in.chmod(0o755)
-        program.unlink()
 
-    return replace
+    yield replace
+    stand_in.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("change", ["removed", "upgraded"])
+def test_a_running_server_survives_a_change_of_its_file(
+    change: str,
+    engine: AutomationEngine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every helper is the version that runs: supervisor, service lookup, clipboard, paste."""
+    program = tmp_path / "agent-kwin"
+    shutil.copy2(BINARY, program)
+    monkeypatch.setattr("driver.core.BINARY", str(program))
+    monkeypatch.setenv(DIRECT_START_ENV, "1")
+    _deny_activation(tmp_path, monkeypatch)
+    assert engine.session_info().session is None  # The server runs now.
+    program.unlink()
+    if change == "upgraded":
+        program.write_text("#!/bin/sh\nexit 9\n")
+        program.chmod(0o755)
+
+    probe = start_probe_session(engine, tmp_path, enable_clipboard=True)
+    session = engine.session_info().session
+    assert session is not None
+    assert session.warnings == [STARTED_DIRECTLY]
+    engine.clipboard_write("kept")
+    (owner,) = _helpers(session.wayland_socket, "__clipboard-owner")
+    # As a program started by its path, for ps, pkill and the like.
+    assert Path(f"/proc/{owner}/comm").read_text() == "agent-kwin\n"
+    assert Path(f"/proc/{owner}/cmdline").read_bytes().split(b"\0")[0] == b"agent-kwin"
+    _type(probe, KOREAN, "unicode")
+    _wait_for_entry(probe, KOREAN)
+    assert engine.clipboard_read().text == "kept"
 
 
 # -- clipboard_read and clipboard_write --------------------------------------

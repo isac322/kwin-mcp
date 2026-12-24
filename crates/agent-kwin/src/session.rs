@@ -174,8 +174,8 @@ impl Session {
             private_data: config.home == HomeMode::Host,
         };
         VirtualSession::start(&host, &config, progress_total, |wayland_socket| {
-            let mut command = Command::new(env::current_exe()?);
-            command.arg("__supervisor").args(options(wayland_socket).to_args());
+            let mut command = process::own_command("__supervisor");
+            command.args(options(wayland_socket).to_args());
             Ok(command)
         })
         .map(Self::Virtual)

@@ -12,7 +12,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::pin::pin;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -33,6 +33,7 @@ use crate::engine::Engine;
 use crate::error::{Error, Result};
 use crate::mcp::EngineThread;
 use crate::models::{CloseConsent, WindowSelector};
+use crate::process;
 use crate::pyfmt::bare_field;
 use crate::schema::{self, Call};
 
@@ -317,7 +318,6 @@ fn spawn(session: &str, paths: &Paths) -> Result<()> {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
         _ => {}
     }
-    let program = env::current_exe()?;
     let log =
         File::options().create(true).truncate(true).write(true).mode(0o600).open(&paths.log)?;
     let listener = UnixListener::bind(&paths.socket).map_err(|error| {
@@ -325,8 +325,8 @@ fn spawn(session: &str, paths: &Paths) -> Result<()> {
     })?;
     // The command owns this process's copy of the socket and drops it with this statement.
     // A copy left open would make connections to a dead daemon hang.
-    let spawned = Command::new(program)
-        .args(["__daemon", session])
+    let spawned = process::own_command("__daemon")
+        .arg(session)
         .stdin(OwnedFd::from(listener))
         .stdout(Stdio::null())
         .stderr(log)

@@ -6,7 +6,6 @@
 //! children, goes to stderr, which the session keeps in a file for diagnostics.
 
 use std::collections::BTreeMap;
-use std::env;
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
@@ -28,7 +27,7 @@ use zbus::address::transport::{Transport, Unix, UnixSocket};
 use zbus::{Address, Connection, DynamicType, Message, Variant};
 
 use crate::bus::BusError;
-use crate::process::{KILL_GRACE, TERM_GRACE};
+use crate::process::{KILL_GRACE, TERM_GRACE, own_command};
 use crate::session::{
     A11Y_BUS_NAME, A11Y_BUS_PATH, A11Y_STATUS_INTERFACE, ATSPI_DIRECT_START_ENV,
     ATSPI_REGISTRY_BUS_NAME,
@@ -247,8 +246,7 @@ fn emit(line: &str) {
 
 /// A child whose output goes to our stderr: nobody reads the stdout pipe after `READY`, and a
 /// child must not block on it.
-pub fn child_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
-    let mut command = Command::new(program);
+pub fn child_command(mut command: Command) -> Command {
     command.stdin(Stdio::null()).stdout(io::stderr()).stderr(Stdio::inherit());
     // Variables that describe the host's bus.
     for name in [
@@ -274,7 +272,7 @@ async fn start_bus(wayland_socket: &Path, slot: &mut Option<Child>) -> Result<St
     // The daemon inherits only the write end. It is no other child's business, but none is
     // spawned before it is closed below.
     fcntl_setfd(&write, FdFlags::empty()).map_err(|error| failed(&error))?;
-    let child = child_command("dbus-daemon")
+    let child = child_command(Command::new("dbus-daemon"))
         .args(["--session", "--nofork"])
         .arg(format!("--address={listen}"))
         .arg(format!("--print-address={}", write.as_raw_fd()))
@@ -449,8 +447,8 @@ fn start_service<'a>(
     runtime_dir: &Path,
     children: &'a mut Vec<Child>,
 ) -> Option<&'a mut Child> {
-    let child = child_command(env::current_exe().ok()?)
-        .args(["__service-exec", role])
+    let child = child_command(own_command("__service-exec"))
+        .arg(role)
         .env("DBUS_SESSION_BUS_ADDRESS", address)
         .env(RUNTIME_DIR_VARIABLE, runtime_dir)
         .spawn()
@@ -460,7 +458,7 @@ fn start_service<'a>(
 }
 
 fn start_kwin(options: &Options, socket_name: &str, address: &str) -> Result<Child, String> {
-    let mut command = child_command("kwin_wayland");
+    let mut command = child_command(Command::new("kwin_wayland"));
     // Without WAYLAND_DISPLAY, or KWin tries to nest in another compositor. The KDE session
     // variables make it take the full Plasma startup path (ksmserver, kded), which is absent in
     // minimal environments and crashes it there; apps of the session still see them.

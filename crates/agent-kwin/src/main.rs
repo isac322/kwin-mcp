@@ -18,6 +18,10 @@ fn main() {
 
 fn dispatch(args: &[String]) -> i32 {
     let rest = args.get(1..).unwrap_or_default();
+    if args.first().is_some_and(|name| name.starts_with("__")) {
+        // The kernel named the process "exe", after the path that `process::own_command` runs.
+        let _ = rustix::thread::set_name(c"agent-kwin");
+    }
     match args.first().map(String::as_str) {
         // Helper processes of the program itself: they come first and bypass the CLI, because
         // their start-up time is part of a tool call.

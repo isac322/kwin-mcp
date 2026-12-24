@@ -43,6 +43,17 @@ pub fn registry() -> &'static Arc<Registry> {
     &REGISTRY
 }
 
+/// The path of the file this process runs. It stays valid when an upgrade replaces or removes that
+/// file, and always is this version.
+const OWN_PROGRAM: &str = "/proc/self/exe";
+
+/// This program with a hidden subcommand of its own.
+pub fn own_command(subcommand: &str) -> Command {
+    let mut command = Command::new(OWN_PROGRAM);
+    command.arg0(env!("CARGO_PKG_NAME")).arg(subcommand);
+    command
+}
+
 /// A spawned process that leads its own session and process group.
 #[derive(Debug)]
 pub struct Child {

@@ -88,6 +88,7 @@ use wayland_protocols_wlr::data_control::v1::client::{
 };
 
 use crate::error::{Error, Result};
+use crate::process;
 use crate::session::SessionEnv;
 
 const MIME_TEXT_UTF8: &str = "text/plain;charset=utf-8";
@@ -706,14 +707,15 @@ fn is_text(mime: &str) -> bool {
 // -- Writing -----------------------------------------------------------------------------------
 
 /// This binary running a hidden subcommand in the session's environment.
-fn own_command(subcommand: &str, env: &SessionEnv) -> io::Result<Command> {
-    let mut command = Command::new(env::current_exe()?);
-    command.arg(subcommand).env_clear().envs(&env.vars);
+fn own_command(subcommand: &str, env: &SessionEnv) -> Command {
+    let mut command = process::own_command(subcommand);
     command
+        .env_clear()
+        .envs(&env.vars)
         .stdout(Stdio::piped())
         // An owner outlives this process, so it must not hold on to our stderr.
         .stderr(Stdio::null());
-    Ok(command)
+    command
 }
 
 /// Collect the exit status of a child that ends on its own terms, whenever that is.
@@ -734,7 +736,8 @@ pub fn write_text(env: &SessionEnv, text: &str) -> Result<()> {
         .and_then(|()| file.rewind())
         .map_err(|error| failed(error.to_string()))?;
     let mut child = own_command("__clipboard-owner", env)
-        .and_then(|mut command| command.stdin(file).spawn())
+        .stdin(file)
+        .spawn()
         .map_err(|error| failed(error.to_string()))?;
     let mut stdout = child.stdout.take().expect("stdout is piped");
 
@@ -890,7 +893,7 @@ pub struct PasteHelper {
 
 impl PasteHelper {
     pub fn spawn(env: &SessionEnv) -> Result<Self> {
-        let mut child = own_command("__clipboard-paste", env)?.stdin(Stdio::piped()).spawn()?;
+        let mut child = own_command("__clipboard-paste", env).stdin(Stdio::piped()).spawn()?;
         let stdin = child.stdin.take().expect("stdin is piped");
         let stdout = child.stdout.take().expect("stdout is piped");
         // Writes go through send(), bounded by the caller's deadline.

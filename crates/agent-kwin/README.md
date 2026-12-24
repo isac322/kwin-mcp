@@ -36,9 +36,11 @@ agent-kwin needs KDE Plasma 6 on Wayland. The binary links only libc, libm and l
 | `dbus-daemon` | The private bus of a virtual session |
 | `at-spi2-core` | The accessibility tree (`element query`, `element act`) |
 | Qt 6 Wayland platform plugin | Opening windows of Qt applications |
+| `libxkbcommon` | The keyboard layout of a live desktop. It comes with KWin |
+| PipeWire (optional) | `pipewire`, `wireplumber` 0.5 or later and `pipewire-pulse`: the private, silent sound server of a virtual session |
 | `spectacle` (optional) | Screenshot fallback when KWin's ScreenShot2 interface is unavailable |
 
-If `kwin_wayland`, `dbus-daemon` or `spectacle` is needed but missing, the error names the package to install.
+If `kwin_wayland`, `dbus-daemon`, `libxkbcommon` or `spectacle` is needed but missing, the error names the package to install.
 
 **Debian 13 (Trixie), and Ubuntu-based releases with Plasma 6**
 
@@ -307,8 +309,13 @@ kwin-mcp up to 0.12 was a Python program. The [CHANGELOG](../../CHANGELOG.md) ma
 - **Names.** The program is `agent-kwin`; `kwin-mcp` and `kwin-mcp-cli` start it as `agent-kwin mcp` and `agent-kwin repl`. The MCP server reports the name `agent-kwin`. Temporary directories start with `agent-kwin-`, and environment variables with `AGENT_KWIN_` instead of `KWIN_MCP_`.
 - **No helper programs or Python.** wl-clipboard, wtype, wayland-utils, `dbus-send`, bash, scrot, xdotool, x11-utils, libei and Python are no longer used.
 - **Unicode typing.** `keyboard_type` with `method=unicode` uses a built-in virtual-keyboard client instead of wtype. As before, it pastes through the clipboard when the compositor does not offer that protocol to it. The result still calls the direct route `wtype`.
-- **Validation errors.** Errors from argument validation name the argument and the reason, but no longer echo the rejected input (the `input_value=...` part).
+- **Validation errors.** Errors from argument validation name the argument and the reason, but neither echo the rejected input (the `input_value=...` part) nor link to the documentation of pydantic. An integer beyond 64 bits is refused, except in the arguments of `dbus_call`, which checks it against the D-Bus type.
+- **Texts from libraries.** What follows this program's own words in an error, such as the reason of a failed D-Bus connection, a timeout or a program that cannot be started, comes from other libraries and is worded differently. So are the usage and help texts, and the message of a JSON-RPC error; its code is the same.
+- **Options.** Long options cannot be abbreviated.
+- **D-Bus dictionaries.** `dbus_call` sends the entries of a dictionary sorted by key.
 - **Accessibility bus.** Several sessions of one user no longer share one accessibility bus socket, so they do not replace each other's.
+- **Cleanup.** `session_start` after a crash of the compositor first stops the apps and removes the files of the dead session. `session_stop` also stops what an app left running in its process group after the app itself exited.
+- **Private bus.** `session_start` fails when the session's bus refuses the environment for the services it starts, because they would then work on the host's directories.
 - **Window placement.** `window_place` waits up to 0.5 s for the requested frame to be applied before it reports `applied` and `pending`.
 - **Connecting.** `session_connect` waits up to 2 s for a compositor whose Wayland socket exists but whose D-Bus name does not yet.
 - **REPL texts.** An argument out of range gives the same validation error as over MCP, and the summaries in `help` are the published tool descriptions.

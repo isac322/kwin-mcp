@@ -24,7 +24,7 @@ uv sync                       # Build the program and install the test dependenc
 uv run agent-kwin --help      # Run the program
 uv run ruff check .           # Lint the Python test code
 uv run ruff format .          # Format it
-uv run ty check tests python  # Type-check it
+uv run ty check tests         # Type-check it
 uv run pytest tests/unit      # Tests that need no KWin
 uv build                      # Build the sdist and the wheel
 ```
@@ -63,7 +63,7 @@ Other directories:
 
 ## Verification & Sync Checks
 
-1. After changing Rust code, run `cargo fmt --check`, `cargo clippy --locked --all-targets --all-features -- -D warnings` and `cargo test --locked` in `crates/agent-kwin`. After changing Python code, run `uv run ruff check .`, `uv run ruff format --check .`, `uv run ty check tests python` and `uv run pytest tests/unit`.
+1. After changing Rust code, run `cargo fmt --check`, `cargo clippy --locked --all-targets --all-features -- -D warnings` and `cargo test --locked` in `crates/agent-kwin`. After changing Python code, run `uv run ruff check .`, `uv run ruff format --check .`, `uv run ty check tests` and `uv run pytest tests/unit`.
 2. **Verify with a fresh build, not a running server**: An MCP server or session daemon that is already running still has the old code. Build with `cargo build --release` and use `target/release/agent-kwin` from the crate directory, after `agent-kwin session stop --all`. Pass `--retention artifacts=true` to `session start` to keep `/tmp/agent-kwin-screenshots-*` after `session stop`, and remove it manually when done.
 3. **Plugin and documentation sync**: After changing `pyproject.toml`, `crates/agent-kwin/src/tools.json`, or `integrations/claude-code/skills/kwin-desktop-automation/SKILL.md` (the source of truth — never edit the OpenCode mirror directly), run `python3 scripts/sync_plugin_version.py` and `python3 scripts/check_docs_seo.py`.
 

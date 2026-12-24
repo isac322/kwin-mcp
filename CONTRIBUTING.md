@@ -69,7 +69,7 @@ Python tests and scripts, from the repository root, with [ruff](https://docs.ast
 ```bash
 uv run ruff check .
 uv run ruff format --check .
-uv run ty check tests python
+uv run ty check tests
 ```
 
 Key style rules:

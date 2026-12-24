@@ -112,6 +112,7 @@ These changes are intentional. Each one keeps the capability; only the call shap
 - `keyboard_hold(phase="release")` releases the keys that were pressed even if the keyboard layout changed since. (#165)
 - `keyboard_type(method="unicode")` pastes with Shift+Insert when the keyboard layout has no usable V key, such as on a desktop with only a Russian layout. It used to fail there, and on Dvorak, where Ctrl+V now uses the right key. In terminals, which paste another selection on that chord, it fails with an error instead. (#165)
 - `pointer_scroll` refuses a `delta` of more than 559240 units per step. KWin cannot take it, and scrolled the other way while the tool reported success. (#176)
+- Apps of a session start when the server inherited `WAYLAND_SOCKET`. They got the variable too, and it wins over `WAYLAND_DISPLAY`. (#188)
 
 ### Security
 

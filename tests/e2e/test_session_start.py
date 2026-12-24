@@ -24,7 +24,7 @@ from session_harness import live_kwin
 from test_screen_capture_visual import kwin_screens
 
 from driver.core import SESSION_RUNNING_TEXT, AutomationEngine
-from driver.models import NO_RETENTION, Retention, ScreenSize, SessionInfo
+from driver.models import NO_RETENTION, Locator, Retention, ScreenSize, SessionInfo, Wait
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -230,6 +230,18 @@ def _assert_frame_size(engine: AutomationEngine, max_edge: int | None, size: Scr
 
 
 # ── Tests ─────────────────────────────────────────────────────────────────
+
+
+def test_an_inherited_wayland_socket_stays_out_of_the_session(
+    engine: AutomationEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("WAYLAND_SOCKET", "9")
+    engine.session_start(enable_clipboard=True)
+    engine.app_launch("kcalc")
+    found = engine.element_query(Locator(app="kcalc"), wait=Wait(timeout_ms=15000))
+    assert found.wait is not None and found.wait.satisfied, found.render()[:500]
+    engine.clipboard_write("text")
+    assert engine.clipboard_read().text == "text"
 
 
 @pytest.mark.qa("QA-GATE-003")

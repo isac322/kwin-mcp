@@ -736,6 +736,7 @@ fn compositor_vars(
     for name in [
         // The host's display.
         "WAYLAND_DISPLAY",
+        "WAYLAND_SOCKET",
         "DISPLAY",
         // Unset, these fall back to libxkbcommon's defaults.
         "XKB_DEFAULT_VARIANT",
@@ -753,8 +754,14 @@ fn compositor_vars(
     vars
 }
 
-fn set_app_vars(vars: &mut Vars, info: &RunningInfo) {
+fn set_wayland_display(vars: &mut Vars, info: &RunningInfo) {
     set(vars, "WAYLAND_DISPLAY", &info.wayland_socket);
+    // A connected descriptor of this process, which no child gets. It would win over the name.
+    unset(vars, "WAYLAND_SOCKET");
+}
+
+fn set_app_vars(vars: &mut Vars, info: &RunningInfo) {
+    set_wayland_display(vars, info);
     set(vars, "QT_QPA_PLATFORM", "wayland");
     set(vars, "QT_LINUX_ACCESSIBILITY_ALWAYS_ON", "1");
     set(vars, "QT_ACCESSIBILITY", "1");
@@ -799,7 +806,7 @@ fn live_app_vars(mut vars: Vars, info: &RunningInfo, extra_env: &BTreeMap<String
 /// The environment of the engine's own clients of the session.
 fn session_vars(mut vars: Vars, info: &RunningInfo) -> Vars {
     set_dbus_address(&mut vars, info);
-    set(&mut vars, "WAYLAND_DISPLAY", &info.wayland_socket);
+    set_wayland_display(&mut vars, info);
     set_isolated_home(&mut vars, info.home_dir.as_deref());
     set(&mut vars, "QT_QPA_PLATFORM", "wayland");
     unset(&mut vars, "DISPLAY");
@@ -1358,6 +1365,28 @@ mod tests {
         let env = live_app_vars(host, &info, &extra);
         assert_eq!(get(&env, "DISPLAY"), Some(":0"));
         assert_eq!(get(&env, "DBUS_SESSION_BUS_ADDRESS"), Some("unix:path=/other"));
+    }
+
+    /// What the compositor, an app of a virtual session and our own clients get from `host`.
+    fn virtual_environments(host: &Vars) -> [Vars; 3] {
+        let info = RunningInfo { wayland_socket: SOCKET_NAME.to_owned(), ..RunningInfo::default() };
+        let extra = BTreeMap::new();
+        [
+            compositor_vars(host.clone(), None, Path::new("/c"), Path::new("/s"), &extra),
+            virtual_app_vars(host.clone(), &info, &extra),
+            session_vars(host.clone(), &info),
+        ]
+    }
+
+    #[test]
+    fn nothing_inherits_a_connected_wayland_socket() {
+        let host = vars(&[("WAYLAND_SOCKET", "5")]);
+        let info = RunningInfo::default();
+        for env in virtual_environments(&host) {
+            assert_eq!(get(&env, "WAYLAND_SOCKET"), None);
+        }
+        let live = live_app_vars(host, &info, &BTreeMap::new());
+        assert_eq!(get(&live, "WAYLAND_SOCKET"), None);
     }
 
     #[test]

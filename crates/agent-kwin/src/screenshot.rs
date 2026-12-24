@@ -1038,8 +1038,12 @@ impl<'a> Spectacle<'a> {
         if !self.target.wayland_socket.is_empty() {
             command.env("WAYLAND_DISPLAY", self.target.wayland_socket);
         }
-        // Without DISPLAY it cannot reach the host's X server.
-        command.env("QT_QPA_PLATFORM", "wayland").env_remove("DISPLAY");
+        // Without DISPLAY it cannot reach the host's X server. WAYLAND_SOCKET, a descriptor of
+        // this process, would win over WAYLAND_DISPLAY.
+        command
+            .env("QT_QPA_PLATFORM", "wayland")
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_SOCKET");
 
         let finished = run_bounded(&mut command, Duration::from_secs_f64(timeout_s))?;
         let stderr = finished.stderr.trim();

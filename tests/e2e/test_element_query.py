@@ -104,6 +104,7 @@ UNAVAILABLE_REASONS = frozenset(
         "not-showing",
         "not-visible",
         "inactive-desktop",
+        "inactive-activity",
         "desktop-unavailable",
         "unmapped",
         "not-answering",

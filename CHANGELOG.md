@@ -100,7 +100,7 @@ These changes are intentional. Each one keeps the capability; only the call shap
 
 ### Fixed
 
-- Element coordinates are withheld when AT-SPI does not report both `visible` and `showing`, or when the matched KWin window is on another virtual desktop. Such elements keep their refs and actions.
+- Element coordinates are withheld when AT-SPI does not report both `visible` and `showing`, or when the matched KWin window is on another virtual desktop or another activity (#204). Such elements keep their refs and actions.
 - ScreenShot2 captures show the area outside every output as transparent instead of undefined pixels.
 - `app_launch` refuses a NUL byte in the command or an env value, and an env name that is empty or contains `=` or NUL, with an error that names the field.
 - The error of a failed `session_start` contains at most the last 4096 bytes of the session's stderr. It used to contain all of it, however long. (#182)

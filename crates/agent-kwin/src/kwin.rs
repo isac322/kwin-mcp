@@ -57,6 +57,13 @@ for (var i = 0; i < windows.length; i++) {
     for (var k = 0; k < w.desktops.length; k++) {
         desktopIds.push(String(w.desktops[k].id));
     }
+    // The rule of KWin's Window::isOnCurrentActivity: no activity means all of them.
+    var onCurrentActivity = w.activities.length === 0;
+    for (var a = 0; a < w.activities.length; a++) {
+        if (String(w.activities[a]) === String(workspace.currentActivity)) {
+            onCurrentActivity = true;
+        }
+    }
     out.push({
         pid: w.pid, id: String(w.internalId),
         resourceClass: String(w.resourceClass), caption: w.caption,
@@ -67,7 +74,7 @@ for (var i = 0; i < windows.length; i++) {
         active: w === workspace.activeWindow,
         closeable: w.closeable, moveable: w.moveable, resizeable: w.resizeable,
         desktops: desktopIds, onAllDesktops: w.onAllDesktops,
-        currentDesktop: currentId,
+        currentDesktop: currentId, onCurrentActivity: onCurrentActivity,
         transient: w.transient,
         transientFor: w.transientFor ? String(w.transientFor.internalId) : null,
         modal: w.modal,
@@ -378,6 +385,7 @@ callDBus("{sink}", "{path}", "{sink}", "Report", JSON.stringify({
 /// desktop ids (empty in KWin 6 when `on_all_desktops`). `current_desktop` is the current
 /// desktop id from the same KWin snapshot, or None when KWin reports no current desktop. An
 /// empty `desktops` list means all desktops only when `on_all_desktops` is true.
+/// `on_current_activity` is KWin's own answer for Plasma's activities.
 /// `transient_for` is the id of the window this one is transient for, or None; `transient`
 /// without `transient_for` is an X11 group transient, whose main windows a script cannot see.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -405,6 +413,7 @@ pub struct KWinWindow {
     pub on_all_desktops: bool,
     #[serde(default, deserialize_with = "usable_id")]
     pub current_desktop: Option<String>,
+    pub on_current_activity: bool,
     pub transient: bool,
     // `deserialize_with` makes a nullable field required: its absence is a malformed record.
     #[serde(deserialize_with = "Option::deserialize")]
@@ -1112,7 +1121,8 @@ pub(crate) mod fake {
             "managed": true, "deleted": false, "desktop": false, "dock": false,
             "notification": false, "active": false, "closeable": true, "moveable": true,
             "resizeable": true, "desktops": ["d1"], "onAllDesktops": false,
-            "currentDesktop": "d1", "transient": false, "transientFor": null, "modal": false,
+            "currentDesktop": "d1", "onCurrentActivity": true,
+            "transient": false, "transientFor": null, "modal": false,
             "frame": [10.5, 20, 400, 300], "client": [11.5, 50, 400, 270],
             "buffer": [114.6, -2.4, 1050, 780]
         });

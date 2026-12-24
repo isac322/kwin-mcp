@@ -2353,7 +2353,7 @@ impl Found {
     /// Turn window-local extents into screen coordinates, or mark them unavailable.
     ///
     /// Element-level problems win over mapping problems. An offset is usable only when the element
-    /// is both visible and showing and its window is on the current virtual desktop.
+    /// is both visible and showing and its window is on the current virtual desktop and activity.
     fn place(&mut self, mapping: &Mapping<'_>) {
         let element = &mut self.element;
         element.window_id = mapping.window.map(|window| window.id.clone());
@@ -2368,6 +2368,8 @@ impl Found {
                     Err("not-showing")
                 } else if !has_state("visible") {
                     Err("not-visible")
+                } else if !window.on_current_activity {
+                    Err("inactive-activity")
                 } else if window.on_all_desktops {
                     Ok((extents, offset))
                 } else if window.desktops.is_empty() {
@@ -2521,7 +2523,8 @@ fn caption_consistent(caption: &str, name: &str) -> bool {
     caption.strip_prefix(&name).is_some_and(|rest| rest.is_empty() || rest.starts_with(" — "))
 }
 
-/// Identity, desktop membership and geometry of the windows of `owners`, to compare snapshots.
+/// Identity, desktop and activity membership and geometry of the windows of `owners`, to compare
+/// snapshots.
 fn window_keys<'w>(windows: &'w [KWinWindow], owners: &BTreeSet<i64>) -> BTreeSet<impl Ord + 'w> {
     windows
         .iter()
@@ -2529,7 +2532,11 @@ fn window_keys<'w>(windows: &'w [KWinWindow], owners: &BTreeSet<i64>) -> BTreeSe
         .map(|window| {
             (
                 (window.id.as_str(), window.pid, window.caption.as_str()),
-                (window.current_desktop.as_deref(), window.on_all_desktops),
+                (
+                    window.current_desktop.as_deref(),
+                    window.on_all_desktops,
+                    window.on_current_activity,
+                ),
                 window.desktops.iter().map(String::as_str).collect::<BTreeSet<_>>(),
                 (window.client, window.buffer),
             )
@@ -2939,6 +2946,7 @@ mod tests {
             desktops: vec!["d1".to_owned()],
             on_all_desktops: false,
             current_desktop: Some("d1".to_owned()),
+            on_current_activity: true,
             transient: false,
             transient_for: None,
             modal: false,
@@ -3946,6 +3954,7 @@ mod tests {
                 (None, "windows-changed"),
             ),
             (KWinWindow { on_all_desktops: true, ..base.clone() }, (None, "windows-changed")),
+            (KWinWindow { on_current_activity: false, ..base.clone() }, (None, "windows-changed")),
         ] {
             let before = std::slice::from_ref(&base);
             let context = format!("{after:?}");
@@ -4098,6 +4107,18 @@ mod tests {
             let element = place(&ON_SCREEN, EXTENTS, &mapped(&window));
             assert_eq!(element.unavailable.as_deref(), reason, "{window:?}");
             assert_eq!(element.rect.is_some(), reason.is_none(), "{window:?}");
+            assert_eq!(element.window_id.as_deref(), Some("w1"));
+        }
+    }
+
+    #[test]
+    fn a_click_rectangle_needs_a_window_on_the_current_activity() {
+        for on_all_desktops in [false, true] {
+            let window =
+                KWinWindow { on_current_activity: false, on_all_desktops, ..kcalc_window() };
+            let element = place(&ON_SCREEN, EXTENTS, &mapped(&window));
+            assert_eq!(element.rect, None);
+            assert_eq!(element.unavailable.as_deref(), Some("inactive-activity"));
             assert_eq!(element.window_id.as_deref(), Some("w1"));
         }
     }

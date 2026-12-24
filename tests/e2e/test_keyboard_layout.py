@@ -60,6 +60,8 @@ def _desktop(
         f"[Layout]\nLayoutList={layouts}\nVariantList={variants}\nUse=true\n"
         f"Options={options}\nResetOldOptions=true\n"
     )
+    # A key that repeats while it is held would add events at any time.
+    (config / "kcminputrc").write_text("[Keyboard]\nKeyRepeat=nothing\n")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
     with live_kwin() as live:
         yield live
@@ -254,6 +256,7 @@ def test_held_symbols_keep_their_hidden_modifiers_to_themselves(
         assert "keyboard_hold(phase='release', keys='/')" in error, error
         assert engine.keyboard_hold("press", "?").held == HeldInput(keys=["/", "?"])
         assert engine.keyboard_hold("release", "/").held == HeldInput(keys=["?"])
+        probe.settle()
         events = _key_events(probe, lambda: engine.keyboard_hold("release", "?"))
         assert [(kind, code) for kind, _, code in events] == [
             ("key_release", 12 + _X),
@@ -261,7 +264,7 @@ def test_held_symbols_keep_their_hidden_modifiers_to_themselves(
         ]
         assert _pressed(probe, "ctrl+z") == ["Control_L", "z"]
 
-        _key_events(probe, lambda: engine.keyboard_hold("press", "@"))
+        engine.keyboard_hold("press", "@")
         error = _refused(probe, lambda: engine.keyboard_type("é", method="unicode"))
         assert "@ is held by keyboard_hold" in error, error
         assert engine.keyboard_hold("release", "@").held == HeldInput()

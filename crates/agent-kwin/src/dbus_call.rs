@@ -8,8 +8,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use indexmap::IndexMap;
-use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
+use quick_xml::{Reader, XmlVersion};
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use zbus::{DBusError, DynamicType, Message, Signature, Variant};
 
@@ -278,7 +278,9 @@ fn introspected_in_signatures(xml: &str, interface: &str, method: &str) -> Optio
 /// The outer None means malformed XML, the inner one an absent attribute.
 fn attribute(element: &BytesStart<'_>, name: &str) -> Option<Option<String>> {
     match element.try_get_attribute(name).ok()? {
-        Some(attribute) => Some(Some(attribute.unescape_value().ok()?.into_owned())),
+        Some(attribute) => {
+            Some(Some(attribute.normalized_value(XmlVersion::Implicit1_0).ok()?.into_owned()))
+        }
         None => Some(None),
     }
 }

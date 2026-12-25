@@ -39,7 +39,7 @@ futures-util = "0.3"
 indexmap = { version = "2", features = ["serde"] }
 libc = "0.2"
 png = "0.18"
-quick-xml = "0.38"
+quick-xml = "0.41"
 regex = "1"
 reis = "0.7"
 rmcp = { version = "3.17", features = ["server", "transport-io", "elicitation"] }

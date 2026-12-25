@@ -1631,7 +1631,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ================================================================================
-quick-xml 0.38.4 (MIT)
+quick-xml 0.41.0 (MIT)
 ================================================================================
 
 The MIT License (MIT)

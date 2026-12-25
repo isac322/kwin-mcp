@@ -97,6 +97,7 @@ These changes are intentional. Each one keeps the capability; only the call shap
 25. **A window selector matches all its fields.** 0.12's `window_id` took precedence over `app_name`; `window={id, app_id}` selects a window only if both match.
 26. **`|` separates action names.** `element_act(action="Press|click")` tries one name after the other, so an action whose own name contains `|` cannot be named. An empty `modifiers` text means none, and so does an empty field of a window selector.
 27. **Small results changed.** A `dbus_call` without a reply value prints `(no reply)` instead of an empty text. `keyboard_type(method="unicode")` with an empty text succeeds and sends nothing instead of failing after Ctrl+V. `true` and `false` are no longer accepted as numbers. `pointer_scroll(delta=0)` still moves the pointer.
+28. **Result texts.** Beyond the renamed tools, results say more: how `keyboard_type` sent the text (`Route: ...`), the resource of the app's log (`Log resource: ...`), a header line in `app_log`, `NOT SATISFIED: ...` for a wait that timed out, `Still held: ...` while input is held, and the button and duration of a gesture.
 
 ### Fixed
 

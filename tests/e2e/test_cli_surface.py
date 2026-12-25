@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from kwin_oracle import KWinOracle
-from mcp_harness import REMOVED_TOOL_NAMES, TOOL_NAMES, running_mcp_server
+from mcp_harness import TOOL_NAMES, running_mcp_server
 from probe_session import (
     PROBE_APP,
     PROBE_COMMAND,
@@ -45,9 +45,7 @@ from probe_session import (
 )
 from session_harness import live_kwin
 
-from kwin_mcp.cli import KwinMcpShell
-from kwin_mcp.core import AutomationEngine
-from kwin_mcp.models import (
+from driver.models import (
     ElementPoint,
     Locator,
     Point,
@@ -61,6 +59,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from mcp_harness import McpTestClient
+
+    from driver.core import AutomationEngine
 
 CLI_TIMEOUT_S = 60.0
 STOP_TIMEOUT_S = 60.0
@@ -270,50 +270,6 @@ def _wait_dead(pids: set[int], timeout_s: float = 15.0) -> None:
     while any(_is_live(pid) for pid in pids):
         assert time.monotonic() < deadline, {pid: _proc_state(pid) for pid in pids}
         time.sleep(0.1)
-
-
-# ── QA-CLI-001: the command set ─────────────────────────────────────────────
-
-
-def _help_listing(stdout: str) -> dict[str, str]:
-    lines = stdout.splitlines()
-    assert lines[:2] == ["Available commands:", ""], stdout[:500]
-    listing: dict[str, str] = {}
-    for line in lines[2:]:
-        if not line:
-            break
-        match = re.fullmatch(r"  (\S+) +(.*)", line)
-        assert match is not None, line
-        listing[match.group(1)] = match.group(2)
-    return listing
-
-
-@pytest.mark.qa("QA-CLI-001")
-def test_cli_has_29_commands_and_rejects_old_names() -> None:
-    # No KWin on PATH: listing the commands must not need a session or KWin.
-    env = _cli_env({"PATH": str(Path(_cli_path()).parent)})
-    assert shutil.which("kwin_wayland", path=env["PATH"]) is None
-    old_names = [*REMOVED_TOOL_NAMES, "screenshot_data", "accessibility_tree_data"]
-    result = _pipe("help\n" + "".join(f"{name}\n" for name in old_names) + "quit\n", env=env)
-
-    assert result.returncode == 0, result.stderr
-    assert result.stderr == ""
-    assert "kwin-mcp>" not in result.stdout
-    listing = _help_listing(result.stdout)
-    assert set(listing) == set(TOOL_NAMES), set(listing) ^ set(TOOL_NAMES)
-    assert len(listing) == 29
-    assert not [name for name in listing if name.endswith("_data")]
-    for name, doc in listing.items():
-        method = getattr(AutomationEngine, name)
-        assert doc == (method.__doc__ or "").split("\n")[0], (name, doc)
-    tail = result.stdout.split("\n\n")[2].splitlines()[:2]
-    assert [line.split()[0] for line in tail] == ["help", "quit"], tail
-    assert result.stdout.split("\n\n")[2].splitlines()[2:] == [_unknown(n) for n in old_names]
-
-    shell_commands = {
-        name.removeprefix("do_") for name in dir(KwinMcpShell) if name.startswith("do_")
-    }
-    assert shell_commands == {"help", "quit", "exit", "EOF"}, shell_commands
 
 
 # ── QA-GATE-007: the engine re-checks every gate ────────────────────────────
@@ -679,7 +635,7 @@ def test_cli_errors_pipe_mode_and_cleanup(cli: list[_Cli]) -> None:
         assert block.startswith("Error: "), (line, block)
     # The pipe continued past every error: the unknown command and session_info ran.
     assert result.stdout == f"{_unknown('nosuchcommand')}\nNo session running.\n", result.stdout
-    assert "kwin-mcp>" not in result.stdout
+    assert "agent-kwin>" not in result.stdout
 
     # EOF runs session_stop and the orphan sweep, even with signals during teardown.
     kwin_before = _live_kwin_pids()
@@ -704,6 +660,19 @@ def test_cli_errors_pipe_mode_and_cleanup(cli: list[_Cli]) -> None:
     assert "Session stopped." in rest.splitlines(), (rest, err)
     assert "Traceback" not in err, err
     _wait_dead({app_pid, *session_kwin})
+
+
+def test_a_signal_ends_an_element_wait_and_stops_the_session(cli: list[_Cli]) -> None:
+    process = _open(cli)
+    process.ok(_line("session_start", SCREEN), timeout_s=120)
+    assert process.proc.stdin is not None
+    wait = {"locator": {"query": "No Such Element"}, "wait": {"timeout_ms": 60_000}}
+    process.proc.stdin.write(_line("element_query", wait) + "\n")
+    process.proc.stdin.flush()
+    time.sleep(1.5)
+    process.proc.send_signal(signal.SIGINT)
+    lines = [process.next_line() for _ in range(4)]
+    assert lines == ["", "Interrupted.", "Stopping session...", "Session stopped."], lines
 
 
 # ── QA-CLI-007: --default-live-session changes only the intro ───────────────
@@ -755,15 +724,15 @@ def test_cli_default_live_session_intro_only() -> None:
         ["--default-live-session"],
         f"{_line('session_start', SCREEN)}\nsession_info\nquit\n",
     )
-    assert "kwin-mcp CLI (live session mode). Type 'help' for commands, 'quit' to exit." in live
-    assert "kwin-mcp[live]> " in live, live
+    assert "agent-kwin CLI (live session mode). Type 'help' for commands, 'quit' to exit." in live
+    assert "agent-kwin[live]> " in live, live
     assert "Session started. Wayland socket:" in live, live
     assert "Session: virtual. Wayland socket:" in live, live
     assert "Session stopped." in live, live
 
     plain = _tty([], "quit\n")
-    assert "kwin-mcp CLI. Type 'help' for commands, 'quit' to exit." in plain, plain
-    assert "kwin-mcp> " in plain, plain
+    assert "agent-kwin CLI. Type 'help' for commands, 'quit' to exit." in plain, plain
+    assert "agent-kwin> " in plain, plain
     assert "live session mode" not in plain
 
     # Only the intro and prompt change: the commands and their help are identical.

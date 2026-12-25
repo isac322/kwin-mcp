@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.metadata
 import json
 import re
 import time
@@ -215,6 +214,7 @@ async def test_default_live_session_switches_session_tool_recommendations() -> N
     assert "virtual" in start_description
 
 
+@pytest.mark.qa("QA-MCP-016")
 async def test_engine_exception_is_a_tool_error_and_server_survives() -> None:
     async with running_mcp_server() as client:
         await client.call_structured("session_start", SESSION_ARGUMENTS)
@@ -239,8 +239,8 @@ async def test_initialize_reports_kwin_mcp_server_name_and_package_version() -> 
     async with running_mcp_server() as client:
         server_info = client.initialize_result.server_info
 
-    assert server_info.name == "kwin-mcp"
-    assert server_info.version == importlib.metadata.version("kwin-mcp")
+    assert server_info.name == "agent-kwin"
+    assert server_info.version == "1.0.0"
 
 
 @pytest.mark.qa("QA-SURF-007")
@@ -637,7 +637,7 @@ async def test_client_cancellation_leaves_server_healthy() -> None:
                     "method": "tools/call",
                     "params": {
                         "name": "element_query",
-                        "arguments": {"locator": NEVER, "wait": {"timeout_ms": 3000}},
+                        "arguments": {"locator": NEVER, "wait": {"timeout_ms": 30000}},
                         "_meta": {"progressToken": "cancelled-wait"},
                     },
                 }
@@ -665,9 +665,8 @@ async def test_client_cancellation_leaves_server_healthy() -> None:
             assert "error" not in info, info
             assert info["result"]["isError"] is False, info
             assert info["result"]["structuredContent"]["session"] is not None, info
-            # session_info ran on the tool thread after the wait body finished.
-            assert answered - submitted >= 3.0 * 0.9, answered - submitted
-            assert answered - submitted <= 3 * 3.0, answered - submitted
+            # The cancelled wait does not hold the tool thread until its timeout.
+            assert answered - submitted < 10.0, answered - submitted
 
             # Anything still in flight arrives within a second; nothing more may.
             with anyio.move_on_after(1.0):

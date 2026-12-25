@@ -8,7 +8,6 @@ window zoo (dialog, popup, panel) and small GTK probes.
 from __future__ import annotations
 
 import os
-import subprocess
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -19,14 +18,13 @@ from kwin_oracle import KWinOracle, OracleWindow
 from kwin_rules import WindowRule, install_rules
 from window_zoo import APP_ID, MAIN_CAPTION, ZooProcess
 
-import kwin_mcp.core as core
-from kwin_mcp.models import Locator, Window, WindowSelector
+from driver.models import Locator, Window, WindowSelector
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
-    from kwin_mcp.core import AutomationEngine
-    from kwin_mcp.models import AppLaunchResult, ElementList, SessionInfo
+    from driver.core import AutomationEngine
+    from driver.models import AppLaunchResult, ElementList, SessionInfo
 
 KCALC_CLIENT_SIZE = (640, 480)
 STATE_TIMEOUT_S = 10.0
@@ -168,19 +166,7 @@ def zoo(kcalc_session: AutomationEngine, oracle: KWinOracle) -> Iterator[ZooProc
         yield app
 
 
-def _engine_with_timed_out_kwin_query(monkeypatch: pytest.MonkeyPatch) -> AutomationEngine:
-    engine = core.AutomationEngine()
-    monkeypatch.setattr(engine, "_require_session", lambda: object())
-    monkeypatch.setattr(engine, "_session_env", lambda: {})
-
-    def time_out(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
-        raise subprocess.TimeoutExpired(cmd="kwin_mcp.geometry", timeout=30)
-
-    monkeypatch.setattr(core.subprocess, "run", time_out)
-    return engine
-
-
-# ── active marker (ported from test_observation_tools.py) ────────────────
+# ── active marker ────────────────
 
 
 def test_window_list_marks_the_active_window(
@@ -234,7 +220,7 @@ def test_window_list_marks_a_focused_top_level_window(
     assert [w.id for w in others] == [probe_window.id], others
 
 
-# ── geometry (ported from test_window_geometry.py) ───────────────────────
+# ── geometry ───────────────────────
 
 
 def test_client_geometry_is_centred_on_the_screen(
@@ -286,15 +272,6 @@ def test_unknown_app_id_returns_empty_list_not_error(kcalc_session: AutomationEn
     assert listed.windows == [], listed
     # The 0.11 window_geometry empty text, unchanged.
     assert listed.render() == "No windows found for 'no-such-application'."
-
-
-def test_window_list_reports_kwin_query_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    engine = _engine_with_timed_out_kwin_query(monkeypatch)
-
-    with pytest.raises(
-        RuntimeError, match=r"^Window list unavailable: KWin query timed out after 30s$"
-    ):
-        engine.window_list(WindowSelector(app_id="kcalc"))
 
 
 # ── fields and filters (QA list) ─────────────────────────────────────────

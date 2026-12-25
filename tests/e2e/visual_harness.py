@@ -72,7 +72,7 @@ class NestedVisualKWin:
         """Override inherited X11 forcing when the compositor is native virtual."""
         return {
             "DISPLAY": self.x_display,
-            "KWIN_MCP_X11_SCREENSHOT": "1" if self.x_display else "0",
+            "AGENT_KWIN_X11_SCREENSHOT": "1" if self.x_display else "0",
         }
 
 
@@ -862,6 +862,8 @@ def nested_visual_kwin(
                 raise _StartupError(f"native capture readiness failed: {error}") from error
             screenshot_service_available = True
 
+        # KWin answers on D-Bus before it has drawn its first frame.
+        time.sleep(0.5)
         yield NestedVisualKWin(
             dbus_address=dbus_address,
             wayland_display=wayland_display,

@@ -32,7 +32,7 @@ from PIL import Image
 from visual_harness import nested_visual_kwin
 from window_zoo import APP_ID, ZooProcess
 
-from kwin_mcp.core import NO_SESSION_TEXT
+from driver.core import NO_SESSION_TEXT
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable, Iterator
@@ -274,7 +274,7 @@ def visual() -> Iterator[NestedVisualKWin]:
         yield nested
 
 
-# ── ported from 0.11 test_mcp_features.py ───────────────────────────────
+# ── the tool list and errors ───────────────────────────────
 
 
 def _no_session_lines(tool: str) -> tuple[str, ...]:

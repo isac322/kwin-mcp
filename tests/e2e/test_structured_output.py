@@ -340,7 +340,7 @@ def _tokens(value: object, key: str = "") -> list[tuple[str, str]]:
     return []
 
 
-# ── ported 0.11 checks ───────────────────────────────────────────────────
+# ── 0.11 checks ───────────────────────────────────────────────────
 
 
 @pytest.mark.anyio
@@ -438,7 +438,10 @@ async def test_typed_tools_return_schema_valid_structured_content_matching_text(
             tree_text = record.calls[-1].text
             elements = tree["elements"]
             assert elements, tree_text[:500]
-            assert tree_text.startswith(f"Found {len(elements)} elements matching app='kwrite':\n")
+            assert tree["depth_limit"]["max_depth"] == 15, tree["depth_limit"]
+            note, header, *_ = tree_text.splitlines()
+            assert note.startswith("Note: elements below max_depth=15 were not searched"), note
+            assert header == f"Found {len(elements)} elements matching app='kwrite':"
             assert elements[0]["depth"] == 0, elements[0]
             assert elements[0]["role"] == "application", elements[0]
             assert "kwrite" in elements[0]["name"].lower(), elements[0]
@@ -457,6 +460,9 @@ async def test_typed_tools_return_schema_valid_structured_content_matching_text(
                 },
                 "elements": [],
                 "wait": None,
+                "warnings": [],
+                "unanswered": [],
+                "depth_limit": None,
             }, empty
             assert record.calls[-1].text == f"No elements found matching app='{MISSING_NAME}'"
 
@@ -501,7 +507,7 @@ async def test_typed_tools_return_schema_valid_structured_content_matching_text(
 @pytest.mark.parametrize("era", ERAS)
 @pytest.mark.anyio
 async def test_every_tool_structured_content_validates(era: str) -> None:
-    """Every call of the tours validates against the raw pydantic schema as well."""
+    """Every call of the tours validates against the published output schema."""
     calls = await _tour(era)
 
     violations: list[str] = []
@@ -682,10 +688,11 @@ async def test_unicode_round_trip() -> None:
         assert f'"{name}"' in elements_text, elements_text
     window = next(w for w in windows["windows"] if w["id"] == oracle_window.id)
     assert window["caption"] == oracle_window.caption == UNICODE_CAPTION, window
-    assert f'- {window["app_id"]} "{UNICODE_CAPTION}"' in windows_text, windows_text
+    # Text stays readable; only the character that would reorder the line is escaped.
+    caption = UNICODE_CAPTION.replace("\u202e", "\\u202e")
+    assert f'- {window["app_id"]} "{caption}"' in windows_text, windows_text
     for text in (elements_text, windows_text):
-        assert "\\u202e" not in text and "\\U0001f" not in text, text
-    assert "\u202e" in windows_text, windows_text
+        assert "\u202e" not in text and "\\U0001f" not in text, text
 
 
 @pytest.mark.qa("QA-ELEM-043")
@@ -710,12 +717,13 @@ async def test_injection_shaped_text_is_data() -> None:
         ) = await _live_zoo_calls(live)
 
     # The hostile name is data: one TextContent block, the exact string in structured
-    # content, and in the text exactly once per element / window that carries it.
+    # content, and in the text, escaped, exactly once per element / window that carries it.
+    escaped = INJECTION_TEXT.replace('"', '\\"').replace("\x1b", "\\x1b")
     assert blocks == window_blocks == 1
     injected = [e for e in elements["elements"] if e["name"] == INJECTION_TEXT]
     assert Counter((e["role"], e["name"]) for e in injected) == oracle_names, injected
-    assert elements_text.count(INJECTION_TEXT) == len(injected), elements_text
+    assert elements_text.count(f'"{escaped}"') == len(injected), elements_text
     window = next(w for w in windows["windows"] if w["id"] == oracle_window.id)
     assert window["caption"] == oracle_window.caption == INJECTION_TEXT, window
     captioned = [w for w in windows["windows"] if w["caption"] == INJECTION_TEXT]
-    assert windows_text.count(INJECTION_TEXT) == len(captioned) == 1, windows_text
+    assert windows_text.count(f'"{escaped}"') == len(captioned) == 1, windows_text

@@ -35,8 +35,6 @@ from session_harness import live_kwin
 from window_zoo import APP_ID as ZOO_APP_ID
 from window_zoo import ZooProcess
 
-from kwin_mcp.server import EXIT_DRAIN_SECONDS, EXIT_REPORT_SECONDS
-
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
@@ -47,8 +45,10 @@ pytestmark = pytest.mark.anyio
 
 Client = McpTestClient | ModernMcpTestClient
 SESSION_ARGUMENTS = {"screen_width": 1280, "screen_height": 800}
-SCREENSHOT_IMAGES_FLAG = "--screenshot-images"
 APP_WAIT = {"timeout_ms": 15_000}
+# The exit path's bounds: waiting for the final session_stop to start, and for the stderr report.
+EXIT_DRAIN_SECONDS = 2.0
+EXIT_REPORT_SECONDS = 1.0
 UNKNOWN_WINDOW_ID = "{00000000-0000-0000-0000-000000000000}"
 BAD_BINARY = "definitely-not-a-real-binary"
 STALE_REF = "e999.1"
@@ -105,19 +105,6 @@ MINIMAL_ARGUMENTS: dict[str, dict[str, Any]] = {
     "wayland_list": {},
 }
 assert tuple(MINIMAL_ARGUMENTS) == TOOL_NAMES
-
-# Loaded into the server process through PYTHONPATH: libei cannot be loaded, so
-# sessions start without an input backend (the server's own code is untouched).
-_NO_LIBEI_SITECUSTOMIZE = """\
-import kwin_mcp.input as _input
-
-
-def _missing_libei():
-    raise OSError("libei.so.1: cannot open shared object file (test fault injection)")
-
-
-_input._load_libei = _missing_libei
-"""
 
 
 @pytest.fixture
@@ -240,32 +227,6 @@ async def _error_table(client: Client, after_each: Callable[[], Awaitable[None]]
         if zoo is not None:
             await anyio.to_thread.run_sync(zoo.stop)
         await client.call_structured("session_stop")
-
-
-async def _no_input_backend_error(era: str, tmp_path: Path) -> None:
-    """A session whose input backend could not start: every input tool names EIS."""
-    (tmp_path / "sitecustomize.py").write_text(_NO_LIBEI_SITECUSTOMIZE, encoding="utf-8")
-    env = {"PYTHONPATH": str(tmp_path)}
-    async with running_client(era, SCREENSHOT_IMAGES_FLAG, env=env) as client:
-        info, _ = await client.call_structured("session_start", SESSION_ARGUMENTS)
-        try:
-            assert info["input_backend"] is None, info
-            for tool in ("pointer_click", "keyboard_press", "touch_tap"):
-                assert await _tool_error(client, tool, MINIMAL_ARGUMENTS[tool]) == NO_INPUT
-        finally:
-            await client.call_structured("session_stop")
-
-
-@pytest.mark.qa("QA-MCP-013")
-@pytest.mark.parametrize("era", ERAS)
-async def test_tool_error_two_line_format_table(era: str, tmp_path: Path) -> None:
-    async with running_client(era, SCREENSHOT_IMAGES_FLAG) as client:
-
-        async def listing_unchanged() -> None:
-            assert [tool.name for tool in await client.list_tools()] == list(TOOL_NAMES)
-
-        await _error_table(client, listing_unchanged)
-    await _no_input_backend_error(era, tmp_path)
 
 
 # ── QA-MCP-014: absence and refusals are data ─────────────────────────────
@@ -478,8 +439,7 @@ async def _read_until_eof(client: Any, timeout_s: float) -> list[dict[str, Any]]
 def _server_pid() -> int:
     """PID of the kwin-mcp server the harness spawned (this test's only child).
 
-    The entry point is a script, so exec resolves to the interpreter: argv[0]
-    is ``python`` and the ``kwin-mcp`` name appears as a later argument.
+    ``kwin-mcp`` replaces itself with ``agent-kwin mcp``.
     """
     me = os.getpid()
     pids: list[int] = []
@@ -493,7 +453,7 @@ def _server_pid() -> int:
             continue
         if fields[0] == b"Z" or int(fields[1]) != me:
             continue
-        if any(os.path.basename(arg) == b"kwin-mcp" for arg in args):
+        if any(os.path.basename(arg) == b"agent-kwin" for arg in args):
             pids.append(int(proc_dir.name))
     assert len(pids) == 1, f"expected one kwin-mcp child process, found {pids}"
     return pids[0]
@@ -502,12 +462,9 @@ def _server_pid() -> int:
 @pytest.mark.qa("QA-MCP-026")
 async def test_shutdown_gate_queued_call_not_executed(tmp_path: Path) -> None:
     log_path = tmp_path / "probe-events.jsonl"
-    # Shutdown comes from SIGTERM, not stdin EOF: on EOF the SDK's dispatcher cancels
-    # every pending handler task before the exit path sets _shutdown, so a queued
-    # call's tool-thread submission is destroyed before it can run and the gate
-    # inside it is never reached. A signal leaves the handlers (and their queued
-    # submissions) pending, so each queued call starts on the tool thread only after
-    # _shutdown is set — exactly the work the gate refuses.
+    # Shutdown comes from SIGTERM, not stdin EOF: on EOF the protocol loop drops pending
+    # requests, and the gate would never be reached. A signal leaves them queued on the tool
+    # thread, where each starts only after the shutdown flag is set.
     # The in-flight wait finishes inside the drain, then the serialized session_stop
     # and the report run: 3x that sum bounds the exit.
     exit_bound = 3 * (5.0 + EXIT_DRAIN_SECONDS + EXIT_REPORT_SECONDS)

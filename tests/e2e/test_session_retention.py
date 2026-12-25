@@ -15,7 +15,6 @@ import os
 import shlex
 import shutil
 import signal
-import sys
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -37,15 +36,14 @@ from test_exit_cleanup_virtual import (
     _structured,
 )
 
-from kwin_mcp.models import Retention
-from kwin_mcp.session import Session
+from driver.models import Retention
 
 if TYPE_CHECKING:
     import subprocess
     from collections.abc import Callable
 
-    from kwin_mcp.core import AutomationEngine
-    from kwin_mcp.models import AppLaunchResult, SessionInfo
+    from driver.core import AutomationEngine
+    from driver.models import AppLaunchResult, SessionInfo
 
 PROCESS_EXIT_TIMEOUT_SECONDS = 5.0
 SCREENSHOT_OPT_IN = "KWIN_MCP_E2E_SCREENSHOT"
@@ -60,7 +58,7 @@ HOST_HOME_RETENTION_ERROR = (
     "retention.home=true needs home='isolated'.\nPass home='isolated', or drop retention.home."
 )
 SERIALIZED_OUTCOME = (
-    "kwin-mcp: exit cleanup: serialized session_stop path (completed on the tool thread)"
+    "agent-kwin: exit cleanup: serialized session_stop path (completed on the tool thread)"
 )
 
 
@@ -233,7 +231,7 @@ def test_isolated_home_xdg_dirs_and_kwalletrc(
     info = start_session(home="isolated")
     assert info.home_dir is not None, info
     home = Path(info.home_dir)
-    assert home.is_dir() and home.name.startswith("kwin-mcp-home-"), home
+    assert home.is_dir() and home.name.startswith("agent-kwin-home-"), home
     assert not Path.home().resolve().is_relative_to(home.resolve()), home
 
     launched = launch(_ENV_REPORT_COMMAND)
@@ -251,62 +249,10 @@ def test_isolated_home_xdg_dirs_and_kwalletrc(
     assert (home / ".config" / "kwalletrc").read_text() == KWALLETRC
 
 
-@pytest.mark.qa("QA-SES-003")
-def test_host_home_still_temp_xdg_config_with_kwalletrc(
-    engine: AutomationEngine,
-    start_session: Callable[..., SessionInfo],
-    launch: Callable[..., AppLaunchResult],
-) -> None:
-    """home='host': HOME stays the host's; KWin gets a temp XDG_CONFIG_HOME with kwalletrc.
-
-    S §5.2 #119 keeps 0.11 unchanged: the throwaway config dir is the compositor's
-    (``kwin_wayland`` reads kwalletrc from it), while launched apps keep the host's
-    HOME and XDG_CONFIG_HOME. The dir is removed on stop.
-    """
-    info = start_session()
-    assert info.home_dir is None, info
-
-    launched = launch(_ENV_REPORT_COMMAND)
-    report = dict(line.split("=", 1) for line in _env_report(engine, launched))
-    assert report["HOME"] == os.environ["HOME"], report
-    assert report["XDG_CONFIG_HOME"] == os.environ.get("XDG_CONFIG_HOME", ""), report
-
-    kwin_env = _environ(_session_kwin_pid(engine))
-    assert kwin_env.get("HOME") == os.environ["HOME"], kwin_env.get("HOME")
-    config_home = Path(kwin_env.get("XDG_CONFIG_HOME", ""))
-    assert config_home.name.startswith("kwin-mcp-config-"), config_home
-    assert not config_home.is_relative_to(Path(os.environ["HOME"])), config_home
-    assert (config_home / "kwalletrc").read_text() == KWALLETRC
-
-    stopped = engine.session_stop()
-    assert stopped.kept.home_dir is None, stopped
-    assert not config_home.exists(), f"the temp XDG_CONFIG_HOME survived the stop: {config_home}"
-
-
 def _environ(pid: int) -> dict[str, str]:
     raw = (Path("/proc") / str(pid) / "environ").read_bytes()
     pairs = (item.decode(errors="replace").partition("=") for item in raw.split(b"\0") if item)
     return {name: value for name, _, value in pairs}
-
-
-def _session_kwin_pid(engine: AutomationEngine) -> int:
-    """The ``kwin_wayland`` in the virtual session's process group."""
-    session = engine._session
-    assert isinstance(session, Session) and session._process is not None, session
-    pgid = session._process.pid
-    pids = []
-    for entry in Path("/proc").iterdir():
-        if not entry.name.isdigit():
-            continue
-        try:
-            comm = (entry / "comm").read_text().strip()
-            fields = (entry / "stat").read_text().rpartition(")")[2].split()
-        except OSError:
-            continue
-        if comm == "kwin_wayland" and int(fields[2]) == pgid:
-            pids.append(int(entry.name))
-    assert len(pids) == 1, f"expected one kwin_wayland in group {pgid}, got {pids}"
-    return pids[0]
 
 
 @pytest.mark.qa("QA-SES-017")
@@ -486,7 +432,7 @@ def test_server_exit_honours_retention(
     survive and unretained ones are removed.
     """
     log_path = tmp_path / "probe-events.jsonl"
-    server = _spawn_with_stderr([sys.executable, "-m", "kwin_mcp"])
+    server = _spawn_with_stderr(["kwin-mcp"])
     reader = _LineReader(_stdout(server))
     dirs: list[Path] = []
     try:

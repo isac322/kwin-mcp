@@ -15,7 +15,7 @@ from mcp_harness import MODELS, running_mcp_server
 from PIL import Image, ImageChops, ImageStat
 from visual_harness import nested_visual_kwin
 
-from kwin_mcp.models import (
+from driver.models import (
     AppLaunchResult,
     ElementList,
     Frame,

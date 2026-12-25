@@ -93,24 +93,6 @@ UNICODE_CAPTION: Final = "窓テスト 漢字 \u202eevil.txt"
 UNICODE_BUTTON: Final = "Emoji 😀 Button 👍🏽"
 UNICODE_LABEL: Final = "Label 🎉 家族 👨\u200d👩\u200d👧"
 LAYER_SHELL_LIBRARY: Final = "libgtk-layer-shell.so.0"
-COMMANDS: Final = (
-    "same-caption",
-    "dialog",
-    "utility",
-    "popup",
-    "tooltip",
-    "undeletable",
-    "refuser",
-    "labels",
-    "closer",
-    "injection",
-    "unicode",
-    "panel",
-    "swap-role",
-    "retag-role",
-    "reopen",
-    "quit",
-)
 
 
 # ── launcher (test process side; standard library only) ──────────────────
@@ -606,7 +588,7 @@ class _Zoo:
                 size.append(current)
             elif current != size[0] and len(size) == 1:
                 size.append(current)
-                self._glib.timeout_add(50, lambda: widget.destroy() or False)
+                self._glib.timeout_add(0, lambda: widget.destroy() or False)
             return False
 
         window.connect("configure-event", configured)

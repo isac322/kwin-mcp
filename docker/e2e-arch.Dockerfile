@@ -39,17 +39,23 @@ RUN printf 'Server = https://archive.archlinux.org/repos/%s/$repo/os/$arch\n' \
     && pacman -Syyuu --noconfirm \
     && pacman -Scc --noconfirm
 
-FROM arch-base AS wheel-builder
+# Keep the Rust image in sync with the `checks` job in .github/workflows/rust.yml. It is Debian
+# trixie in every variant, so all of them install the same wheel.
+FROM rust:1.100.1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819 AS wheel-builder
 
 COPY --from=uv-bin /uv /usr/local/bin/uv
-RUN pacman -S --noconfirm --needed python \
-    && pacman -Scc --noconfirm
-
 WORKDIR /build
-COPY pyproject.toml README.md ./
-COPY src/ ./src/
+COPY pyproject.toml README.md LICENSE THIRD-PARTY-LICENSES.txt ./
+COPY crates/agent-kwin/ ./crates/agent-kwin/
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv build --wheel --out-dir /build/dist
+    --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/build/crates/agent-kwin/target \
+    uv tool run --managed-python maturin@1.17.0 build --release --locked --compatibility pypi --out /build/dist
+
+# CI builds this stage once per architecture and passes the result to every variant with
+# --build-context wheel=DIR, which replaces the stage.
+FROM scratch AS wheel
+COPY --from=wheel-builder /build/dist/ /
 
 FROM arch-base AS runtime-base
 
@@ -57,10 +63,16 @@ FROM arch-base AS runtime-base
 # every package named here, so this list is the single source for both.
 # `kate` ships /usr/bin/kwrite on Arch; there is no separate kwrite package.
 ENV KWIN_MCP_SYSTEM_PACKAGES="\
+        alsa-utils \
         at-spi2-core \
         breeze \
         ca-certificates \
         dbus \
+        dconf \
+        fuse3 \
+        gst-plugin-pipewire \
+        gst-plugins-base \
+        gstreamer \
         gtk3 \
         gtk-layer-shell \
         kate \
@@ -70,11 +82,16 @@ ENV KWIN_MCP_SYSTEM_PACKAGES="\
         libcap \
         libei \
         libkscreen \
+        libpulse \
         mesa \
         mesa-utils \
         noto-fonts \
         noto-fonts-cjk \
         noto-fonts-emoji \
+        pipewire \
+        pipewire-alsa \
+        pipewire-audio \
+        pipewire-pulse \
         python \
         python-dbus \
         python-gobject \
@@ -86,8 +103,10 @@ ENV KWIN_MCP_SYSTEM_PACKAGES="\
         spectacle \
         ttf-dejavu \
         wayland-utils \
+        wireplumber \
         wl-clipboard \
         wtype \
+        xdg-desktop-portal \
         xdotool \
         xorg-server-xvfb \
         xorg-xauth \
@@ -122,8 +141,8 @@ RUN pacman -S --noconfirm --needed \
         pkgconf \
     && pacman -Scc --noconfirm
 
-COPY --from=wheel-builder /build/pyproject.toml /tmp/pyproject.toml
-COPY --from=wheel-builder /build/dist/ /tmp/wheels/
+COPY pyproject.toml /tmp/pyproject.toml
+COPY --from=wheel / /tmp/wheels/
 RUN --mount=type=cache,target=/root/.cache/uv \
     python -m venv --system-site-packages /opt/kwin-mcp-venv \
     && uv pip install \
@@ -156,9 +175,8 @@ COPY --from=venv-builder /opt/kwin-mcp-venv/ /opt/kwin-mcp-venv/
 COPY --chown=1000:1000 pyproject.toml /app/pyproject.toml
 COPY --chown=1000:1000 tests/ /app/tests/
 COPY --chown=1000:1000 README.md CHANGELOG.md CONTRIBUTING.md ROADMAP.md /app/
-# Read-only references for the docs/listing checks; the package itself is the
-# installed wheel in /opt/kwin-mcp-venv.
-COPY --chown=1000:1000 src/ /app/src/
+# Read-only references for the docs checks; the program itself is the installed wheel.
+COPY --chown=1000:1000 crates/agent-kwin/ /app/crates/agent-kwin/
 COPY --chown=1000:1000 docker/README.md /app/docker/README.md
 COPY --chown=1000:1000 scripts/ /app/scripts/
 COPY --chown=1000:1000 integrations/ /app/integrations/

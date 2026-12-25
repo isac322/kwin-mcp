@@ -1,10 +1,9 @@
 """The installed MCP server's stdio transport pipes must stay private to the server.
 
 Over stdio, the server's stdin pipe carries every JSON-RPC request and its stdout
-pipe carries every response. Session processes used to inherit them: the
-compositor wrapper and every ``app_launch`` program shared the server's stdin
-pipe, so a launched program that reads stdin (a shell script, ``cat``, a CLI
-tool) consumed request lines and those calls never got a response. The transport
+pipe carries every response. A launched program that inherits stdin and
+reads it (a shell script, ``cat``, a CLI tool) consumes request lines, and those calls
+never get a response. The transport
 must not be inherited by any session process on any fd.
 """
 
@@ -18,7 +17,7 @@ import anyio
 import pytest
 from mcp_harness import running_mcp_server
 
-from kwin_mcp.models import AppLaunchResult, SessionInfo, SessionStopResult
+from driver.models import AppLaunchResult, SessionInfo, SessionStopResult
 
 CALL_TIMEOUT_SECONDS = 15
 FOLLOW_UP_CALLS = 8
@@ -64,7 +63,7 @@ def _server_pid() -> str:
         if not entry.name.isdigit() or _parent_pid(entry.name) != own_pid:
             continue
         cmdline = (entry / "cmdline").read_bytes().split(b"\0")
-        if any(Path(arg.decode(errors="replace")).name == "kwin-mcp" for arg in cmdline):
+        if any(Path(arg.decode(errors="replace")).name == "agent-kwin" for arg in cmdline):
             candidates.append(entry.name)
     assert len(candidates) == 1, candidates
     return candidates[0]

@@ -1,0 +1,47 @@
+# The end-to-end tests of the program are in e2e.yml.
+name: Rust
+
+on:
+  push:
+    branches: [main]
+    paths: &rust_paths
+      - "crates/**"
+      - ".github/workflows/rust.yml"
+  pull_request:
+    paths: *rust_paths
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Rust checks
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    # Keep this image in sync with the wheel-builder stage of docker/e2e*.Dockerfile.
+    container:
+      image: rust:1.100.1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819
+    defaults:
+      run:
+        working-directory: crates/agent-kwin
+    steps:
+      - uses: actions/checkout@v7
+
+      # The accessibility tests serve a fake desktop on a private dbus-daemon.
+      # The keyboard layout tests compile keymaps with libxkbcommon.
+      # The Rust image has the minimal toolchain profile, without these components.
+      - name: Install dbus-daemon, libxkbcommon, rustfmt and clippy
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends dbus-daemon libxkbcommon0
+          rustup component add rustfmt clippy
+
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - run: cargo test --locked
+
+      - name: Build with the minimum Rust version of Cargo.toml
+        run: |
+          minimum=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+          rustup toolchain install "$minimum" --profile minimal
+          cargo "+$minimum" check --locked --all-features

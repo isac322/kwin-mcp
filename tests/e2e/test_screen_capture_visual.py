@@ -1,6 +1,6 @@
 """screen_capture pixels against real KWin backends and Spectacle fallback boundaries.
 
-Ported from the 0.11 ``test_screenshot_behavior.py`` (ledger row 32). Every capture is
+Every capture is
 asserted structurally as a ``Frame`` (path, uri, width, height, mapping, coverage,
 size_kb); the coordinate-space line is still parsed from the text (F143). Pixel tests
 use the visual fixture's selected real backend: nested X11/scrot on legacy KWin and
@@ -32,14 +32,14 @@ from visual_harness import (
     screenshot_provider_unavailable,
 )
 
-from kwin_mcp.models import Frame, ImageMapping, Point, Rect
+from driver.models import Frame, ImageMapping, Point, Rect
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Generator
 
     from mcp_harness import McpTestClient
 
-    from kwin_mcp.core import AutomationEngine
+    from driver.core import AutomationEngine
 
 E2E_DIR = Path(__file__).resolve().parent
 SCREEN_SIZE = (1280, 800)
@@ -451,6 +451,7 @@ async def test_x11_screen_capture_pixels_are_logical_click_targets(
             )
 
 
+@pytest.mark.qa("QA-INP-014")
 @pytest.mark.anyio
 @pytest.mark.visual
 async def test_x11_screen_captures_cover_cursor_and_action_frame_paths() -> None:
@@ -658,7 +659,7 @@ def _server_process_dir() -> Path:
             command = (process_dir / "cmdline").read_bytes().replace(b"\0", b" ")
         except (FileNotFoundError, PermissionError, ProcessLookupError, StopIteration):
             continue
-        if parent_pid == os.getpid() and b"kwin-mcp" in command:
+        if parent_pid == os.getpid() and b"agent-kwin" in command:
             matches.append(process_dir)
     assert len(matches) == 1, f"expected one kwin-mcp child, found {matches}"
     return matches[0]
@@ -701,7 +702,7 @@ async def test_virtual_screen_capture_failures_name_each_attempt_and_server_surv
 ) -> None:
     """Unavailable providers retain diagnostics without leaking server resources."""
     monkeypatch.delenv("DISPLAY", raising=False)
-    monkeypatch.delenv("KWIN_MCP_X11_SCREENSHOT", raising=False)
+    monkeypatch.delenv("AGENT_KWIN_X11_SCREENSHOT", raising=False)
 
     async with running_mcp_server() as client:
         session_running = False
@@ -801,7 +802,7 @@ async def test_virtual_spectacle_fallback_waits_for_slow_healthy_capture(
 ) -> None:
     """A Spectacle capture slower than 10 s but inside the deadline is returned (#65)."""
     monkeypatch.delenv("DISPLAY", raising=False)
-    monkeypatch.delenv("KWIN_MCP_X11_SCREENSHOT", raising=False)
+    monkeypatch.delenv("AGENT_KWIN_X11_SCREENSHOT", raising=False)
     calls = _install_spectacle_stub(tmp_path, SLOW_SPECTACLE_SECONDS)
 
     async with running_mcp_server(
@@ -834,7 +835,7 @@ async def test_virtual_spectacle_fallback_bounds_stuck_capture(
 ) -> None:
     """A Spectacle that never finishes is killed at the reported deadline (#65)."""
     monkeypatch.delenv("DISPLAY", raising=False)
-    monkeypatch.delenv("KWIN_MCP_X11_SCREENSHOT", raising=False)
+    monkeypatch.delenv("AGENT_KWIN_X11_SCREENSHOT", raising=False)
     calls = _install_spectacle_stub(tmp_path, 3600)
 
     async with running_mcp_server(
@@ -879,7 +880,7 @@ async def test_virtual_spectacle_fallback_reports_why_no_file_was_written(
 ) -> None:
     """A Spectacle exit 0 without output surfaces Spectacle's own reason (#65)."""
     monkeypatch.delenv("DISPLAY", raising=False)
-    monkeypatch.delenv("KWIN_MCP_X11_SCREENSHOT", raising=False)
+    monkeypatch.delenv("AGENT_KWIN_X11_SCREENSHOT", raising=False)
     stub = tmp_path / "spectacle"
     stub.write_text(f"#!/bin/sh\necho '{_SILENT_SPECTACLE_REASON}' >&2\nexit 0\n", encoding="utf-8")
     stub.chmod(0o755)

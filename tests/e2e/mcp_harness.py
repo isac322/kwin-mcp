@@ -1,7 +1,6 @@
 """Async helpers for exercising the installed kwin-mcp server over stdio.
 
-Every helper drives the real ``kwin-mcp`` entry point as a subprocess; nothing
-here imports the server module.
+Every helper drives the real ``kwin-mcp`` entry point as a subprocess.
 
 Tool names and protocol eras:
     ``TOOL_NAMES`` / ``REMOVED_TOOL_NAMES``: re-exported from ``tests/tool_surface.py``.
@@ -96,7 +95,7 @@ from mcp.client.stdio import stdio_client
 from mcp.types import ElicitResult, ImageContent, TextContent
 from tool_surface import REMOVED_TOOL_NAMES, TOOL_NAMES
 
-from kwin_mcp import models
+from driver import models
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Mapping

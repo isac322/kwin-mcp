@@ -117,7 +117,7 @@ def test_readme_tables_match_s_tools() -> None:
     assert "`capture`" in flags
 
     architecture = _section(text, "How It Works")
-    assert "models.py" in architecture
+    assert "models.rs" in architecture
     assert "29 tools" in architecture
 
 
@@ -175,7 +175,6 @@ def test_readme_documents_matching_fallbacks_and_direct_atspi_opt_in() -> None:
         "NFC",
         "not fuzzy matching",
         'element_act(action="Press|click")',
-        'action=["Press", "click"]',
         "rather than trying the alternatives after dispatch",
     ):
         assert term in types, term
@@ -191,9 +190,9 @@ def test_readme_documents_matching_fallbacks_and_direct_atspi_opt_in() -> None:
 
     architecture = _section(text, "How It Works")
     for term in (
-        "KWIN_MCP_ATSPI_DIRECT_START=1",
+        "AGENT_KWIN_ATSPI_DIRECT_START=1",
         "only the exact value `1`",
-        "server's `KWIN_MCP_ATSPI_DIRECT_START`",
+        "server's `AGENT_KWIN_ATSPI_DIRECT_START`",
         "not an application's `env`",
         "Only after activation fails",
         "XDG_DATA_DIRS",
@@ -208,12 +207,9 @@ def test_documentation_inventories_cover_ported_modules_and_tests() -> None:
     contributing = (REPO_ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
     docker = (REPO_ROOT / "docker" / "README.md").read_text(encoding="utf-8")
     for name in (
-        "dbus_service_file.py",
-        "spoken_name.py",
-        "test_spoken_name.py",
-        "test_dbus_service_file.py",
+        "service_file.rs",
+        "spoken_name.rs",
         "test_atspi_service_acquisition.py",
-        "test_atspi_exec_security.py",
         "test_session_atspi_direct_start.py",
         "transient_probe.py",
     ):

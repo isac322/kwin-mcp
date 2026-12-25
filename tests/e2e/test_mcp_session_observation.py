@@ -82,7 +82,7 @@ async def test_installed_server_observes_virtual_session_and_apps(
             session_running = True
             assert started["kind"] == "virtual", started
             assert started["screen"] == {"width": SCREEN_WIDTH, "height": SCREEN_HEIGHT}
-            assert start_text.startswith("Session started. Wayland socket: wayland-mcp-"), (
+            assert start_text.startswith("Session started. Wayland socket: wayland-agent-kwin-"), (
                 start_text
             )
 
@@ -117,7 +117,7 @@ async def test_installed_server_observes_virtual_session_and_apps(
             )
             assert isinstance(kwin_owner["reply"], str), kwin_owner
             assert re.fullmatch(r":\d+\.\d+", kwin_owner["reply"]), kwin_owner
-            assert owner_text.startswith(kwin_owner["reply"]), owner_text
+            assert owner_text == f"(reply signature 's')\n{kwin_owner['reply']}", owner_text
 
             kcalc, kcalc_text = await client.call_structured("app_launch", {"command": "kcalc"})
             assert kcalc["command"] == "kcalc", kcalc
@@ -181,7 +181,9 @@ async def test_installed_server_observes_virtual_session_and_apps(
                 {"locator": {"app": "kwrite"}, "wait": {"timeout_ms": APP_TIMEOUT_MS}},
             )
             assert kwrite_elements["wait"]["satisfied"] is True, kwrite_elements_text[:500]
-            assert kwrite_elements_text.startswith("Found "), kwrite_elements_text[:500]
+            # KWrite's tree is deeper than a listing goes, which a note says first.
+            note, header, *_ = kwrite_elements_text.splitlines()
+            assert note.startswith("Note: ") and header.startswith("Found "), (note, header)
 
             kcalc_window = await _wait_for_window(client, "kcalc")
             kwrite_window = await _wait_for_window(client, "kwrite")

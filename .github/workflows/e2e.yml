@@ -93,9 +93,9 @@ jobs:
             --workdir /workspace \
             kwin-mcp-e2e \
             /bin/sh -c '
-              /opt/kwin-mcp-venv/bin/ruff check --no-cache src tests &&
-              /opt/kwin-mcp-venv/bin/ruff format --check --no-cache src tests &&
-              /opt/kwin-mcp-venv/bin/ty check src tests
+              /opt/kwin-mcp-venv/bin/ruff check --no-cache scripts tests &&
+              /opt/kwin-mcp-venv/bin/ruff format --check --no-cache scripts tests &&
+              /opt/kwin-mcp-venv/bin/ty check tests
             '
 
       # The aggregator proves the shards partition the suite: their
@@ -179,10 +179,55 @@ jobs:
             echo "KWIN_MCP_NEEDS_UDMABUF=0" >> "$GITHUB_ENV"
           fi
 
+      # Ubuntu's AppArmor also confines programs inside an unconfined container: it denies
+      # user namespaces to unprivileged programs, and its fusermount3 profile applies by path
+      # and allows mounts only below a few directories.
+      - name: Let the tests mount
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          if [[ -f /etc/apparmor.d/fusermount3 ]]; then
+            sudo -n apparmor_parser --remove /etc/apparmor.d/fusermount3
+          fi
+          sudo -n modprobe fuse || true
+          test -c /dev/fuse
+          docker run --rm --cap-add=SYS_ADMIN --security-opt=apparmor=unconfined \
+            --entrypoint unshare kwin-mcp-e2e --user --map-root-user --mount true
+
       # The actual E2E container gets only the software allocator device when
-      # KWin requires it, plus its existing host group. Quality and collect-only
-      # containers stay bare.
+      # KWin requires it, plus its existing host group, and what the setuid
+      # fusermount3 needs to mount: /dev/fuse, SYS_ADMIN and no AppArmor profile,
+      # because Docker's denies mount(2). The tests themselves run unprivileged.
+      # Quality and collect-only containers stay bare.
       - name: Run end-to-end tests
+        shell: bash
+        run: |
+          set -o pipefail
+          docker_args=(--device=/dev/fuse --cap-add=SYS_ADMIN --security-opt=apparmor=unconfined)
+          require=layer-shell,fuse,mount-namespace
+          if [[ "${KWIN_MCP_NEEDS_UDMABUF:-0}" == 1 ]]; then
+            docker_args+=(--device=/dev/udmabuf:/dev/udmabuf:rw)
+            docker_args+=(--group-add "$(stat -c '%g' /dev/udmabuf)")
+            docker_args+=(--env KWIN_MCP_E2E_SCREENSHOT=1)
+            require+=,screencast
+          fi
+          timeout --signal=INT --kill-after=1m 20m \
+            docker run "${docker_args[@]}" \
+              --name "$E2E_CONTAINER_NAME" \
+              --env KWIN_MCP_E2E_STRICT_SKIPS=1 \
+              --env KWIN_MCP_E2E_REQUIRE="$require" \
+              --volume "$PWD/$E2E_ARTIFACT_DIR:/artifacts" \
+              kwin-mcp-e2e \
+              /opt/kwin-mcp-venv/bin/python -m pytest tests -v \
+                -m "not slow" \
+                --kwin-shard="$E2E_SHARD" \
+                --junitxml=/artifacts/junit.xml \
+            2>&1 | tee "$E2E_ARTIFACT_DIR/pytest.log"
+
+      # Kills processes and expects none to be left, so it needs a container of its own.
+      - name: Run the fault and isolation checks
+        if: ${{ !cancelled() && matrix.shard == 1 }}
         shell: bash
         run: |
           set -o pipefail
@@ -192,18 +237,12 @@ jobs:
             docker_args+=(--group-add "$(stat -c '%g' /dev/udmabuf)")
             docker_args+=(--env KWIN_MCP_E2E_SCREENSHOT=1)
           fi
-          timeout --signal=INT --kill-after=1m 20m \
-            docker run "${docker_args[@]}" \
-              --name "$E2E_CONTAINER_NAME" \
-              --env KWIN_MCP_E2E_STRICT_SKIPS=1 \
-              --env KWIN_MCP_E2E_REQUIRE=layer-shell \
+          timeout --signal=INT --kill-after=1m 10m \
+            docker run --rm "${docker_args[@]}" \
               --volume "$PWD/$E2E_ARTIFACT_DIR:/artifacts" \
               kwin-mcp-e2e \
-              /opt/kwin-mcp-venv/bin/python -m pytest tests -v \
-                -m "not slow" \
-                --kwin-shard="$E2E_SHARD" \
-                --junitxml=/artifacts/junit.xml \
-            2>&1 | tee "$E2E_ARTIFACT_DIR/pytest.log"
+              /opt/kwin-mcp-venv/bin/python tests/faults.py /opt/kwin-mcp-venv/bin/agent-kwin \
+              2>&1 | tee "$E2E_ARTIFACT_DIR/faults.log"
 
       - name: Collect container diagnostics
         if: failure()
@@ -250,8 +289,38 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  wheel:
+    name: Build the wheel (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-26.04
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the wheel
+        run: |
+          docker build --file docker/e2e.Dockerfile --target wheel \
+            --output type=local,dest=wheel .
+
+      - name: Upload the wheel
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-wheel-${{ matrix.arch }}
+          path: wheel/*.whl
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
   build-image:
     name: Build E2E image (${{ matrix.row.label }})
+    needs: wheel
     strategy:
       fail-fast: false
       matrix:
@@ -261,8 +330,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Download the wheel
+        uses: actions/download-artifact@v8
+        with:
+          name: e2e-wheel-${{ contains(matrix.row.label, 'arm64') && 'arm64' || 'amd64' }}
+          path: wheel
+
       - name: Build the KWin test image
-        run: docker build --file "${{ matrix.row.dockerfile }}" --tag kwin-mcp-e2e .
+        run: |
+          docker build --file "${{ matrix.row.dockerfile }}" \
+            --build-context wheel=wheel --tag kwin-mcp-e2e .
 
       - name: Export the KWin test image
         shell: bash

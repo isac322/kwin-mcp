@@ -1,8 +1,8 @@
 """End-to-end contracts for element refs (``e<generation>.<n>``) and ElementPoint targets.
 
-A ref names one live AT-SPI object for the life of one AT-SPI worker. It is
-refused, never re-bound to another object, when its worker was replaced (a
-killed or hung worker, a new session), when its element was destroyed, when
+A ref names one live AT-SPI object for the life of one accessibility-bus
+connection. It is refused, never re-bound to another object, when the connection was
+replaced (it was lost or hung, or the session is new), when its element was destroyed, when
 the object's role changed, or when the LRU table evicted it. ``{ref, dx, dy}``
 targets re-read the element's live rect at action time.
 
@@ -13,11 +13,7 @@ interaction probe's raw event log, KCalc's display read over AT-SPI by
 
 from __future__ import annotations
 
-import contextlib
-import os
 import re
-import signal
-import threading
 import time
 from typing import TYPE_CHECKING
 
@@ -27,15 +23,14 @@ from kwin_oracle import KWinOracle, Rect
 from probe_session import PROBE_APP, Probe, of_kind, start_probe_session
 from window_zoo import APP_ID, LABEL_COUNT, MAIN_CAPTION, ZooProcess
 
-from kwin_mcp import core
-from kwin_mcp.models import ElementPoint, Locator, Point, RefAddr, Wait, WindowSelector
+from driver.models import ElementPoint, Locator, Point, RefAddr, Wait, WindowSelector
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from pathlib import Path
 
-    from kwin_mcp.core import AutomationEngine
-    from kwin_mcp.models import AppLaunchResult, ElementList, SessionInfo, UIElement
+    from driver.core import AutomationEngine
+    from driver.models import SessionInfo, UIElement
 
 _REF = re.compile(r"e(\d+)\.(\d+)")
 # GTK3 buttons expose a single AT-SPI action named "click"; AT-SPI names their role "button".
@@ -56,10 +51,6 @@ def _dbus(engine: AutomationEngine) -> str:
     info = engine.session_info().session
     assert info is not None
     return info.dbus_address
-
-
-def _stale_restarted(ref: str) -> str:
-    return f"Stale ref {ref} (AT-SPI worker restarted); re-run element_query."
 
 
 def _stale_gone(ref: str) -> str:
@@ -89,137 +80,6 @@ def _wait_display_changed(oracle: AtspiOracle, before: list[str | None]) -> list
         time.sleep(0.2)
         current = _kcalc_display(oracle)
     return current
-
-
-def _kill_worker(engine: AutomationEngine) -> int:
-    proc = engine._atspi_proc
-    assert proc is not None and proc.poll() is None, "no running AT-SPI worker"
-    os.kill(proc.pid, signal.SIGKILL)
-    proc.wait(timeout=5)
-    return proc.pid
-
-
-@pytest.mark.qa("QA-ELEM-033")
-def test_stale_ref_after_worker_restart_is_tool_error_with_rerun_remedy(
-    kcalc_session: AutomationEngine,
-) -> None:
-    engine = kcalc_session
-    oracle = AtspiOracle(_dbus(engine))
-    # Start each worker with an empty ref table, so both refs get n == 1: the
-    # second ref collides with the first in everything but the generation.
-    _kill_worker(engine)
-    r1 = _kcalc_button(engine, "Seven").ref
-    _kill_worker(engine)
-    r2 = _kcalc_button(engine, "Eight").ref
-    (gen1, n1), (gen2, n2) = _parts(r1), _parts(r2)
-    assert n1 == n2 == 1, (r1, r2)
-    assert gen2 > gen1, (r1, r2)
-
-    before = _kcalc_display(oracle)
-    assert before, "KCalc display not readable over AT-SPI"
-    with pytest.raises(RuntimeError) as acted:
-        engine.element_act(RefAddr(ref=r1), "Press")
-    assert str(acted.value) == _stale_restarted(r1)
-    with pytest.raises(RuntimeError) as clicked:
-        engine.pointer_click(ElementPoint(ref=r1))
-    assert str(clicked.value) == _stale_restarted(r1)
-    time.sleep(NO_PRESS_GRACE_S)
-    assert _kcalc_display(oracle) == before
-
-
-@pytest.mark.qa("QA-ELEM-034")
-def test_refs_have_generation_prefix_and_resolve(
-    engine: AutomationEngine,
-    start_session: Callable[..., SessionInfo],
-    launch: Callable[..., AppLaunchResult],
-    wait_for_app: Callable[[str], ElementList],
-) -> None:
-    start_session()
-    launch("kcalc")
-    listed = wait_for_app("kcalc")
-    generations = {_parts(element.ref)[0] for element in listed.elements}
-    assert generations == {engine._atspi_generation}, generations
-    numbers = [_parts(element.ref)[1] for element in listed.elements]
-    assert len(set(numbers)) == len(numbers), numbers
-
-    seven = _kcalc_button(engine, "Seven")
-    r1 = seven.ref
-    moved = engine.pointer_move(ElementPoint(ref=r1))
-    assert moved.element is not None and moved.element.ref == r1, moved.render()
-    assert seven.rect is not None
-    assert moved.at == Point(
-        x=seven.rect.x + seven.rect.width // 2, y=seven.rect.y + seven.rect.height // 2
-    )
-    worker = engine._atspi_proc
-    assert worker is not None
-
-    assert engine.session_stop().stopped
-    assert engine._atspi_proc is None
-    assert worker.poll() is not None, "AT-SPI worker survived session_stop"
-
-    start_session()
-    launch("kcalc")
-    wait_for_app("kcalc")
-    oracle = AtspiOracle(_dbus(engine))
-    r2 = _kcalc_button(engine, "Seven").ref
-    assert _parts(r2)[0] > _parts(r1)[0], (r1, r2)
-
-    before = _kcalc_display(oracle)
-    with pytest.raises(RuntimeError) as stale:
-        engine.element_act(RefAddr(ref=r1), "Press")
-    assert str(stale.value) == _stale_restarted(r1)
-    time.sleep(NO_PRESS_GRACE_S)
-    assert _kcalc_display(oracle) == before
-
-    pressed = engine.element_act(RefAddr(ref=r2), "Press")
-    assert pressed.dispatch == "confirmed", pressed.render()
-    assert pressed.element is not None and pressed.element.ref == r2
-    _wait_display_changed(oracle, before)
-
-
-@pytest.mark.qa("QA-ELEM-035")
-@pytest.mark.timeout(300)
-def test_retry_replacement_bumps_generation(kcalc_session: AutomationEngine) -> None:
-    engine = kcalc_session
-    pre_hang = _kcalc_button(engine, "Seven").ref
-    proc = engine._atspi_proc
-    assert proc is not None
-    hung = proc.pid
-    resumed: list[float] = []
-    done = threading.Event()
-
-    def resume_after_retry() -> None:
-        # SIGCONT the hung worker once the retry has replaced it.
-        while not done.wait(0.05):
-            current = engine._atspi_proc
-            if current is not None and current.pid != hung:
-                with contextlib.suppress(ProcessLookupError):
-                    os.kill(hung, signal.SIGCONT)
-                resumed.append(time.monotonic())
-                return
-
-    os.kill(hung, signal.SIGSTOP)
-    watcher = threading.Thread(target=resume_after_retry, daemon=True)
-    started = time.monotonic()
-    watcher.start()
-    try:
-        found = engine.element_query(Locator(app="kcalc"), max_depth=13)
-    finally:
-        done.set()
-        watcher.join(timeout=5)
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(hung, signal.SIGCONT)
-    elapsed = time.monotonic() - started
-
-    assert resumed, "the retry never replaced the hung worker"
-    assert elapsed >= core._ATSPI_TIMEOUT_S + 0.5, elapsed
-    assert found.elements, found.render()[:500]
-    generations = {_parts(element.ref)[0] for element in found.elements}
-    assert generations == {_parts(pre_hang)[0] + 1}, generations
-    assert engine._atspi_generation == _parts(pre_hang)[0] + 1
-    with pytest.raises(RuntimeError) as stale:
-        engine.element_act(RefAddr(ref=pre_hang), "Press")
-    assert str(stale.value) == _stale_restarted(pre_hang)
 
 
 # ── window_zoo ────────────────────────────────────────────────────────────
@@ -378,7 +238,7 @@ def test_ref_after_window_reopen_is_stale(engine: AutomationEngine, zoo: ZooProc
 @pytest.mark.timeout(600)
 def test_lru_eviction_at_4097(engine: AutomationEngine, zoo: ZooProcess) -> None:
     zoo.command("labels", "window: Zoo Labels")
-    # The worker's deadline is the wait's timeout + 30 s: room for a 5000-label walk.
+    # The query's deadline is the wait's timeout + 30 s: room for a 5000-label walk.
     found = engine.element_query(
         Locator(app=APP_ID, query="Zoo Label ", role="label"), wait=Wait(timeout_ms=120_000)
     )

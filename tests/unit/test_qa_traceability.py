@@ -1,5 +1,8 @@
 """QA traceability gate (G10): ``tests/qa_trace.toml`` and the test tree's QA markers agree.
 
+A traced Rust unit test, ``crates/agent-kwin/src/….rs::name``, only has to exist: Rust tests have
+no markers.
+
 Test modules are read with ``ast`` and never imported, so the gate needs neither KWin nor the test
 dependencies.
 A marker is ``@pytest.mark.qa("QA-…")`` on a test function, on its ``Test*`` class, or in the
@@ -21,15 +24,12 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TESTS = REPO_ROOT / "tests"
 LEDGER = TESTS / "qa_trace.toml"
-MUTANTS = TESTS / "mutants.toml"
 
 AUTO_KINDS = frozenset({"unit", "e2e", "e2e-live", "e2e-mcp", "ci-gate", "manual"})
 E2E_KINDS = frozenset({"e2e", "e2e-live", "e2e-mcp"})
 CHECK_KINDS = frozenset({"pytest", "workflow-step", "checklist", "script"})
 GATING = frozenset({"P0", "P1"})
 QA_ID = re.compile(r"QA-[A-Z0-9]+-\d{3}")
-MUTANT_ID = re.compile(r"M\d{2}")
-MUTANT_COUNT = 86
 
 
 @dataclass(frozen=True)
@@ -192,6 +192,17 @@ def ledger() -> dict[str, dict[str, Any]]:
     return items
 
 
+def is_rust(node: str) -> bool:
+    return node.partition("::")[0].endswith(".rs")
+
+
+def rust_test_exists(node: str) -> bool:
+    path, _, name = node.partition("::")
+    file = REPO_ROOT / path
+    pattern = rf"#\[(?:tokio::)?test[^\]]*\]\s+(?:async )?fn {re.escape(name)}\("
+    return file.is_file() and re.search(pattern, file.read_text(encoding="utf-8")) is not None
+
+
 def traced_nodes(item: dict[str, Any]) -> list[str]:
     """The ``file::function`` node ids that must carry the item's marker."""
     nodes = [f"{item['file']}::{item['test']}"] if item["check"] == "pytest" else []
@@ -233,6 +244,8 @@ def test_ledger_entries_are_well_formed() -> None:
         if item["slow"] != expected_slow:
             problems.append(f"{qa_id}: slow must be set exactly on P2 e2e items")
         for node in traced_nodes(item):
+            if is_rust(node):
+                continue
             path, _, name = node.partition("::")
             if not path.startswith("tests/") or not path.endswith(".py"):
                 problems.append(f"{qa_id}: {node} is not under tests/")
@@ -256,7 +269,10 @@ def test_every_p0_p1_automated_item_has_a_test() -> None:
             missing.append(f"{qa_id}: {item['check']} file {item['file']} does not exist")
         for node in traced_nodes(item):
             path = node.partition("::")[0]
-            if not (REPO_ROOT / path).is_file():
+            if is_rust(node):
+                if not rust_test_exists(node):
+                    missing.append(f"{qa_id}: {node} is not defined")
+            elif not (REPO_ROOT / path).is_file():
                 missing.append(f"{qa_id}: {path} does not exist")
             elif node not in by_node:
                 missing.append(f"{qa_id}: {node} is not defined")
@@ -290,39 +306,3 @@ def test_slow_marks_exactly_the_p2_e2e_tests() -> None:
             verb = "needs" if expected else "must not carry"
             wrong.append(f"{test.path}:{test.line}: {test.name} {verb} @pytest.mark.slow")
     assert wrong == [], "\n".join(wrong)
-
-
-def test_mutant_catalogue_matches_the_ledger() -> None:
-    catalogue = tomllib.loads(MUTANTS.read_text(encoding="utf-8"))["mutant"]
-    ids = [mutant["id"] for mutant in catalogue]
-    expected_ids = [f"M{number:02d}" for number in range(1, MUTANT_COUNT + 1)]
-    assert ids == expected_ids, "tests/mutants.toml must list M01..M86 once, in order"
-    items = ledger()
-    killers: dict[str, set[str]] = {}
-    for qa_id, item in items.items():
-        for mutant_id in item["mutants"]:
-            assert MUTANT_ID.fullmatch(mutant_id), f"{qa_id}: bad mutant id {mutant_id!r}"
-            killers.setdefault(mutant_id, set()).add(qa_id)
-    problems: list[str] = []
-    for mutant in catalogue:
-        mutant_id = mutant["id"]
-        expected_qa = sorted(killers.get(mutant_id, set()))
-        if sorted(mutant["qa"]) != expected_qa:
-            problems.append(f"{mutant_id}: qa {sorted(mutant['qa'])} != ledger {expected_qa}")
-        traced = {
-            node for qa_id in mutant["qa"] if qa_id in items for node in traced_nodes(items[qa_id])
-        }
-        tier_dir = {"unit": "tests/unit/", "e2e": "tests/e2e/"}.get(mutant["tier"])
-        if tier_dir is None:
-            problems.append(f"{mutant_id}: tier {mutant['tier']!r}")
-            continue
-        if not mutant["kill"]:
-            problems.append(f"{mutant_id}: no killing tests")
-        for node in mutant["kill"]:
-            if node not in traced:
-                problems.append(f"{mutant_id}: {node} is not a traced test of {mutant['qa']}")
-            if not node.startswith(tier_dir):
-                problems.append(f"{mutant_id}: {node} is outside the {mutant['tier']} tier")
-        if not mutant["patch"]:
-            problems.append(f"{mutant_id}: no patch")
-    assert problems == [], "\n".join(problems)

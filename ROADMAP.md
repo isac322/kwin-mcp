@@ -3,30 +3,34 @@
 ## Purpose
 
 This MCP server enables **AI agents to autonomously test and automate KDE Plasma 6 Wayland desktop GUIs** in two modes:
-- **Virtual Session Mode (`session_start`)**: launches apps inside an isolated `dbus-run-session` + `kwin_wayland --virtual` compositor with no impact on the host desktop, enabling headless GUI testing and visual/functional feedback loops.
+- **Virtual Session Mode (`session_start`)**: launches apps inside an isolated session, with its own D-Bus daemon and `kwin_wayland --virtual` compositor, with no impact on the host desktop, enabling headless GUI testing and visual/functional feedback loops.
 - **Live Session Mode (`session_connect`)**: attaches to a running KWin Wayland session (real desktop, container, or kiosk) to inspect the accessibility tree, capture screenshots, and inject input for collaborative live desktop automation.
 ---
 
 ## Architecture
 
 ```
-Claude Code
-  └── kwin-mcp (MCP server, 29 tools; kwin-mcp-cli exposes the same 29 commands)
-        ├── Shared types and result models: models.py (one render() per result)
-        ├── Environment management: dbus-run-session + kwin_wayland --virtual, or session_connect to a live KWin
+Claude Code, shell, terminal
+  └── agent-kwin (one Rust binary, 29 tools: MCP server, one-shot commands, REPL)
+        ├── Environment management: dbus-daemon + kwin_wayland --virtual, or session_connect to a live KWin
         ├── Screen observation: KWin ScreenShot2 (Spectacle fallback) + AT-SPI2 with element refs
         ├── Window management: KWin scripting
-        └── Input injection: KWin EIS D-Bus + libei
+        └── Input injection: KWin EIS D-Bus + EI protocol
 ```
 
-Triple isolation ensures no impact on the host desktop:
-1. dbus-run-session → D-Bus session isolation
+The PyPI package `kwin-mcp` ships the binary, and adds the commands `kwin-mcp` and `kwin-mcp-cli`.
+
+Four layers of isolation ensure no impact on the host desktop:
+1. A private dbus-daemon → D-Bus session isolation
 2. kwin_wayland --virtual → Display isolation
 3. EIS (Emulated Input Server) → Input isolation (inside isolated session only)
+4. A private PipeWire with a null sink → Sound isolation
 
 ---
 
 ## Milestones
+
+M0 to M14 were built in Python. M15 replaced that implementation, so the module names in them no longer exist.
 
 ### M0: Project Initialization ✅
 - [x] Create uv-based project structure
@@ -133,13 +137,6 @@ Triple isolation ensures no impact on the host desktop:
 - [x] Dynamic MCP tool descriptions based on session mode
 - **Goal**: Support "share my screen" collaboration and container-based agent desktops ([#1](https://github.com/isac322/kwin-mcp/issues/1))
 
-### M12: Pluggable CLI Backend (Auto-detect Alternatives)
-- [ ] Research functionally equivalent alternatives for each external CLI (`wl-copy`/`wl-paste`, `wtype`, `spectacle`); `dbus_call` no longer needs `dbus-send`
-- [ ] Implement auto-detection: discover available CLIs at runtime and select the best match
-- [ ] Ensure all alternatives are functionally identical (no behavioral differences)
-- [ ] Update `_INSTALL_HINTS` to suggest multiple options
-- **Goal**: Users on non-KDE or minimal setups don't need to install KDE-specific tools if equivalent alternatives are already present
-
 ### M13: Reproducible Installed MCP Docker E2E QA ✅
 - [x] Add `scripts/run-e2e-docker.sh` as the supported local build, execution, cleanup, and artifact-collection path
 - [x] Pin the Docker base-image digest and Debian package snapshot; build the project wheel and install locked MCP 1.x dependencies with hashes
@@ -162,3 +159,13 @@ Triple isolation ensures no impact on the host desktop:
 - [x] Version 1.0.0 with the `Development Status :: 5 - Production/Stable` classifier
 - [x] Run the manual per-client schema smoke test (Claude Code, Codex, Gemini CLI and the other supported MCP clients) before tagging v1.0.0
 - **Goal**: A stable, orthogonal tool API for AI agents; later incompatible tool changes need 2.0.0
+
+### M15: Rust Rewrite (`agent-kwin`)
+- [x] Port the 29 tools to `crates/agent-kwin` with the same names, arguments and results
+- [x] Replace the helper programs and Python bindings with native D-Bus, Wayland, EIS, AT-SPI2 and X11 clients
+- [x] One binary with an MCP server (`agent-kwin mcp`), a REPL (`agent-kwin repl`) and one-shot commands that share a session through a per-session daemon
+- [x] Ship the binary in the PyPI package `kwin-mcp`, with `kwin-mcp` and `kwin-mcp-cli` as before
+- [x] Remove the Python implementation; the E2E suite tests the installed binary
+- [ ] Manual test by the owner on a real desktop
+- [ ] Release 1.0.0
+- **Goal**: The same tools, for virtual and live sessions, without Python bindings or helper programs to install

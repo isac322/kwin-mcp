@@ -12,7 +12,6 @@ accessibility switch.
 
 from __future__ import annotations
 
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -34,8 +33,6 @@ from test_exit_cleanup_virtual import (
     _stdout,
     _wait_until,
 )
-
-from kwin_mcp.session import accessibility_enabled, set_accessibility_enabled
 
 if TYPE_CHECKING:
     import subprocess
@@ -88,7 +85,7 @@ def test_live_session_eof_stops_launched_apps_keeps_kwin() -> None:
     signalled.
     """
     with live_kwin() as live:
-        server = _spawn([sys.executable, "-m", "kwin_mcp"])
+        server = _spawn(["kwin-mcp"])
         reader = _LineReader(_stdout(server))
         try:
             _connect_live_session(server, reader, live)
@@ -124,7 +121,7 @@ def test_live_session_busy_exit_terminates_launched_apps_keeps_kwin() -> None:
     must name the registry path, and the live KWin must survive.
     """
     with live_kwin() as live:
-        server = _spawn_with_stderr([sys.executable, "-m", "kwin_mcp"])
+        server = _spawn_with_stderr(["kwin-mcp"])
         reader = _LineReader(_stdout(server))
         try:
             _connect_live_session(server, reader, live)
@@ -165,23 +162,23 @@ def test_live_session_busy_exit_removes_screen_capture_dir_keeps_kwin() -> None:
     The registry must remove exactly what ``session_stop`` would remove. A live
     session with the default retention has its artifacts dir removed by
     ``session_stop``; the busy-exit registry path must do the same. The live session
-    creates its artifacts dir (prefix ``kwin-mcp-screenshots-``) on connect; it is
+    creates its artifacts dir (prefix ``agent-kwin-screenshots-``) on connect; it is
     the only new such dir in the temp directory and the one ``SessionInfo`` names.
     Then an overrun tool is fired and stdin closed: the dir must be removed and KWin
     must survive.
     """
     with live_kwin() as live:
-        server = _spawn_with_stderr([sys.executable, "-m", "kwin_mcp"])
+        server = _spawn_with_stderr(["kwin-mcp"])
         reader = _LineReader(_stdout(server))
         try:
             # Record existing artifacts dirs before connecting (the live session
-            # creates a new one with prefix kwin-mcp-screenshots-).
+            # creates a new one with prefix agent-kwin-screenshots-).
             temp_dir = Path(tempfile.gettempdir())
-            before = {p for p in temp_dir.glob("kwin-mcp-screenshots-*") if p.is_dir()}
+            before = {p for p in temp_dir.glob("agent-kwin-screenshots-*") if p.is_dir()}
             info = _connect_live_session(server, reader, live)
             assert info["retention"] == {"artifacts": False, "home": False}, info
             # Find the new artifacts dir created by the live session.
-            after = {p for p in temp_dir.glob("kwin-mcp-screenshots-*") if p.is_dir()}
+            after = {p for p in temp_dir.glob("agent-kwin-screenshots-*") if p.is_dir()}
             new_dirs = after - before
             assert new_dirs == {Path(info["artifacts_dir"])}, (
                 f"expected exactly the reported artifacts dir, got {new_dirs}"
@@ -211,47 +208,6 @@ def test_live_session_busy_exit_removes_screen_capture_dir_keeps_kwin() -> None:
                 server.wait()
 
 
-def test_live_session_busy_exit_restores_accessibility_keeps_kwin() -> None:
-    """Busy exit turns the live desktop's accessibility switch back off; KWin survives.
-
-    ``session_connect(enable_accessibility=true)`` turns ``org.a11y.Status.IsEnabled``
-    on and ``session_stop`` turns it back off. When a tool still holds the tool thread
-    at exit, the stop never runs and the registry path cleans up instead; it must
-    restore the switch too, or the desktop keeps accessibility on after the server is
-    gone (and a later connection, seeing it on, would never turn it off).
-    """
-    with live_kwin() as live:
-        # The switch outlives a bus, so start from a known off state.
-        set_accessibility_enabled(live.dbus_address, False)
-        assert not accessibility_enabled(live.dbus_address)
-        server = _spawn_with_stderr([sys.executable, "-m", "kwin_mcp"])
-        reader = _LineReader(_stdout(server))
-        try:
-            info = _connect_live_session(server, reader, live, enable_accessibility=True)
-            assert info["accessibility"] == "switched_on", info
-            assert accessibility_enabled(live.dbus_address)
-
-            # Occupy the tool thread so the busy (registry) path runs.
-            _fire_overrun_tool(server)
-            time.sleep(1.0)
-
-            _stdin(server).close()
-            exit_code = server.wait(timeout=SERVER_EXIT_TIMEOUT_TOOL_OVERRUN_SECONDS)
-            assert exit_code == 0, f"server did not exit 0 on stdin EOF, got {exit_code}"
-            stderr = server.stderr.read() if server.stderr is not None else ""
-            assert "registry" in stderr, (
-                f"expected the stderr outcome line to name the registry path, got: {stderr!r}"
-            )
-            assert not accessibility_enabled(live.dbus_address), (
-                "the busy exit left the live desktop's accessibility switch on"
-            )
-            assert live.process.poll() is None, "the live KWin was signalled"
-        finally:
-            if server.poll() is None:
-                server.kill()
-                server.wait()
-
-
 def test_live_session_serialized_stop_completes_beyond_drain() -> None:
     """An already-started final stop that outlives the drain completes; the process
     waits for it.
@@ -266,7 +222,7 @@ def test_live_session_serialized_stop_completes_beyond_drain() -> None:
     stderr outcome line names the serialized path.
     """
     with live_kwin() as live:
-        server = _spawn_with_stderr([sys.executable, "-m", "kwin_mcp"])
+        server = _spawn_with_stderr(["kwin-mcp"])
         reader = _LineReader(_stdout(server))
         try:
             _connect_live_session(server, reader, live)

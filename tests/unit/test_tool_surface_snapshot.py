@@ -2,13 +2,12 @@
 
 ``fixtures/s_tools.json`` restates S's table (titles, annotations, parameters,
 shipped descriptions, output fields) independently of the server code.
-``snapshots/tool_surface.json`` is the normalized ``list_tools()`` of a server without
+``snapshots/tool_surface.json`` is the ``tools/list`` result of a server without
 flags; ``KWIN_MCP_UPDATE_SNAPSHOT=1`` rewrites it after an intended change.
 """
 
 from __future__ import annotations
 
-import asyncio
 import collections
 import difflib
 import json
@@ -19,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from kwin_mcp.server import build_server
+from ._server import published
 
 HERE = Path(__file__).parent
 SNAPSHOT = HERE / "snapshots" / "tool_surface.json"
@@ -29,22 +28,17 @@ S_TOOLS: list[dict[str, Any]] = json.loads(
 _HINTS = ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint")
 
 
-def _listing() -> list[dict[str, Any]]:
-    tools = asyncio.run(build_server().list_tools())
-    return [tool.model_dump(mode="json", by_alias=True, exclude_none=True) for tool in tools]
-
-
 def _serialize(listing: list[dict[str, Any]]) -> str:
     return json.dumps(listing, indent=1, ensure_ascii=False) + "\n"
 
 
 @pytest.fixture(scope="module")
 def listing() -> dict[str, dict[str, Any]]:
-    return {tool["name"]: tool for tool in _listing()}
+    return {tool["name"]: tool for tool in published()}
 
 
 def test_listing_equals_committed_snapshot() -> None:
-    current = _serialize(_listing())
+    current = _serialize(published())
     if os.environ.get("KWIN_MCP_UPDATE_SNAPSHOT") == "1":
         SNAPSHOT.write_text(current, encoding="utf-8")
     committed = SNAPSHOT.read_text(encoding="utf-8")
@@ -53,7 +47,7 @@ def test_listing_equals_committed_snapshot() -> None:
             committed.splitlines(keepends=True),
             current.splitlines(keepends=True),
             "snapshots/tool_surface.json",
-            "list_tools()",
+            "tools/list",
         )
     )
     assert current == committed, (

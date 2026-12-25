@@ -1,0 +1,36 @@
+//! GUI automation for KDE Plasma 6 Wayland: one engine behind an MCP server and a CLI.
+
+pub mod a11y;
+pub mod bus;
+pub mod cli;
+pub mod clipboard;
+pub mod daemon;
+pub mod dbus_args;
+pub mod dbus_call;
+pub mod deps;
+pub mod eis;
+pub mod engine;
+pub mod error;
+pub mod input;
+pub mod keymap;
+pub mod kwin;
+pub mod layout;
+pub mod lockfile;
+pub mod mcp;
+pub mod models;
+pub mod mounts;
+pub mod process;
+pub mod progress;
+pub mod pyfmt;
+mod remove;
+pub mod repl;
+pub mod schema;
+pub mod screenshot;
+pub mod service_file;
+pub mod session;
+pub mod sound;
+pub mod spoken_name;
+pub mod supervisor;
+pub mod topology;
+pub mod wayland_globals;
+pub mod x11;

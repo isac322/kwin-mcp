@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check that ``uvx --from <wheel> kwin-mcp`` serves the 1.0 tool listing (QA-PKG-003).
 
-Usage: ``python3 scripts/check_uvx_listing.py dist/kwin_mcp-1.0.0-py3-none-any.whl``
+Usage: ``python3 scripts/check_uvx_listing.py WHEEL``
 
 Runs the wheel the way users run kwin-mcp (``uvx``), speaks plain newline-delimited
 JSON-RPC on its stdio, and checks the ``tools/list`` answer: exactly the 29 tool

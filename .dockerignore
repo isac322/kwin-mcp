@@ -7,3 +7,4 @@ dist
 .ruff_cache
 .codegraph
 artifacts
+crates/*/target

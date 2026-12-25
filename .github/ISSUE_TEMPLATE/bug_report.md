@@ -13,8 +13,8 @@ A clear description of what the bug is.
 ## Environment
 
 - **kwin-mcp version**: (e.g. 1.0.0)
-- **Python version**: (e.g. 3.12.4)
-- **OS / Distribution**: (e.g. Arch Linux, Fedora 40, Kubuntu 24.04)
+- **OS / Distribution**: (e.g. Arch Linux, Fedora 44, Debian 13)
+- **Architecture**: (x86_64 or aarch64)
 - **KDE Plasma version**: (e.g. 6.1.4)
 - **KWin version**: (e.g. 6.1.4)
 - **Installation method**: (uv, pip, from source)
@@ -31,7 +31,7 @@ What you expected to happen.
 
 ## Actual Behavior
 
-What actually happened. Include error messages, tracebacks, or unexpected output.
+What actually happened. Include error messages or unexpected output.
 
 ## Logs
 

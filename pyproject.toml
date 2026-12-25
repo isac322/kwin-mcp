@@ -4,6 +4,7 @@ version = "1.0.0"
 description = "MCP server for Linux desktop GUI automation on KDE Plasma 6 Wayland — virtual testing and live desktop automation"
 readme = "README.md"
 license = "MIT"
+license-files = ["LICENSE", "THIRD-PARTY-LICENSES.txt"]
 authors = [{ name = "Byeonghoon Yoo", email = "bhyoo@bhyoo.com" }]
 requires-python = ">=3.12"
 keywords = [
@@ -46,17 +47,11 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: 3.15",
+    "Programming Language :: Rust",
     "Topic :: Software Development :: Testing",
     "Topic :: Software Development :: Quality Assurance",
     "Topic :: Desktop Environment :: K Desktop Environment (KDE)",
     "Environment :: X11 Applications :: KDE",
-    "Typing :: Typed",
-]
-dependencies = [
-    "mcp>=2.2.0,<3",
-    "PyGObject>=3.42.0",
-    "dbus-python>=1.3.2",
-    "Pillow>=10.0.0",
 ]
 
 [project.urls]
@@ -66,13 +61,16 @@ Issues = "https://github.com/isac322/kwin-mcp/issues"
 Changelog = "https://github.com/isac322/kwin-mcp/blob/main/CHANGELOG.md"
 Documentation = "https://github.com/isac322/kwin-mcp#readme"
 
-[project.scripts]
-kwin-mcp = "kwin_mcp.server:main"
-kwin-mcp-cli = "kwin_mcp.cli:main"
-
 [build-system]
-requires = ["uv_build>=0.12.19,<0.14.0"]
-build-backend = "uv_build"
+requires = ["maturin>=1.17,<2"]
+build-backend = "maturin"
+
+# The wheel holds only the native programs agent-kwin, kwin-mcp and kwin-mcp-cli.
+[tool.maturin]
+bindings = "bin"
+manifest-path = "crates/agent-kwin/Cargo.toml"
+features = ["kwin-mcp-package"]
+strip = true
 
 [dependency-groups]
 dev = [
@@ -81,6 +79,12 @@ dev = [
     "pytest>=9.1.1",
     "pytest-timeout>=2.4.0",
     "jsonschema>=4.26",
+    # The test client, and the applications and D-Bus services of the E2E suite.
+    "mcp>=2.2.0,<3",
+    "pydantic>=2",
+    "PyGObject>=3.42.0",
+    "dbus-python>=1.3.2",
+    "Pillow>=10.0.0",
 ]
 
 [tool.pytest.ini_options]
@@ -116,7 +120,7 @@ select = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["kwin_mcp"]
+known-first-party = ["driver"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -128,11 +132,13 @@ python-version = "3.12"
 # gi.repository and dbus.bus are dynamic modules that cannot be resolved statically
 [[tool.ty.overrides]]
 include = [
-    "src/kwin_mcp/accessibility.py",
-    "src/kwin_mcp/geometry.py",
-    "src/kwin_mcp/server.py",
+    "tests/e2e/elements_fakes.py",
     "tests/e2e/gui_probe.py",
+    "tests/e2e/hostile_text.py",
+    "tests/e2e/input_fakes.py",
     "tests/e2e/interaction_probe.py",
+    "tests/e2e/screencast_probe.py",
+    "tests/e2e/test_capture_native.py",
     "tests/e2e/test_dbus_call.py",
     "tests/e2e/test_eis_device_replacement.py",
     "tests/e2e/transient_probe.py",
@@ -142,6 +148,6 @@ include = [
 unresolved-import = "ignore"
 
 [[tool.ty.overrides]]
-include = ["src/kwin_mcp/input.py", "tests/e2e/visual_harness.py"]
+include = ["tests/e2e/visual_harness.py"]
 [tool.ty.overrides.rules]
 possibly-missing-attribute = "ignore"

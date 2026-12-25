@@ -54,7 +54,7 @@ if TYPE_CHECKING:
     from atspi_oracle import AtspiNode
     from mcp_harness import McpTestClient
 
-    from kwin_mcp.models import (
+    from driver.models import (
         AppLaunchResult,
         DesktopList,
         ElementActResult,
@@ -127,6 +127,9 @@ async def _launch_probe(
     atspi.wait_for(
         lambda ns: any(n.name and n.name.startswith("raw_events:") for n in ns), app=PROBE_APP
     )
+    # KWin is still busy with the new window for some milliseconds, and handles the first events
+    # late and together, which hides the intervals they were sent with.
+    await anyio.sleep(0.3)
     return next(w for w in windows if w.pid == pid), atspi
 
 

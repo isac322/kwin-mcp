@@ -18,8 +18,6 @@ Text helpers (MCP text checks):
     ``screenshot_path(output: str) -> Path``: the PNG named by a ``screen_capture`` text.
     ``coordinate_spaces(output: str) -> list[CoordinateSpace]``: every logical
     coordinate-space line in a ``screen_capture`` text or an action's frame block.
-    ``kcalc_binary_label(expected: str) -> re.Pattern[str]``: matches the element
-    line (any indentation) of KCalc's binary display showing ``expected``.
 """
 
 from __future__ import annotations
@@ -34,7 +32,7 @@ from PIL import Image
 if TYPE_CHECKING:
     from pydantic import BaseModel
 
-    from kwin_mcp.models import ElementList, Frame
+    from driver.models import ElementList, Frame
 
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _SCREENSHOT_LINE = re.compile(r"^Screenshot saved: (.+) \((\d+(?:\.\d+)?) KB\)$", re.MULTILINE)
@@ -118,15 +116,6 @@ def _binary_digits(expected: str) -> str:
     # releases show them ungrouped (``1000110``); either rendering of the same value
     # matches.
     return " ?".join(re.escape(digit) for digit in expected)
-
-
-def kcalc_binary_label(expected: str) -> re.Pattern[str]:
-    """Match an ``element_query`` text line for KCalc's binary display showing ``expected``.
-
-    Search with an empty or app-only locator: a name query for the ungrouped
-    digits misses the grouped label.
-    """
-    return re.compile(rf'^\s*- \[label\] "{_binary_digits(expected)}"(?: |$)', re.MULTILINE)
 
 
 def has_kcalc_binary(found: ElementList, expected: str) -> bool:

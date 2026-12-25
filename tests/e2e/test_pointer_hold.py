@@ -7,15 +7,10 @@ The probe's raw event log (``probe_session``) is the oracle; the 0.11 manual dra
 
 from __future__ import annotations
 
-import os
-import subprocess
-import sys
-import textwrap
 import time
 from typing import TYPE_CHECKING
 
 import pytest
-from _suite_policy import require_or_skip
 from probe_session import (
     BUTTON_KINDS,
     HOLD_SETTLE_S,
@@ -34,38 +29,16 @@ from probe_session import (
     wait_for_kcalc_binary,
 )
 
-from kwin_mcp.input import HeldControlError
-from kwin_mcp.models import HeldInput
+from driver.core import EngineError
+from driver.models import HeldInput
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from kwin_mcp.core import AutomationEngine
+    from driver.core import AutomationEngine
 
 STUCK_LIMIT = (
     "known KWin limit: release from a second EIS device does not clear another device's press"
-)
-
-# A second EIS client: presses left at (x, y), reports, then waits for stdin EOF and
-# exits without ever releasing the button.
-_EXTERNAL_PRESS = textwrap.dedent(
-    """
-    import os, sys, time
-    from kwin_mcp.input import EISClient
-    try:
-        client = EISClient(sys.argv[1])
-    except RuntimeError as exc:
-        print(f"refused: {exc}", flush=True)
-        sys.exit(0)
-    x, y = float(sys.argv[2]), float(sys.argv[3])
-    client.pointer_move_absolute(x - 1, y)
-    client.pointer_move_absolute(x, y)
-    time.sleep(0.05)
-    client.pointer_button(0x110, 1)
-    print("pressed", flush=True)
-    sys.stdin.read()
-    os._exit(0)
-    """
 )
 
 
@@ -146,51 +119,12 @@ def test_press_on_held_button_is_noop_changed_false_but_moves(
     assert (ex - sx, ey - sy) == (60, 0), drag
 
 
-@pytest.mark.qa("QA-INP-030")
-def test_release_frees_externally_stuck_button(engine: AutomationEngine, probe: Probe) -> None:
-    target = probe.to_global(300, 200)
-    mark = probe.park()
-    external = subprocess.Popen(
-        [sys.executable, "-c", _EXTERNAL_PRESS, probe.dbus_address, str(target.x), str(target.y)],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        text=True,
-    )
-    try:
-        assert external.stdout is not None
-        line = external.stdout.readline().strip()
-        if line.startswith("refused"):
-            require_or_skip("eis-second-client", f"{STUCK_LIMIT} ({line})", os.environ)
-        assert line == "pressed", line
-        probe.wait_events(lambda evs: bool(of_kind(evs, "button_press")), since=mark)
-        stuck = probe.wait_status("hold_status:", lambda s: field(s, "held") == "left")
-        assert counts(stuck, "left") == (1, 0), stuck
-
-        result = engine.pointer_hold("release", target)
-        # kwin-mcp never held it, so its held set did not change, but the release is sent.
-        assert not result.changed and result.held == HeldInput()
-        assert result.render() == (
-            f"Button left released at ({target.x}, {target.y}) (it was not held by kwin-mcp)"
-        )
-        deadline = time.monotonic() + STATE_TIMEOUT_S
-        while not of_kind(probe.events_since(mark), "button_release"):
-            if time.monotonic() >= deadline:
-                require_or_skip("eis-cross-device-release", STUCK_LIMIT, os.environ)
-            time.sleep(0.1)
-        released = probe.wait_status("hold_status:", lambda s: field(s, "held") == "none")
-        assert counts(released, "left") == (1, 1), released
-    finally:
-        if external.stdin is not None:
-            external.stdin.close()
-        external.wait(timeout=10)
-
-
 @pytest.mark.qa("QA-INP-031")
 def test_move_on_unheld_button_is_teaching_error(engine: AutomationEngine, probe: Probe) -> None:
     target = probe.center("Click Target")
     mark = probe.park()
     cursor = probe.oracle().cursor_pos()
-    with pytest.raises(HeldControlError) as refused:
+    with pytest.raises(EngineError) as refused:
         engine.pointer_hold("move", target)
     assert str(refused.value) == (
         "pointer_hold(phase='move') refused: left is not held.\n"

@@ -17,14 +17,14 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from kwin_mcp.models import WindowSelector
+from driver.models import WindowSelector
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-    from kwin_mcp.core import AutomationEngine
-    from kwin_mcp.models import AppLaunchResult, ElementList, SessionInfo
+    from driver.core import AutomationEngine
+    from driver.models import AppLaunchResult, ElementList, SessionInfo
 
 TEXT = "한글42パ"
 POLL_INTERVAL_SECONDS = 0.05

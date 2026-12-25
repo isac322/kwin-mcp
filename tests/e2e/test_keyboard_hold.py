@@ -25,14 +25,14 @@ from probe_session import (
     start_probe_session,
 )
 
-from kwin_mcp.models import HeldInput, KeyboardHoldResult, WindowSelector
+from driver.models import HeldInput, KeyboardHoldResult, WindowSelector
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-    from kwin_mcp.core import AutomationEngine
-    from kwin_mcp.models import AppLaunchResult, ElementList, KeyboardHoldPhase, SessionInfo
+    from driver.core import AutomationEngine
+    from driver.models import AppLaunchResult, ElementList, KeyboardHoldPhase, SessionInfo
 
 WAIT_TIMEOUT_SECONDS = 5.0
 POLL_INTERVAL_SECONDS = 0.1
@@ -208,8 +208,7 @@ def test_release_superset_chord(probe: Probe) -> None:
     assert released.changed is True
     assert released.held == HeldInput()
     assert released.render() == "Key up: ctrl+shift"
-    # Both releases are sent to EIS (F110; the sent events are pinned on the fake
-    # client in tests/unit/test_held_state_machine.py), but KWin drops the release
+    # Both releases are sent to EIS (F110), but KWin drops the release
     # of a key that is not down, so the client sees only the held ctrl going up.
     assert _keys(events) == [("key_release", "Control_L")]
     assert events[0]["held_mods"] == "none"
@@ -229,3 +228,15 @@ def test_invalid_key_in_hold_sends_nothing(probe: Probe) -> None:
     assert probe.settle(since=mark) == []
     assert probe.status("key_log:") == before
     assert probe.engine.session_info().held == HeldInput()
+
+
+@pytest.mark.qa("QA-INP-040")
+def test_hold_shifted_symbol_holds_shift_too(probe: Probe) -> None:
+    pressed, down = _hold(probe, "press", "?")
+    assert pressed.held == HeldInput(keys=["shift", "/"])
+    assert _keys(down) == [("key_press", "Shift_L"), ("key_press", "question")]
+
+    released, up = _hold(probe, "release", "?")
+    assert released.changed is True
+    assert released.held == HeldInput()
+    assert _keys(up) == [("key_release", "question"), ("key_release", "Shift_L")]

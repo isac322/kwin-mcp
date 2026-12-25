@@ -22,7 +22,6 @@ import json
 import re
 import shlex
 import subprocess
-import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -32,7 +31,7 @@ from _asserts import assert_render_roundtrip
 from atspi_oracle import AtspiOracle
 from mcp_harness import running_mcp_server
 
-from kwin_mcp.models import ElementList, SessionInfo
+from driver.models import ElementList, SessionInfo
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -183,8 +182,10 @@ async def test_found_header_for_nonempty_locator_with_tree_body() -> None:
             {"locator": {"app": "kcalc", "query": "Seven"}, "wait": {"timeout_ms": 15000}},
         )
         kcalc, text = await _query(client, {"locator": {"app": "kcalc"}, "max_depth": 2})
-        assert text.splitlines()[0] == f"Found {len(kcalc.elements)} elements matching app='kcalc':"
-        body = [_TAGS.sub("", line) for line in text.splitlines()[2:]]
+        note, header, _, *lines = text.splitlines()
+        assert note.startswith("Note: elements below max_depth=2 were not searched"), note
+        assert header == f"Found {len(kcalc.elements)} elements matching app='kcalc':"
+        body = [_TAGS.sub("", line) for line in lines]
         legacy_lines = legacy.splitlines()
         nodes = AtspiOracle(info.dbus_address).walk(app="kcalc", max_depth=2)
         assert len(body) == len(kcalc.elements) == len(nodes), [(n.role, n.name) for n in nodes]
@@ -241,7 +242,7 @@ async def test_not_satisfied_first_line() -> None:
         ]
     )
     cli = subprocess.run(
-        [sys.executable, "-m", "kwin_mcp.cli"],
+        ["kwin-mcp-cli"],
         input=commands,
         capture_output=True,
         text=True,

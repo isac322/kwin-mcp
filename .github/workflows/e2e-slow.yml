@@ -23,7 +23,7 @@ jobs:
           - label: arm64
             runner: ubuntu-26.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       E2E_ARTIFACT_DIR: artifacts/e2e-slow/${{ matrix.label }}
       E2E_CONTAINER_NAME: kwin-mcp-e2e-slow-${{ matrix.label }}
@@ -36,15 +36,34 @@ jobs:
       - name: Build the KWin test image
         run: docker build --file docker/e2e.Dockerfile --tag kwin-mcp-e2e .
 
+      # Ubuntu's AppArmor also confines programs inside an unconfined container: it denies
+      # user namespaces to unprivileged programs, and its fusermount3 profile applies by path
+      # and allows mounts only below a few directories.
+      - name: Let the tests mount
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          if [[ -f /etc/apparmor.d/fusermount3 ]]; then
+            sudo -n apparmor_parser --remove /etc/apparmor.d/fusermount3
+          fi
+          sudo -n modprobe fuse || true
+          test -c /dev/fuse
+          docker run --rm --cap-add=SYS_ADMIN --security-opt=apparmor=unconfined \
+            --entrypoint unshare kwin-mcp-e2e --user --map-root-user --mount true
+
       - name: Run slow end-to-end tests
         shell: bash
         run: |
           set -o pipefail
           timeout --signal=INT --kill-after=1m 80m \
             docker run \
+              --device=/dev/fuse \
+              --cap-add=SYS_ADMIN \
+              --security-opt=apparmor=unconfined \
               --name "$E2E_CONTAINER_NAME" \
               --env KWIN_MCP_E2E_STRICT_SKIPS=1 \
-              --env KWIN_MCP_E2E_REQUIRE=layer-shell \
+              --env KWIN_MCP_E2E_REQUIRE=layer-shell,fuse,mount-namespace \
               --volume "$PWD/$E2E_ARTIFACT_DIR:/artifacts" \
               kwin-mcp-e2e \
               /opt/kwin-mcp-venv/bin/python -m pytest tests -v \

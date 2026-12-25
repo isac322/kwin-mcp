@@ -13,6 +13,7 @@ the app saw from the probe.
 from __future__ import annotations
 
 import os
+import threading
 import time
 from typing import TYPE_CHECKING
 
@@ -25,16 +26,17 @@ from test_eis_device_replacement import (
     KeyboardLayoutTrigger,
     change_output,
     disconnect_eis,
+    output_change,
 )
 
-from kwin_mcp.input import HeldControlError
-from kwin_mcp.models import HeldInput
+from driver.core import EngineError
+from driver.models import HeldInput
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from kwin_mcp.core import AutomationEngine
-    from kwin_mcp.models import SessionInfoResult
+    from driver.core import AutomationEngine
+    from driver.models import SessionInfoResult
 
 KEYBOARD_REPLACED = (
     "KWin replaced the EIS keyboard device: held shift stays pressed until released, "
@@ -142,6 +144,31 @@ def _app_holds_left_and_shift(probe: Probe) -> None:
     assert field(probe.status("raw_events:"), "held_mods") == "shift", probe.status("raw_events:")
 
 
+@pytest.mark.qa("QA-INP-046")
+def test_a_drag_ends_in_the_app_when_its_device_is_replaced(
+    engine: AutomationEngine, probe: Probe, tmp_path: Path
+) -> None:
+    """The output changes while pointer_drag dwells: its own release reaches the app (#205)."""
+    probe.park()
+    start, end = probe.center("Drag Target"), probe.center("Click Target")
+    replace_pointer = output_change(engine, tmp_path)
+    mark = probe.mark()
+    drag = threading.Thread(
+        target=engine.pointer_drag, args=(start, end), kwargs={"dwell_ms": 5000}
+    )
+    drag.start()
+    try:
+        probe.wait_events(lambda evs: bool(of_kind(evs, "button_press")), since=mark)
+        replace_pointer()
+        assert drag.is_alive(), "the output changed only after the drag"
+        assert of_kind(probe.events_since(mark), "button_release") == []
+    finally:
+        drag.join()
+    events = probe.wait_events(lambda evs: bool(of_kind(evs, "button_release")), since=mark)
+    assert len(of_kind(events, "button_press")) == 1, events
+    assert engine.session_info().held == HeldInput()
+
+
 def _wait_release(probe: Probe, mark: int, kind: str, field_name: str, value: str) -> None:
     """A ``kind`` event for ``value`` reached the app after ``mark``, and no new press of
     it: the replacement device's press before its release is absorbed by KWin."""
@@ -200,7 +227,7 @@ def test_device_replacement_keeps_held_and_warns(
         keys=["shift"]
     )
     _wait_release(probe, mark, "button_release", "button", "left")
-    with pytest.raises(HeldControlError, match="left is not held"):
+    with pytest.raises(EngineError, match="left is not held"):
         engine.pointer_hold("move", probe.center("Click Target"))
     mark = probe.mark()
     assert engine.keyboard_hold("release", "shift").held == HeldInput()

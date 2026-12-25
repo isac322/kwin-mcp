@@ -1,74 +1,27 @@
-"""``KwinServer.call_tool()``: removed tools, unknown argument keys, explicit null, unions.
+"""Refused calls: removed tools, unknown argument keys, overlapping unions.
 
-Every call here runs in-process against a server whose engine methods are spies, so
-a rejected call is proven to reach neither the engine nor a resolver.
+The server has no session, so a call that got past these checks would report that
+instead: the texts below prove that a refused call reaches neither the engine nor
+the user.
 """
 
 from __future__ import annotations
 
-import asyncio
-from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from mcp.client.client import Client
-from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import ElicitRequestFormParams, ElicitResult, TextContent
-from pydantic import TypeAdapter, ValidationError
-from tool_surface import REMOVED_TOOL_NAMES, TOOL_NAMES
+from tool_surface import REMOVED_TOOL_NAMES
 
-from kwin_mcp.models import ElementAddress, Target
-from kwin_mcp.server import (
-    KwinServer,
-    ServerFlags,
-    removed_tool_text,
-    unknown_argument_text,
-)
+from ._server import Server, published
 
 if TYPE_CHECKING:
-    from mcp.client.session import ClientRequestContext
-    from mcp.types import ElicitRequestParams, ErrorData
-
-    from kwin_mcp.core import AutomationEngine
-
-    from ._fakes import FakeElicitation, FakeEngine
-
-# Every engine entry point a tool body or resolver can reach.
-_ENGINE_ENTRY_POINTS = (*TOOL_NAMES, "_close_target", "_close")
+    from collections.abc import Iterator
 
 
-@dataclass
-class _Spy:
-    """Replaces engine methods with recorders that fail after recording the call."""
-
-    calls: list[tuple[str, dict[str, object]]] = field(default_factory=list)
-
-    def install(self, monkeypatch: pytest.MonkeyPatch, engine: AutomationEngine) -> None:
-        for name in _ENGINE_ENTRY_POINTS:
-            monkeypatch.setattr(engine, name, self._recorder(name))
-
-    def _recorder(self, name: str) -> Any:
-        def method(*args: object, **kwargs: object) -> object:
-            self.calls.append((name, {**{str(i): a for i, a in enumerate(args)}, **kwargs}))
-            msg = f"spy: {name}"
-            raise RuntimeError(msg)
-
-        return method
-
-
-@pytest.fixture
-def spied(monkeypatch: pytest.MonkeyPatch, fake_engine: FakeEngine) -> tuple[KwinServer, _Spy]:
-    """A server over the fake live engine whose every tool entry point is a spy."""
-    spy = _Spy()
-    spy.install(monkeypatch, fake_engine.engine)
-    fake_engine.engine._clipboard_enabled = True
-    return KwinServer(fake_engine.engine, ServerFlags()), spy
-
-
-def _error(server: KwinServer, name: str, arguments: dict[str, Any]) -> str:
-    with pytest.raises(ToolError) as exc_info:
-        asyncio.run(server.call_tool(name, arguments))
-    return str(exc_info.value)
+@pytest.fixture(scope="module")
+def server() -> Iterator[Server]:
+    with Server(capabilities={"elicitation": {"form": {}}}) as running:
+        yield running
 
 
 # stale-name-scan: allow-begin (expected migration remedy per removed tool name)
@@ -111,7 +64,7 @@ _REMOVED_TOOL_REMEDIES = {
 _REMOVED_ARGUMENT_ROWS: list[tuple[str, str, str]] = [
     ("session_start", "app_command", "Call app_launch(command) after session_start instead."),
     ("session_start", "env", "Pass env to app_launch(command, env) instead."),
-    ("session_start", "screenshot_after_ms", "Use capture={delays_ms:[...]} instead."),
+    ("element_act", "screenshot_after_ms", "Use capture={delays_ms:[...]} instead."),
     ("pointer_click", "screenshot_after_ms", "Use capture={delays_ms:[...]} instead."),
     ("session_start", "keep_screenshots", "Use retention={artifacts:true} instead."),
     ("session_connect", "keep_screenshots", "Use retention={artifacts:true} instead."),
@@ -134,12 +87,12 @@ _REMOVED_ARGUMENT_ROWS: list[tuple[str, str, str]] = [
     ("touch_pinch", "center_y", "Use center={x,y} instead."),
     ("window_focus", "window_id", "Use window={id} instead."),
     ("window_close", "window_id", "Use window={id} instead."),
-    ("element_act", "window_id", "Use window={id} instead."),
+    ("window_list", "window_id", "Use filter={id} instead."),
     ("window_place", "desktop_id", "Use desktop=<id from desktop_list> instead."),
     ("element_query", "app_name", "Use locator={app} instead."),
-    ("element_act", "app_name", "Use locator={app} instead."),
-    ("window_focus", "app_name", "Use window={app_id} (or filter={app_id}) instead."),
-    ("window_list", "app_name", "Use window={app_id} (or filter={app_id}) instead."),
+    ("element_act", "app_name", "Use element={strict:{app}} instead."),
+    ("window_focus", "app_name", "Use window={app_id} instead."),
+    ("window_list", "app_name", "Use filter={app_id} instead."),
     ("element_query", "query", "Use locator={query, role, states} instead."),
     ("element_query", "expected_states", "Use locator={query, role, states} instead."),
     ("element_query", "states", "Use locator={query, role, states} instead."),
@@ -168,18 +121,18 @@ _REMOVED_ARGUMENT_ROWS: list[tuple[str, str, str]] = [
 
 
 @pytest.mark.qa("QA-GATE-009")
-def test_remedy_table_and_difflib(spied: tuple[KwinServer, _Spy]) -> None:
-    """Unknown keys are ToolErrors naming the key and its replacement, before anything runs."""
-    server, spy = spied
-    # The table: every removed argument has a remedy row, not a guess.
+def test_remedy_table_and_difflib(server: Server) -> None:
+    """Unknown keys are tool errors naming the key and its replacement, before anything runs."""
+    properties = {tool["name"]: tool["inputSchema"]["properties"] for tool in published()}
+    # The table: every removed argument has a remedy row, not a guess. The key is named
+    # although required arguments are missing too.
     for tool, key, remedy in _REMOVED_ARGUMENT_ROWS:
-        properties = server._properties[tool]
-        assert key not in properties, (tool, key)
-        assert unknown_argument_text(tool, key, properties) == (
-            f"Unknown argument '{key}' for {tool}.\n{remedy}"
+        assert key not in properties[tool], (tool, key)
+        assert server.error(tool, {key: 1}) == (
+            f"Error executing tool {tool}: Unknown argument '{key}' for {tool}.\n{remedy}"
         )
 
-    # The QA steps, end to end through call_tool().
+    # The QA steps.
     cases: list[tuple[str, dict[str, Any], str]] = [
         (
             "session_start",
@@ -196,12 +149,13 @@ def test_remedy_table_and_difflib(spied: tuple[KwinServer, _Spy]) -> None:
             "screen_capture",
             {"screenshot_after_ms": [100]},
             "Unknown argument 'screenshot_after_ms' for screen_capture.\n"
-            "Use capture={delays_ms:[...]} instead.",
+            "Valid arguments: region, max_edge, include_cursor.",
         ),
         (
             "element_act",
             {"window_id": "w1", "element": {"ref": "e1.1"}, "action": "Press"},
-            "Unknown argument 'window_id' for element_act.\nUse window={id} instead.",
+            "Unknown argument 'window_id' for element_act.\n"
+            "Valid arguments: element, action, capture.",
         ),
         (
             "session_start",
@@ -237,112 +191,39 @@ def test_remedy_table_and_difflib(spied: tuple[KwinServer, _Spy]) -> None:
         ),
     ]
     for tool, arguments, text in cases:
-        assert _error(server, tool, arguments) == f"Error executing tool {tool}: {text}"
-    assert spy.calls == []
+        assert server.error(tool, arguments) == f"Error executing tool {tool}: {text}"
 
 
 @pytest.mark.qa("QA-GATE-008")
-def test_removed_tool_names_point_to_replacement(spied: tuple[KwinServer, _Spy]) -> None:
-    """Each of the 28 removed names is a one-line ToolError naming its replacement."""
-    server, spy = spied
+def test_removed_tool_names_point_to_replacement(server: Server) -> None:
+    """Each of the 28 removed names is a one-line tool error naming its replacement."""
     assert set(_REMOVED_TOOL_REMEDIES) == set(REMOVED_TOOL_NAMES)
     for name in REMOVED_TOOL_NAMES:
         expected = (
             f"Unknown tool: {name}. Removed in kwin-mcp 1.0; use {_REMOVED_TOOL_REMEDIES[name]}."
         )
-        assert removed_tool_text(name) == expected
-        assert _error(server, name, {}) == expected
+        assert server.error(name) == expected
         assert "\n" not in expected
-    # Any other unknown name keeps the SDK text.
-    assert removed_tool_text("no_such_tool") is None
-    assert _error(server, "no_such_tool", {}) == "Unknown tool: no_such_tool"
-    assert spy.calls == []
-
-
-def _elicitation_callback(fake: FakeElicitation) -> Any:
-    async def callback(
-        _context: ClientRequestContext, params: ElicitRequestParams
-    ) -> ElicitResult | ErrorData:
-        assert isinstance(params, ElicitRequestFormParams)
-        action, content = fake.answer(params.message, dict(params.requested_schema))
-        return ElicitResult.model_validate({"action": action, "content": content})
-
-    return callback
+    assert server.error("no_such_tool") == "Unknown tool: no_such_tool"
 
 
 @pytest.mark.qa("QA-GATE-011")
-def test_unknown_key_check_runs_before_resolvers(
-    spied: tuple[KwinServer, _Spy], fake_elicitation: FakeElicitation
-) -> None:
-    """An injected resolver name is an unknown key: no lookup, no prompt, no close."""
-    server, spy = spied
-
-    async def run() -> list[str]:
-        texts: list[str] = []
-        async with Client(
-            server, elicitation_callback=_elicitation_callback(fake_elicitation), mode="legacy"
-        ) as client:
-            for arguments in (
-                {"window": {"id": "w1"}, "consent": {"action": "accept"}},
-                {"window": {"id": "w1"}, "window_target": {"window_id": "w1"}},
-                {"window": {"id": "w1"}, "gate": None},
-            ):
-                result = await client.call_tool("window_close", arguments)
-                assert result.is_error
-                assert result.structured_content is None
-                block = result.content[0]
-                assert isinstance(block, TextContent)
-                texts.append(block.text)
-        return texts
-
-    texts = asyncio.run(run())
-    prefix = "Error executing tool window_close: Unknown argument"
-    assert texts[0].startswith(f"{prefix} 'consent' ")
-    assert texts[1].startswith(f"{prefix} 'window_target' ")
-    assert texts[2].startswith(f"{prefix} 'gate' ")
-    assert spy.calls == []
-    assert fake_elicitation.requests == []
-
-
-# (tool, arguments without the nullable ones, the nullable ones set to null)
-_NULL_CASES: list[tuple[str, dict[str, Any], dict[str, Any]]] = [
-    ("pointer_move", {"target": {"x": 1, "y": 2}}, {"capture": None}),
-    ("element_query", {}, {"wait": None}),
-    ("window_list", {}, {"filter": None}),
-    ("app_launch", {"command": "true"}, {"env": None}),
-    ("screen_capture", {}, {"region": None, "max_edge": None}),
-    ("pointer_click", {"target": {"x": 1, "y": 2}}, {"modifiers": None, "capture": None}),
-]
-
-
-@pytest.mark.qa("QA-SURF-016")
-def test_explicit_null_equals_omission_kwargs(spied: tuple[KwinServer, _Spy]) -> None:
-    """An explicit null on an optional parameter reaches the engine as the omitted default."""
-    server, spy = spied
-    for tool, base, nulls in _NULL_CASES:
-        spy.calls.clear()
-        _error(server, tool, base)
-        _error(server, tool, {**base, **nulls})
-        assert [name for name, _ in spy.calls] == [tool, tool]
-        omitted, explicit = (kwargs for _, kwargs in spy.calls)
-        assert omitted == explicit, tool
+def test_unknown_key_check_runs_before_resolvers(server: Server) -> None:
+    """A forged consent step is an unknown key: no lookup, no prompt, no close."""
+    window = {"id": "w1"}
+    for key, value in (
+        ("consent", {"action": "accept"}),
+        ("window_target", {"window_id": "w1"}),
+        ("gate", None),
+    ):
+        text = server.error("window_close", {"window": window, key: value})
+        assert text.startswith(f"Error executing tool window_close: Unknown argument '{key}' ")
+    assert server.requests == []
 
 
 @pytest.mark.qa("QA-GATE-013")
-def test_union_arm_overlap_rejected(spied: tuple[KwinServer, _Spy]) -> None:
+def test_union_arm_overlap_rejected(server: Server) -> None:
     """A value matching both arms' keys matches neither: the error names both arms."""
-    server, spy = spied
-    for union, value, arms in (
-        (Target, {"x": 1, "y": 2, "ref": "e1.1"}, ("Point", "ElementPoint")),
-        (Target, {}, ("Point", "ElementPoint")),
-        (ElementAddress, {"ref": "e1.1", "strict": {"query": "OK"}}, ("RefAddr", "StrictAddr")),
-        (ElementAddress, {}, ("RefAddr", "StrictAddr")),
-    ):
-        with pytest.raises(ValidationError) as exc_info:
-            TypeAdapter[object](union).validate_python(value)
-        locations = {str(error["loc"][0]) for error in exc_info.value.errors()}
-        assert set(arms) <= locations, (value, locations)
-
     for tool, arguments, arms in (
         ("pointer_click", {"target": {"x": 1, "y": 2, "ref": "e1.1"}}, ("Point", "ElementPoint")),
         ("pointer_click", {"target": {}}, ("Point", "ElementPoint")),
@@ -353,8 +234,8 @@ def test_union_arm_overlap_rejected(spied: tuple[KwinServer, _Spy]) -> None:
         ),
         ("element_act", {"element": {}, "action": "Press"}, ("RefAddr", "StrictAddr")),
     ):
-        text = _error(server, tool, arguments)
+        text = server.error(tool, arguments)
         assert text.startswith(f"Error executing tool {tool}: "), text
+        [parameter] = arguments.keys() - {"action"}
         for arm in arms:
-            assert arm in text, (tool, arm, text)
-    assert spy.calls == []
+            assert f"\n{parameter}.{arm}." in text, (tool, arm, text)

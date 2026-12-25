@@ -295,16 +295,15 @@ wheels = [
 name = "kwin-mcp"
 version = "1.0.0"
 source = { editable = "." }
-dependencies = [
-    { name = "dbus-python" },
-    { name = "mcp" },
-    { name = "pillow" },
-    { name = "pygobject" },
-]
 
 [package.dev-dependencies]
 dev = [
+    { name = "dbus-python" },
     { name = "jsonschema" },
+    { name = "mcp" },
+    { name = "pillow" },
+    { name = "pydantic" },
+    { name = "pygobject" },
     { name = "pytest" },
     { name = "pytest-timeout" },
     { name = "ruff" },
@@ -312,16 +311,15 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [
-    { name = "dbus-python", specifier = ">=1.3.2" },
-    { name = "mcp", specifier = ">=2.2.0,<3" },
-    { name = "pillow", specifier = ">=10.0.0" },
-    { name = "pygobject", specifier = ">=3.42.0" },
-]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "dbus-python", specifier = ">=1.3.2" },
     { name = "jsonschema", specifier = ">=4.26" },
+    { name = "mcp", specifier = ">=2.2.0,<3" },
+    { name = "pillow", specifier = ">=10.0.0" },
+    { name = "pydantic", specifier = ">=2" },
+    { name = "pygobject", specifier = ">=3.42.0" },
     { name = "pytest", specifier = ">=9.1.1" },
     { name = "pytest-timeout", specifier = ">=2.4.0" },
     { name = "ruff", specifier = ">=0.16.9" },

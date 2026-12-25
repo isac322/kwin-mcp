@@ -37,15 +37,17 @@ from atspi_oracle import AtspiOracle
 from PIL import Image
 from session_harness import live_kwin
 
-from kwin_mcp.models import WindowSelector
+from driver.core import AutomationEngine, EngineError
+from driver.models import WindowSelector
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
     from concurrent.futures import Future
     from pathlib import Path
 
-    from kwin_mcp.core import AutomationEngine
-    from kwin_mcp.models import AppLaunchResult, ElementList, KeyboardTypeResult, SessionInfo
+    from session_harness import LiveKWin
+
+    from driver.models import AppLaunchResult, ElementList, KeyboardTypeResult, SessionInfo
 
 POLL_INTERVAL_SECONDS = 0.05
 WAIT_TIMEOUT_SECONDS = 5.0
@@ -108,7 +110,6 @@ def _tool_env(display: str) -> dict[str, str]:
 
 def _spawned(display: str, token: str) -> dict[int, bytes]:
     """Live processes started by marked engine calls on ``display``: PID -> argv + environ."""
-    marker = f"{CALL_MARKER}={token}".encode()
     target = f"WAYLAND_DISPLAY={display}".encode()
     found: dict[int, bytes] = {}
     with os.scandir("/proc") as entries:
@@ -125,7 +126,7 @@ def _spawned(display: str, token: str) -> dict[int, bytes]:
             except OSError:
                 continue
             variables = environ.split(b"\0")
-            if state != b"Z" and marker in variables and target in variables:
+            if state != b"Z" and b"__clipboard-" in argv and target in variables:
                 found[int(entry.name)] = argv + b"\0" + environ
     return found
 
@@ -468,3 +469,120 @@ def test_live_session_keeps_the_restored_selection_after_disconnect(
         _wait_for_sole_owner(live.wayland_display, token)
         _assert_secret_not_exposed(live.wayland_display, token)
         _assert_owners_released_on_replace(env, live.wayland_display, token)
+
+
+# -- Several clients on one desktop ----------------------------------------
+
+
+@contextlib.contextmanager
+def _two_clients(
+    engine: AutomationEngine, live: LiveKWin, document: Path
+) -> Generator[tuple[AutomationEngine, int, AtspiOracle]]:
+    """Connect ``engine`` and a second client, with KWrite focused; yield client, PID, oracle."""
+    other = AutomationEngine()
+    try:
+        for client in (engine, other):
+            client.session_connect(
+                dbus_address=live.dbus_address, wayland_display=live.wayland_display
+            )
+        app = engine.app_launch(f"kwrite {shlex.quote(str(document))}")
+        atspi = AtspiOracle(live.dbus_address)
+        _wait_until(lambda: bool(atspi.find(app="kwrite", role="text")), "KWrite")
+        engine.window_focus(WindowSelector(app_id="org.kde.kwrite"))
+        yield other, app.pid, atspi
+    finally:
+        other.close()
+
+
+def _paste_locks() -> list[str]:
+    names = os.listdir(os.environ["XDG_RUNTIME_DIR"])
+    return [name for name in names if name.startswith("agent-kwin-paste")]
+
+
+def test_two_clients_that_paste_at_once_lose_nothing(
+    engine: AutomationEngine, tmp_path: Path
+) -> None:
+    rounds = 10
+    with (
+        live_kwin() as live,
+        _two_clients(engine, live, tmp_path / "two.txt") as (other, _, atspi),
+    ):
+        env = _tool_env(live.wayland_display)
+        _seed(env, PRIOR_TEXT.encode())
+        prior = _selection(env)
+
+        def paste_all(client: AutomationEngine, letter: str) -> list[str]:
+            texts = [f"{letter}{index};" for index in range(rounds)]
+            for text in texts:
+                _assert_pasted(client.keyboard_type(text, "unicode"), text)
+            return texts
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = pool.map(paste_all, (engine, other), ("é", "ü"))
+
+        typed = _focused_text(atspi).split(";")[:-1]
+        # Nothing is lost or typed twice, and each client's texts keep their order.
+        assert [f"{text};" for text in typed if text[0] == "é"] == first, typed
+        assert [f"{text};" for text in typed if text[0] == "ü"] == second, typed
+        assert len(typed) == 2 * rounds, typed
+        # They take turns: neither waits until the other has typed everything.
+        assert {text[0] for text in typed[:rounds]} == {"é", "ü"}, typed
+        assert _selection(env) == prior
+        assert _paste_locks() == []
+
+
+def test_a_paste_that_waits_for_another_client_ends_with_its_request_or_server(
+    engine: AutomationEngine, tmp_path: Path
+) -> None:
+    with (
+        live_kwin() as live,
+        _two_clients(engine, live, tmp_path / "wait.txt") as (other, kwrite, atspi),
+    ):
+        env = _tool_env(live.wayland_display)
+        _seed(env, PRIOR_TEXT.encode())
+        prior = _selection(env)
+        assert engine._server is not None and other._server is not None
+        first, second = engine._server, other._server
+
+        with _typing(engine, SECRET) as call:
+            with _paste_target_held(kwrite):
+                _wait_until(lambda: HINT_MIME in _offered_types(env), "transient selection", call)
+                first.send_signal(signal.SIGSTOP)
+            try:
+                # Sent by hand: a cancelled request gets no reply.
+                arguments = {"text": "cancelled-é", "method": "unicode"}
+                call_id = "cancelled"
+                other._send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": call_id,
+                        "method": "tools/call",
+                        "params": {"name": "keyboard_type", "arguments": arguments},
+                    }
+                )
+                time.sleep(1)
+                other._send(
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "notifications/cancelled",
+                        "params": {"requestId": call_id},
+                    }
+                )
+                asked = time.monotonic()
+                assert other.session_info().session is not None
+                assert time.monotonic() - asked < WAIT_TIMEOUT_SECONDS
+
+                with _typing(other, "exited-é") as waiting:
+                    time.sleep(1)
+                    assert not waiting.done()
+                    second.send_signal(signal.SIGTERM)
+                    second.wait(timeout=WAIT_TIMEOUT_SECONDS)
+                    with pytest.raises(EngineError):
+                        waiting.result(timeout=WAIT_TIMEOUT_SECONDS)
+            finally:
+                first.send_signal(signal.SIGCONT)
+            _assert_pasted(call.result(timeout=CALL_TIMEOUT_SECONDS), SECRET)
+
+        assert _focused_text(atspi) == SECRET
+        assert _selection(env) == prior
+        assert _paste_locks() == []

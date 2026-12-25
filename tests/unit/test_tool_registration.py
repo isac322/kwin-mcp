@@ -2,30 +2,31 @@
 
 from __future__ import annotations
 
-import asyncio
 import importlib.util
-import inspect
 import json
 import re
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pytest
-from mcp.server.mcpserver.exceptions import ResourceError, ResourceNotFoundError, ToolError
-from pydantic import BaseModel
 from tool_surface import REMOVED_TOOL_NAMES, TOOL_NAMES
 
-from kwin_mcp import server
-from kwin_mcp.cli import KwinMcpShell
-from kwin_mcp.core import NO_SESSION_TEXT, AutomationEngine
-from kwin_mcp.server import KwinServer, ServerFlags, build_server
-
-if TYPE_CHECKING:
-    from collections.abc import Sequence
+from ._server import Server, instructions, output, published
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+_NO_SESSION_TEXT = (
+    "No session running.\nCall session_start (virtual) or session_connect (live desktop)."
+)
 _LIVE_CONNECT = "This server is configured for live-desktop use; prefer session_connect."
+_LIVE_START = (
+    "This server is configured for live-desktop use; use session_start only when an isolated "
+    "virtual session is asked for."
+)
+_LIVE_INSTRUCTIONS = (
+    "This server is configured for live-desktop use: connect with session_connect unless the "
+    "user asks for an isolated virtual session."
+)
 _SESSION_TOOLS = ("session_start", "session_connect")
 _FLAG_COMBINATIONS: list[list[str]] = [
     [],
@@ -40,32 +41,25 @@ _FLAG_COMBINATIONS: list[list[str]] = [
 ]
 
 
-def _listing(argv: Sequence[str] = ()) -> list[dict[str, Any]]:
-    tools = asyncio.run(build_server(argv).list_tools())
-    return [tool.model_dump(mode="json", by_alias=True, exclude_none=True) for tool in tools]
-
-
 @pytest.mark.qa("QA-SURF-001")
 def test_list_tools_is_static_29_names() -> None:
-    built = build_server()
-    first = asyncio.run(built.list_tools())
-    names = [tool.name for tool in first]
+    with Server() as server:
+        first, second = (server.request("tools/list")["result"] for _ in range(2))
+        capabilities = server.initialized["capabilities"]
+    names = [tool["name"] for tool in first["tools"]]
     assert names == list(TOOL_NAMES)
     assert len(names) == len(set(names)) == 29
     assert set(names).isdisjoint(REMOVED_TOOL_NAMES)
-    # Static: the same listing on every call; the SDK never announces list changes.
-    second = asyncio.run(built.list_tools())
-    assert [t.model_dump() for t in second] == [t.model_dump() for t in first]
-    options = built._lowlevel_server.create_initialization_options()
-    tools_capability = options.capabilities.tools
-    assert tools_capability is None or not tools_capability.list_changed
+    # Static: the same listing on every call, and no list changes are announced.
+    assert second == first
+    assert not capabilities["tools"].get("listChanged")
 
 
 @pytest.mark.qa("QA-SURF-002")
 def test_listing_invariant_across_flag_combinations() -> None:
-    baseline = _listing()
+    baseline = published()
     for argv in _FLAG_COMBINATIONS:
-        listing = _listing(argv)
+        listing = published(*argv)
         assert [tool["name"] for tool in listing] == list(TOOL_NAMES), argv
         for tool, base in zip(listing, baseline, strict=True):
             differing = {key for key in tool.keys() | base.keys() if tool.get(key) != base.get(key)}
@@ -75,48 +69,10 @@ def test_listing_invariant_across_flag_combinations() -> None:
                 assert differing == set(), (argv, tool["name"], differing)
 
 
-@pytest.mark.qa("QA-SURF-022")
-def test_engine_signatures_mirror_tools() -> None:
-    """Each engine method takes the tool's parameters (``from_`` for ``from``), with the
-    published defaults; the engine's public callables are exactly the 29 tools."""
-    listing = {tool["name"]: tool for tool in _listing()}
-    public = {
-        name
-        for name, member in inspect.getmembers(AutomationEngine)
-        if not name.startswith("_") and callable(member)
-    }
-    assert public == set(TOOL_NAMES)
-    for name in TOOL_NAMES:
-        schema = listing[name]["inputSchema"]
-        properties: dict[str, Any] = schema.get("properties", {})
-        parameters = [
-            param
-            for param in inspect.signature(getattr(AutomationEngine, name)).parameters.values()
-            if param.name != "self"
-        ]
-        assert [p.name.removesuffix("_") for p in parameters] == list(properties), name
-        for param in parameters:
-            published = properties[param.name.removesuffix("_")]
-            if param.default is inspect.Parameter.empty:
-                assert param.name.removesuffix("_") in schema.get("required", []), (name, param)
-                continue
-            default = param.default
-            if isinstance(default, BaseModel):
-                default = default.model_dump(mode="json", exclude_none=True)
-            if default is None:
-                assert "default" not in published, (name, param.name)
-            else:
-                assert published.get("default") == default, (name, param.name)
-
-
-def test_one_tool_decorator_per_tool() -> None:
-    """``server.py`` keeps one ``@_tool(`` per tool, the count check_docs_seo.py reads."""
-    source = Path(server.__file__).read_text(encoding="utf-8")
-    assert len(re.findall(r"^\s*@_tool\(", source, re.MULTILINE)) == len(TOOL_NAMES)
-
-
 @pytest.mark.qa("QA-PKG-006")
-def test_docs_seo_tool_count_matches_listing() -> None:
+def test_docs_seo_tool_count_matches_listing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     spec = importlib.util.spec_from_file_location(
         "check_docs_seo", REPO_ROOT / "scripts" / "check_docs_seo.py"
     )
@@ -128,9 +84,17 @@ def test_docs_seo_tool_count_matches_listing() -> None:
         spec.loader.exec_module(module)
     finally:
         del sys.modules[spec.name]
-    assert module.TOOL_COUNT_CANONICAL == len(_listing()) == 29
+    assert module.TOOL_COUNT_CANONICAL == len(published()) == 29
     result = module.check_tool_count()
     assert not result.missing, result.missing
+
+    # The check counts the tools: one fewer is reported.
+    listing = tmp_path / module.TOOLS_JSON
+    listing.parent.mkdir(parents=True)
+    listing.write_text(json.dumps({"tools": published()[1:]}), encoding="utf-8")
+    monkeypatch.setattr(module, "ROOT", tmp_path)
+    [problem] = module.check_tool_count().missing
+    assert "28 tools" in problem
 
 
 # Fragments the instructions must carry, one per topic of S section 4.
@@ -152,25 +116,24 @@ _INSTRUCTION_TOPICS = {
 
 @pytest.mark.qa("QA-MCP-017")
 def test_instructions_content() -> None:
-    instructions = build_server().instructions
-    assert instructions is not None
+    text = instructions()
     for topic, fragments in _INSTRUCTION_TOPICS.items():
         for fragment in fragments:
-            assert fragment in instructions, (topic, fragment)
-    assert 150 <= len(instructions) / 4 <= 450
+            assert fragment in text, (topic, fragment)
+    assert 150 <= len(text) / 4 <= 450
     valid = set(TOOL_NAMES) | {
-        prop for tool in _listing() for prop in json.dumps(tool["inputSchema"]).split('"')
+        prop for tool in published() for prop in json.dumps(tool["inputSchema"]).split('"')
     }
-    for identifier in re.findall(r"`([^`]+)`", instructions):
+    for identifier in re.findall(r"`([^`]+)`", text):
         assert identifier in valid, identifier
     for name in REMOVED_TOOL_NAMES:
-        assert not re.search(rf"(?<![\w-]){name}(?![\w-])", instructions), name
+        assert not re.search(rf"(?<![\w-]){name}(?![\w-])", text), name
 
 
 @pytest.mark.qa("QA-MCP-018")
 def test_instruction_rules_repeated_in_listing() -> None:
     """Every rule of the instructions also lives in the listing a model always sees."""
-    listing = {tool["name"]: tool for tool in _listing()}
+    listing = {tool["name"]: tool for tool in published()}
     descriptions = {name: tool["description"] for name, tool in listing.items()}
     assert "Held input stays until released" in descriptions["pointer_hold"]
     assert "Held input stays until released" in descriptions["keyboard_hold"]
@@ -190,36 +153,26 @@ def test_instruction_rules_repeated_in_listing() -> None:
 
 @pytest.mark.qa("QA-MCP-019")
 def test_instructions_static_per_flag() -> None:
-    base = build_server().instructions
-    assert base is not None
+    base = instructions()
     for argv in _FLAG_COMBINATIONS:
-        instructions = build_server(argv).instructions
-        assert instructions is not None
-        if "--default-live-session" in argv:
-            assert instructions.startswith(base + "\n"), argv
-            paragraph = instructions.removeprefix(base + "\n")
-            assert paragraph == server._LIVE_INSTRUCTIONS
-        else:
-            assert instructions == base, argv
+        live = "--default-live-session" in argv
+        expected = f"{base}\n{_LIVE_INSTRUCTIONS}" if live else base
+        assert instructions(*argv) == expected, argv
 
 
 @pytest.mark.qa("QA-MCP-020")
 def test_default_live_session_sentence() -> None:
-    plain = {tool["name"]: tool for tool in _listing()}
-    live = {tool["name"]: tool for tool in _listing(["--default-live-session"])}
+    plain = {tool["name"]: tool for tool in published()}
+    live = {tool["name"]: tool for tool in published("--default-live-session")}
     assert live["session_connect"]["description"] == (
         f"{_LIVE_CONNECT} {plain['session_connect']['description']}"
     )
-    start_sentence = server._LIVE_SESSION_SENTENCES["session_start"]
-    assert start_sentence.startswith("This server is configured for live-desktop use;")
     assert live["session_start"]["description"] == (
-        f"{start_sentence} {plain['session_start']['description']}"
+        f"{_LIVE_START} {plain['session_start']['description']}"
     )
     for name in TOOL_NAMES:
         others = {key: value for key, value in live[name].items() if key != "description"}
         assert others == {k: v for k, v in plain[name].items() if k != "description"}, name
-    # The flag changes text only: the session tools call the same engine method.
-    assert build_server(["--default-live-session"]).flags.default_live_session
 
 
 # The 25 tools that need a running session (all but session_start/connect/stop/info).
@@ -248,59 +201,63 @@ _MINIMAL_ARGUMENTS: dict[str, dict[str, Any]] = {
 
 
 @pytest.mark.qa("QA-GATE-001")
-def test_no_session_text_constant(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_no_session_text_constant() -> None:
     """Without a session, all 25 session-bound tools fail at the gate with one text."""
-    assert NO_SESSION_TEXT == (
-        "No session running.\nCall session_start (virtual) or session_connect (live desktop)."
-    )
     assert len(_SESSION_BOUND) == 25
-    engine = AutomationEngine()
-    reached: list[str] = []
-    for name in (*_SESSION_BOUND, "_close_target", "_close"):
-
-        def record(*_args: object, _name: str = name, **_kwargs: object) -> object:
-            reached.append(_name)
-            msg = "the gate must stop the call first"
-            raise AssertionError(msg)
-
-        monkeypatch.setattr(engine, name, record)
-    no_session = KwinServer(engine, ServerFlags())
-    for name in _SESSION_BOUND:
-        with pytest.raises(ToolError) as exc_info:
-            asyncio.run(no_session.call_tool(name, _MINIMAL_ARGUMENTS.get(name, {})))
-        assert str(exc_info.value) == f"Error executing tool {name}: {NO_SESSION_TEXT}"
-    assert reached == []
+    with Server(capabilities={"elicitation": {"form": {}}}) as server:
+        for name in _SESSION_BOUND:
+            text = server.error(name, _MINIMAL_ARGUMENTS.get(name))
+            assert text == f"Error executing tool {name}: {_NO_SESSION_TEXT}"
+        assert server.requests == []
 
 
 @pytest.mark.qa("QA-CLI-001")
-def test_cli_command_set(capsys: pytest.CaptureFixture[str]) -> None:
-    shell = KwinMcpShell(AutomationEngine())
-    assert set(shell._commands) == set(TOOL_NAMES)
-    assert set(shell._commands).isdisjoint(REMOVED_TOOL_NAMES)
-    assert not [name for name in shell._commands if name.endswith("_data")]
-    shell.do_help("")
-    listed = capsys.readouterr().out
-    for name, method in shell._commands.items():
-        first_line = (method.__doc__ or "").strip().split("\n")[0]
-        assert first_line, name
-        assert re.search(rf"^  {name}\s+{re.escape(first_line)}$", listed, re.MULTILINE), name
-    for builtin in ("help <command>", "quit"):
-        assert builtin in listed
+def test_cli_command_set() -> None:
+    """The REPL's commands are the 29 tools, each with the start of its description."""
+    old_names = [*REMOVED_TOOL_NAMES, "screen_capture_data", "session_info_data"]
+    text = output("repl", stdin="\n".join(["help", *old_names, "quit", ""]))
+    title, commands, rest = text.split("\n\n")
+    assert title == "Available commands:"
+    summaries = dict(line.split(maxsplit=1) for line in commands.splitlines())
+    assert len(commands.splitlines()) == len(TOOL_NAMES)
+    assert set(summaries) == set(TOOL_NAMES)
+    descriptions = {tool["name"]: tool["description"] for tool in published()}
+    for name, summary in summaries.items():
+        assert descriptions[name].startswith(summary), name
+    help_line, quit_line, *answers = rest.splitlines()
+    assert help_line.split()[:2] == ["help", "<command>"]
+    assert quit_line.split()[0] == "quit"
+    *removed, first, second = answers
+    for name, answer in zip(REMOVED_TOOL_NAMES, removed, strict=True):
+        assert answer.startswith(f"Unknown tool: {name}. Removed in kwin-mcp 1.0; use "), answer
+    assert [first, second] == [
+        f"Unknown command: {name}. Type 'help' for available commands." for name in old_names[-2:]
+    ]
+
+
+@pytest.mark.parametrize("name", TOOL_NAMES)
+def test_cli_help_types_every_parameter(name: str) -> None:
+    [schema] = [tool["inputSchema"] for tool in published() if tool["name"] == name]
+    text = output("repl", stdin=f"help {name}\nquit\n")
+    documented = re.findall(r"^\s+(\w+): (\S.*?)( \(required\)| = .+)$", text, re.MULTILINE)
+    assert [key for key, _, _ in documented] == list(schema["properties"]), text
+    required = [key for key, _, ending in documented if ending == " (required)"]
+    assert sorted(required) == sorted(schema.get("required", [])), text
 
 
 def test_resource_reads_without_a_session() -> None:
     """A well-formed URI keeps -32603 and the no-session text; a malformed one is -32602."""
-    kwin = KwinServer(AutomationEngine(), ServerFlags())
-    for uri in ("kwin://apps/1/log", "kwin://screenshots/x.png"):
-        with pytest.raises(ResourceError) as caught:
-            asyncio.run(kwin.read_resource(uri))
-        assert not isinstance(caught.value, ResourceNotFoundError), uri
-        assert NO_SESSION_TEXT in str(caught.value), uri
-    for uri in (
-        "kwin://apps/abc/log",
-        "kwin://apps/" + "1" * 5000 + "/log",
-        "kwin://screenshots/x.txt",
-        "kwin://screenshots/" + "x" * 252 + ".png",
-    ):
-        with pytest.raises(ResourceNotFoundError, match=r"^Invalid "):
-            asyncio.run(kwin.read_resource(uri))
+    with Server() as server:
+        for uri in ("kwin://apps/1/log", "kwin://screenshots/x.png"):
+            error = server.request("resources/read", {"uri": uri})["error"]
+            assert error["code"] == -32603, uri
+            assert _NO_SESSION_TEXT in error["message"], uri
+        for uri in (
+            "kwin://apps/abc/log",
+            "kwin://apps/" + "1" * 5000 + "/log",
+            "kwin://screenshots/x.txt",
+            "kwin://screenshots/" + "x" * 252 + ".png",
+        ):
+            error = server.request("resources/read", {"uri": uri})["error"]
+            assert error["code"] == -32602, uri
+            assert error["message"].startswith("Invalid "), uri

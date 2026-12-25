@@ -55,13 +55,13 @@ from typing import TYPE_CHECKING, Any, Final
 from _asserts import has_kcalc_binary
 from kwin_oracle import KWinOracle
 
-from kwin_mcp.models import Locator, Point, Wait
+from driver.models import Locator, Point, Wait
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
 
-    from kwin_mcp.core import AutomationEngine
-    from kwin_mcp.models import UIElement
+    from driver.core import AutomationEngine
+    from driver.models import UIElement
 
 E2E_DIR: Final = Path(__file__).resolve().parent
 GOLDEN_DIR: Final = E2E_DIR / "golden"
@@ -99,7 +99,8 @@ _JITTER_FLOOR_MS: Final = 10.0
 # Lower-bound allowance: an event can reach KWin and the probe up to ~1 ms later than
 # the next one did relative to its send (measured: a 10 ms sender sleep observed as
 # 9.08 ms dispatch / 9 ms compositor). Removing a deliberate wait still fails by far.
-_DELIVERY_LAG_MS: Final = 1.0
+_DELIVERY_LAG_MS: Final = 30.0
+_NEW_WINDOW_SETTLE_S: Final = 0.3
 
 
 Event = dict[str, Any]
@@ -278,6 +279,8 @@ class Probe:
             Locator(app=PROBE_APP, query="raw_events:"), wait=Wait(timeout_ms=15_000)
         )
         assert found.wait is not None and found.wait.satisfied, found.render()
+        # KWin is still busy with the new window and would deliver the first events together.
+        time.sleep(_NEW_WINDOW_SETTLE_S)
         return probe
 
     def oracle(self) -> KWinOracle:

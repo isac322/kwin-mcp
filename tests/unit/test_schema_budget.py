@@ -7,14 +7,13 @@ inputSchema, annotations); V2 drops title and annotations; "full" adds outputSch
 
 from __future__ import annotations
 
-import asyncio
 import itertools
 import json
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from kwin_mcp.server import build_server
+from ._server import published
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -32,11 +31,6 @@ FLAG_COMBINATIONS: list[list[str]] = [
 ] + [["--screenshot-max-edge", "640"]]
 
 
-def _listing(argv: Sequence[str]) -> list[dict[str, Any]]:
-    tools = asyncio.run(build_server(argv).list_tools())
-    return [tool.model_dump(mode="json", by_alias=True, exclude_none=True) for tool in tools]
-
-
 def _size(tools: list[dict[str, Any]], keys: Sequence[str] | None = None) -> int:
     view = [tool if keys is None else {k: tool[k] for k in keys if k in tool} for tool in tools]
     text = json.dumps({"tools": view}, separators=(",", ":"), ensure_ascii=False)
@@ -48,7 +42,7 @@ def _size(tools: list[dict[str, Any]], keys: Sequence[str] | None = None) -> int
 def test_model_visible_listing_within_budget(
     argv: list[str], record_property: Callable[[str, object], None]
 ) -> None:
-    tools = _listing(argv)
+    tools = published(*argv)
     v1 = _size(tools, _V1_KEYS)
     record_property("v1_tokens", v1)
     assert v1 <= V1_BUDGET, f"model-visible listing is {v1} chars/4, budget {V1_BUDGET}"
@@ -57,7 +51,7 @@ def test_model_visible_listing_within_budget(
 @pytest.mark.qa("QA-SURF-018")
 def test_budget_measure_counts_every_visible_character() -> None:
     """Calibration: 40 more description characters raise V1 by 10."""
-    tools = _listing([])
+    tools = list(published())
     before = _size(tools, _V1_KEYS)
     tools[0] = {**tools[0], "description": tools[0]["description"] + "x" * 40}
     assert _size(tools, _V1_KEYS) == before + 10
@@ -68,7 +62,7 @@ def test_budget_measure_counts_every_visible_character() -> None:
 
 @pytest.mark.qa("QA-SURF-020")
 def test_record_v2_and_output_schema_size(record_property: Callable[[str, object], None]) -> None:
-    tools = _listing([])
+    tools = published()
     v2 = _size(tools, _V2_KEYS)
     full = _size(tools)
     record_property("v2_tokens", v2)

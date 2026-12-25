@@ -20,15 +20,15 @@ from probe_session import (
     wait_for_kcalc_binary,
 )
 
-from kwin_mcp.input import HeldControlError
-from kwin_mcp.models import ElementPoint, HeldInput, Locator, Point, Wait
+from driver.core import EngineError
+from driver.models import ElementPoint, HeldInput, Locator, Point, Wait
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-    from kwin_mcp.core import AutomationEngine
-    from kwin_mcp.models import SessionInfo
+    from driver.core import AutomationEngine
+    from driver.models import SessionInfo
 
 GUI_PROBE_COMMAND = "python3 /app/tests/e2e/gui_probe.py"
 GUI_PROBE_APP = "gui_probe.py"
@@ -117,7 +117,7 @@ def test_move_refused_while_button_held_with_literal_remedy(
     cursor = _cursor(probe)
     assert cursor == (a.x, a.y)
 
-    with pytest.raises(HeldControlError) as refused:
+    with pytest.raises(EngineError) as refused:
         engine.pointer_move(b)
     assert str(refused.value) == (
         "pointer_move refused: left is held by pointer_hold.\n"

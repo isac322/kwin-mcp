@@ -28,7 +28,7 @@
      "name": "enable_clipboard",
      "required": false,
      "default": false,
-     "description": "Serve clipboard_* (off: wl-clipboard may hang)."
+     "description": "Serve clipboard_* (off by default)."
     },
     {
      "name": "home",
@@ -122,7 +122,7 @@
   {
    "name": "session_stop",
    "title": "End session",
-   "description": "End the current session. Virtual: terminate KWin, launched apps and the bus. Live: detach, kill only apps launched through kwin-mcp, restore the a11y switch. Releases held input. Idempotent.",
+   "description": "End the current session. Virtual: terminate KWin, launched apps and the bus. Live: detach, kill only apps launched through agent-kwin, restore the a11y switch. Releases held input. Idempotent.",
    "annotations": {
     "readOnlyHint": false,
     "destructiveHint": true,
@@ -141,7 +141,7 @@
   {
    "name": "session_info",
    "title": "Session status",
-   "description": "Report the current session (or null), its enabled backends, and every app launched through kwin-mcp.",
+   "description": "Report the current session (or null), its enabled backends, and every app launched through agent-kwin.",
    "annotations": {
     "readOnlyHint": true,
     "destructiveHint": false,
@@ -280,8 +280,8 @@
     {
      "name": "max_depth",
      "required": false,
-     "default": 15,
-     "description": "Depth limit: 0 (or less) = application nodes only, 1 = top-level windows."
+     "default": null,
+     "description": "Depth limit: 0 (or less) = application nodes only, 1 = top-level windows. Omitted: 64 with query, role or states, else 15."
     },
     {
      "name": "wait",
@@ -293,7 +293,10 @@
    "output": [
     "locator",
     "elements",
-    "wait"
+    "wait",
+    "warnings",
+    "unanswered",
+    "depth_limit"
    ]
   },
   {
@@ -767,7 +770,7 @@
     {
      "name": "keys",
      "required": true,
-     "description": "e.g. \"Return\", \"ctrl+c\", \"alt+F4\", \"shift+ctrl+z\"; unknown key names are an error."
+     "description": "e.g. \"Return\", \"ctrl+c\", \"alt+F4\", \"shift+ctrl+z\"; a shifted symbol adds shift (\"?\" is \"shift+/\"), \"plus\" is +, letters ignore case (\"A\" is \"a\"); unknown key names are an error."
     },
     {
      "name": "capture",
@@ -789,7 +792,7 @@
   {
    "name": "keyboard_type",
    "title": "Type text",
-   "description": "Insert text at the keyboard focus. keys = per-key US-QWERTY events (rejects other characters before sending anything); unicode = wtype, else a private clipboard paste that restores the previous selection.",
+   "description": "Insert text at the keyboard focus. keys = key events for ASCII text, found on the active keyboard layout (rejects characters it cannot type before sending anything); unicode = virtual keyboard, else a private clipboard paste that restores the previous selection.",
    "annotations": {
     "readOnlyHint": false,
     "destructiveHint": true,
@@ -806,7 +809,7 @@
      "name": "method",
      "required": false,
      "default": "keys",
-     "description": "keys = per-key events, US-QWERTY only (else error: retry method=\"unicode\"); unicode = any text, may paste."
+     "description": "keys = per-key events, ASCII only (else error: retry method=\"unicode\"); unicode = any text, may paste."
     },
     {
      "name": "capture",
@@ -847,7 +850,7 @@
     {
      "name": "keys",
      "required": true,
-     "description": "Any key or full chord, modifiers then key, e.g. \"shift\", \"ctrl+shift\", \"a\", \"ctrl+Return\"."
+     "description": "Any key or full chord, modifiers then key, e.g. \"shift\", \"ctrl+shift\", \"a\", \"ctrl+Return\"; a shifted symbol holds shift too (\"?\" is \"shift+/\")."
     },
     {
      "name": "capture",
@@ -1013,7 +1016,7 @@
   {
    "name": "clipboard_read",
    "title": "Read clipboard",
-   "description": "Return the session clipboard text (wl-paste). Virtual sessions need enable_clipboard.",
+   "description": "Return the session clipboard text. Virtual sessions need enable_clipboard.",
    "annotations": {
     "readOnlyHint": true,
     "destructiveHint": false,
@@ -1028,7 +1031,7 @@
   {
    "name": "clipboard_write",
    "title": "Write clipboard",
-   "description": "Own the session clipboard with this text (wl-copy, waits up to 5 s for ownership). Virtual sessions need enable_clipboard.",
+   "description": "Own the session clipboard with this text (waits up to 5 s for ownership). Virtual sessions need enable_clipboard.",
    "annotations": {
     "readOnlyHint": false,
     "destructiveHint": true,
@@ -1093,7 +1096,7 @@
   {
    "name": "wayland_list",
    "title": "List Wayland globals",
-   "description": "Escape hatch: list the Wayland protocol globals the compositor advertises (wayland-info).",
+   "description": "Escape hatch: list the Wayland protocol globals the compositor advertises.",
    "annotations": {
     "readOnlyHint": true,
     "destructiveHint": false,

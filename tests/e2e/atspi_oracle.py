@@ -3,7 +3,7 @@
 ``element_query`` must never be checked against itself. This module walks the
 session's accessibility bus with ``gi.repository.Atspi`` in a child process of
 its own (libatspi binds its bus connections once per process), sharing no code
-with ``kwin_mcp.accessibility``. Depth 0 is the application node, as in the
+with the program under test. Depth 0 is the application node, as in the
 1.0 ``element_query`` tree.
 """
 

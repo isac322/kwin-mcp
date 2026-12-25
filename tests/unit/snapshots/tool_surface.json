@@ -19,7 +19,7 @@
     },
     "enable_clipboard": {
      "default": false,
-     "description": "Serve clipboard_* (off: wl-clipboard may hang).",
+     "description": "Serve clipboard_* (off by default).",
      "type": "boolean"
     },
     "home": {
@@ -345,7 +345,7 @@
  {
   "name": "session_stop",
   "title": "End session",
-  "description": "End the current session. Virtual: terminate KWin, launched apps and the bus. Live: detach, kill only apps launched through kwin-mcp, restore the a11y switch. Releases held input. Idempotent.",
+  "description": "End the current session. Virtual: terminate KWin, launched apps and the bus. Live: detach, kill only apps launched through agent-kwin, restore the a11y switch. Releases held input. Idempotent.",
   "inputSchema": {
    "properties": {},
    "type": "object",
@@ -401,7 +401,7 @@
      "type": "object"
     },
     "released": {
-     "description": "Mouse buttons and keys kwin-mcp holds pressed.",
+     "description": "Mouse buttons and keys agent-kwin holds pressed.",
      "properties": {
       "buttons": {
        "items": {
@@ -440,7 +440,7 @@
  {
   "name": "session_info",
   "title": "Session status",
-  "description": "Report the current session (or null), its enabled backends, and every app launched through kwin-mcp.",
+  "description": "Report the current session (or null), its enabled backends, and every app launched through agent-kwin.",
   "inputSchema": {
    "properties": {},
    "type": "object",
@@ -570,7 +570,7 @@
     },
     "apps": {
      "items": {
-      "description": "One app launched through kwin-mcp in the current session.",
+      "description": "One app launched through agent-kwin in the current session.",
       "properties": {
        "pid": {
         "type": "integer"
@@ -607,7 +607,7 @@
      "type": "array"
     },
     "held": {
-     "description": "Mouse buttons and keys kwin-mcp holds pressed.",
+     "description": "Mouse buttons and keys agent-kwin holds pressed.",
      "properties": {
       "buttons": {
        "items": {
@@ -942,8 +942,7 @@
      }
     },
     "max_depth": {
-     "default": 15,
-     "description": "Depth limit: 0 (or less) = application nodes only, 1 = top-level windows.",
+     "description": "Depth limit: 0 (or less) = application nodes only, 1 = top-level windows. Omitted: 64 with query, role or states, else 15.",
      "type": "integer"
     },
     "wait": {
@@ -974,7 +973,7 @@
    "additionalProperties": false
   },
   "outputSchema": {
-   "description": "Elements matching the locator, in pre-order.",
+   "description": "Elements matching the locator, in pre-order, and what the last poll could not read.",
    "properties": {
     "locator": {
      "additionalProperties": false,
@@ -1202,6 +1201,84 @@
         "timeout_ms",
         "satisfied",
         "elapsed_ms"
+       ],
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "warnings": {
+     "default": [],
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "unanswered": {
+     "default": [],
+     "items": {
+      "description": "An application that did not answer: its elements may be missing, not gone. in_scope is false when locator.app excludes it.",
+      "properties": {
+       "app": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "pid": {
+        "anyOf": [
+         {
+          "type": "integer"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "name_source": {
+        "enum": [
+         "current",
+         "last_known",
+         "unknown"
+        ],
+        "type": "string"
+       },
+       "in_scope": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "app",
+       "pid",
+       "name_source",
+       "in_scope"
+      ],
+      "type": "object"
+     },
+     "type": "array"
+    },
+    "depth_limit": {
+     "anyOf": [
+      {
+       "description": "The walk stopped at max_depth above elements it did not search.",
+       "properties": {
+        "max_depth": {
+         "type": "integer"
+        },
+        "unsearched_subtrees": {
+         "type": "integer"
+        }
+       },
+       "required": [
+        "max_depth",
+        "unsearched_subtrees"
        ],
        "type": "object"
       },
@@ -1593,7 +1670,7 @@
      "type": "array"
     },
     "held": {
-     "description": "Mouse buttons and keys kwin-mcp holds pressed.",
+     "description": "Mouse buttons and keys agent-kwin holds pressed.",
      "properties": {
       "buttons": {
        "items": {
@@ -3465,7 +3542,7 @@
      "type": "array"
     },
     "held": {
-     "description": "Mouse buttons and keys kwin-mcp holds pressed.",
+     "description": "Mouse buttons and keys agent-kwin holds pressed.",
      "properties": {
       "buttons": {
        "items": {
@@ -3891,7 +3968,7 @@
      "type": "array"
     },
     "held": {
-     "description": "Mouse buttons and keys kwin-mcp holds pressed.",
+     "description": "Mouse buttons and keys agent-kwin holds pressed.",
      "properties": {
       "buttons": {
        "items": {
@@ -4314,7 +4391,7 @@
      "type": "array"
     },
     "held": {
-     "description": "Mouse buttons and keys kwin-mcp holds pressed.",
+     "description": "Mouse buttons and keys agent-kwin holds pressed.",
      "properties": {
       "buttons": {
        "items": {
@@ -4800,7 +4877,7 @@
      "type": "array"
     },
     "held": {
-     "description": "Mouse buttons and keys kwin-mcp holds pressed.",
+     "description": "Mouse buttons and keys agent-kwin holds pressed.",
      "properties": {
       "buttons": {
        "items": {
@@ -5250,7 +5327,7 @@
      "type": "array"
     },
     "held": {
-     "description": "Mouse buttons and keys kwin-mcp holds pressed.",
+     "description": "Mouse buttons and keys agent-kwin holds pressed.",
      "properties": {
       "buttons": {
        "items": {
@@ -5333,7 +5410,7 @@
   "inputSchema": {
    "properties": {
     "keys": {
-     "description": "e.g. \"Return\", \"ctrl+c\", \"alt+F4\", \"shift+ctrl+z\"; unknown key names are an error.",
+     "description": "e.g. \"Return\", \"ctrl+c\", \"alt+F4\", \"shift+ctrl+z\"; a shifted symbol adds shift (\"?\" is \"shift+/\"), \"plus\" is +, letters ignore case (\"A\" is \"a\"); unknown key names are an error.",
      "type": "string"
     },
     "capture": {
@@ -5632,7 +5709,7 @@
      "type": "array"
     },
     "held": {
-     "description": "Mouse buttons and keys kwin-mcp holds pressed.",
+     "description": "Mouse buttons and keys agent-kwin holds pressed.",
      "properties": {
       "buttons": {
        "items": {
@@ -5693,7 +5770,7 @@
  {
   "name": "keyboard_type",
   "title": "Type text",
-  "description": "Insert text at the keyboard focus. keys = per-key US-QWERTY events (rejects other characters before sending anything); unicode = wtype, else a private clipboard paste that restores the previous selection.",
+  "description": "Insert text at the keyboard focus. keys = key events for ASCII text, found on the active keyboard layout (rejects characters it cannot type before sending anything); unicode = virtual keyboard, else a private clipboard paste that restores the previous selection.",
   "inputSchema": {
    "properties": {
     "text": {
@@ -5702,7 +5779,7 @@
     },
     "method": {
      "default": "keys",
-     "description": "keys = per-key events, US-QWERTY only (else error: retry method=\"unicode\"); unicode = any text, may paste.",
+     "description": "keys = per-key events, ASCII only (else error: retry method=\"unicode\"); unicode = any text, may paste.",
      "enum": [
       "keys",
       "unicode"
@@ -6005,7 +6082,7 @@
      "type": "array"
     },
     "held": {
-     "description": "Mouse buttons and keys kwin-mcp holds pressed.",
+     "description": "Mouse buttons and keys agent-kwin holds pressed.",
      "properties": {
       "buttons": {
        "items": {
@@ -6093,7 +6170,7 @@
      "type": "string"
     },
     "keys": {
-     "description": "Any key or full chord, modifiers then key, e.g. \"shift\", \"ctrl+shift\", \"a\", \"ctrl+Return\".",
+     "description": "Any key or full chord, modifiers then key, e.g. \"shift\", \"ctrl+shift\", \"a\", \"ctrl+Return\"; a shifted symbol holds shift too (\"?\" is \"shift+/\").",
      "type": "string"
     },
     "capture": {
@@ -6393,7 +6470,7 @@
      "type": "array"
     },
     "held": {
-     "description": "Mouse buttons and keys kwin-mcp holds pressed.",
+     "description": "Mouse buttons and keys agent-kwin holds pressed.",
      "properties": {
       "buttons": {
        "items": {
@@ -6812,7 +6889,7 @@
      "type": "array"
     },
     "held": {
-     "description": "Mouse buttons and keys kwin-mcp holds pressed.",
+     "description": "Mouse buttons and keys agent-kwin holds pressed.",
      "properties": {
       "buttons": {
        "items": {
@@ -7244,7 +7321,7 @@
      "type": "array"
     },
     "held": {
-     "description": "Mouse buttons and keys kwin-mcp holds pressed.",
+     "description": "Mouse buttons and keys agent-kwin holds pressed.",
      "properties": {
       "buttons": {
        "items": {
@@ -7670,7 +7747,7 @@
      "type": "array"
     },
     "held": {
-     "description": "Mouse buttons and keys kwin-mcp holds pressed.",
+     "description": "Mouse buttons and keys agent-kwin holds pressed.",
      "properties": {
       "buttons": {
        "items": {
@@ -7739,7 +7816,7 @@
  {
   "name": "clipboard_read",
   "title": "Read clipboard",
-  "description": "Return the session clipboard text (wl-paste). Virtual sessions need enable_clipboard.",
+  "description": "Return the session clipboard text. Virtual sessions need enable_clipboard.",
   "inputSchema": {
    "properties": {},
    "type": "object",
@@ -7767,7 +7844,7 @@
  {
   "name": "clipboard_write",
   "title": "Write clipboard",
-  "description": "Own the session clipboard with this text (wl-copy, waits up to 5 s for ownership). Virtual sessions need enable_clipboard.",
+  "description": "Own the session clipboard with this text (waits up to 5 s for ownership). Virtual sessions need enable_clipboard.",
   "inputSchema": {
    "properties": {
     "text": {
@@ -7893,7 +7970,7 @@
  {
   "name": "wayland_list",
   "title": "List Wayland globals",
-  "description": "Escape hatch: list the Wayland protocol globals the compositor advertises (wayland-info).",
+  "description": "Escape hatch: list the Wayland protocol globals the compositor advertises.",
   "inputSchema": {
    "properties": {
     "filter": {

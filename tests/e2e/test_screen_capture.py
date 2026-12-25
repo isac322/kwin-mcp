@@ -20,7 +20,6 @@ import pytest
 from _asserts import CoordinateSpace, coordinate_spaces, frame_png, screenshot_path
 from mcp_harness import running_mcp_server
 from PIL import Image, ImageChops, ImageDraw
-from pydantic import ValidationError
 from session_harness import live_kwin
 from test_screen_capture_visual import (
     ANIMATION_BLUE,
@@ -47,7 +46,7 @@ from visual_harness import (
     unrelated_x_display,
 )
 
-from kwin_mcp.models import Capture, Frame, ImageMapping, Locator, Point, Rect, Wait
+from driver.models import Capture, Frame, ImageMapping, Locator, Point, Rect, Wait
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable
@@ -56,7 +55,7 @@ if TYPE_CHECKING:
     from session_harness import LiveKWin
     from visual_harness import NestedVisualKWin
 
-    from kwin_mcp.core import AutomationEngine
+    from driver.core import AutomationEngine
 
 SCREEN_SIZE = (1280, 800)
 SCREENSHOT_NAME = re.compile(r"screenshot_\d{8}_\d{6}(_\d+)?\.png")
@@ -86,6 +85,8 @@ def launch_gui_probe_engine(engine: AutomationEngine) -> Rect:
     assert found.wait is not None and found.wait.satisfied, found.render()
     exact = [e for e in found.elements if e.name == "Animation Target"]
     assert len(exact) == 1 and exact[0].rect is not None, found.render()
+    # The accessibility tree is there before the window has stopped fading in and drawing.
+    time.sleep(0.5)
     return exact[0].rect
 
 
@@ -187,8 +188,9 @@ def test_region_outside_workspace_dropped_partially_intersected(
 
         # A zero or negative size is a validation error before any capture.
         for width, height in ((0, 10), (10, -5), (-1, -1)):
-            with pytest.raises(ValidationError, match="greater than 0"):
-                Rect(x=0, y=0, width=width, height=height)
+            with pytest.raises(ValueError, match="greater than 0"):
+                region = {"x": 0, "y": 0, "width": width, "height": height}
+                engine._call(Frame, "screen_capture", region=region)
         assert directory_files(shots) == before
 
 
@@ -367,7 +369,7 @@ def test_mixed_scale_refusal_live_kwin(
         else:
             # Legacy virtual KWin cannot capture, but its composable layout is not refused.
             monkeypatch.delenv("DISPLAY", raising=False)
-            monkeypatch.delenv("KWIN_MCP_X11_SCREENSHOT", raising=False)
+            monkeypatch.delenv("AGENT_KWIN_X11_SCREENSHOT", raising=False)
             live = compositor.enter_context(live_kwin(output_count=2))
         screens = wait_for_screens(live.dbus_address, lambda s: len(s) == 2)
         name = next(s for s in screens if round(s["x"]) != 0)["name"]
@@ -493,7 +495,7 @@ def test_region_unproven_mapping_live(
             )
             assert spectacle.returncode != 0, spectacle.stdout
             assert not spectacle_path.exists(), spectacle_path
-        monkeypatch.setenv("KWIN_MCP_X11_SCREENSHOT", "1")
+        monkeypatch.setenv("AGENT_KWIN_X11_SCREENSHOT", "1")
         info = engine.session_connect(
             dbus_address=visual.dbus_address, wayland_display=visual.wayland_display
         )
@@ -581,7 +583,7 @@ def test_uncaptured_areas_transparent(
         union = (max(b[2] for b in boxes) - left, max(b[3] for b in boxes) - top)
 
         monkeypatch.setenv("DISPLAY", visual.x_display)
-        monkeypatch.setenv("KWIN_MCP_X11_SCREENSHOT", "1")
+        monkeypatch.setenv("AGENT_KWIN_X11_SCREENSHOT", "1")
         info = engine.session_connect(
             dbus_address=visual.dbus_address, wayland_display=visual.wayland_display
         )

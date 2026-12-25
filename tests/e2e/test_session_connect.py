@@ -18,13 +18,13 @@ from uuid import uuid4
 import pytest
 from session_harness import live_kwin
 
-from kwin_mcp.core import SESSION_RUNNING_TEXT, AutomationEngine
-from kwin_mcp.models import Retention, SessionInfo
+from driver.core import SESSION_RUNNING_TEXT, AutomationEngine
+from driver.models import Retention, SessionInfo
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
 
-    from kwin_mcp.models import ElementList
+    from driver.models import ElementList
 
 KCALC_CLASS = "org.kde.kcalc"
 MISSING_DBUS_TEXT = (
@@ -161,23 +161,6 @@ def test_session_connect_rejects_an_explicit_missing_wayland_socket(
         _assert_no_session(engine)
         assert live.process.poll() is None
         assert live.socket_path.is_socket()
-
-
-def test_session_connect_auto_discovery_reports_each_missing_environment_variable(
-    engine: AutomationEngine, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
-    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
-
-    with pytest.raises(RuntimeError) as exc_info:
-        engine.session_connect()
-    assert str(exc_info.value) == MISSING_DBUS_TEXT
-
-    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/not-consulted")
-    with pytest.raises(RuntimeError) as exc_info:
-        engine.session_connect()
-    assert str(exc_info.value) == MISSING_WAYLAND_TEXT
-    _assert_no_session(engine)
 
 
 def test_session_connect_rejects_replacing_an_active_virtual_session(

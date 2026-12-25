@@ -15,31 +15,46 @@ ARG TUMBLEWEED_IMAGE=opensuse/tumbleweed:latest@sha256:8f013f32368a73422e03c4d73
 
 FROM ghcr.io/astral-sh/uv:0.12.19@sha256:04d046b13e60d6bcec73cbc5e1cad25d680dea90c8573340950a0ac2d1aef424 AS uv-bin
 
-FROM ${TUMBLEWEED_IMAGE} AS wheel-builder
+# Keep the Rust image in sync with the `checks` job in .github/workflows/rust.yml. It is Debian
+# trixie in every variant, so all of them install the same wheel.
+FROM rust:1.100.1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819 AS wheel-builder
 
 COPY --from=uv-bin /uv /usr/local/bin/uv
-RUN zypper --non-interactive install --no-recommends python313 \
-    && zypper clean --all
-
 WORKDIR /build
-COPY pyproject.toml README.md ./
-COPY src/ ./src/
+COPY pyproject.toml README.md LICENSE THIRD-PARTY-LICENSES.txt ./
+COPY crates/agent-kwin/ ./crates/agent-kwin/
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv build --wheel --out-dir /build/dist
+    --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/build/crates/agent-kwin/target \
+    uv tool run --managed-python maturin@1.17.0 build --release --locked --compatibility pypi --out /build/dist
+
+# CI builds this stage once per architecture and passes the result to every variant with
+# --build-context wheel=DIR, which replaces the stage.
+FROM scratch AS wheel
+COPY --from=wheel-builder /build/dist/ /
 
 FROM ${TUMBLEWEED_IMAGE} AS runtime-base
 
 # The recorder in docker/e2e-environment.py reports the installed version of
 # every package named here, so this list is the single source for both.
 ENV KWIN_MCP_SYSTEM_PACKAGES="\
+        alsa-plugins-pulse \
+        alsa-utils \
         at-spi2-core \
         breeze6-cursors \
         ca-certificates \
         dbus-1-daemon \
         dbus-1-tools \
+        dconf \
         dejavu-fonts \
+        diffutils \
+        fuse3 \
         google-noto-coloremoji-fonts \
         google-noto-sans-cjk-fonts \
+        gsettings-backend-dconf \
+        gstreamer-plugin-pipewire \
+        gstreamer-plugins-base \
+        gstreamer-utils \
         imlib2-loaders \
         kate \
         kcalc \
@@ -53,6 +68,10 @@ ENV KWIN_MCP_SYSTEM_PACKAGES="\
         Mesa-dri \
         Mesa-libEGL1 \
         Mesa-libGL1 \
+        pipewire \
+        pipewire-pulseaudio \
+        pipewire-tools \
+        pulseaudio-utils \
         python313 \
         python313-dbus-python \
         python313-gobject \
@@ -67,9 +86,11 @@ ENV KWIN_MCP_SYSTEM_PACKAGES="\
         typelib-1_0-Gtk-3_0 \
         typelib-1_0-GtkLayerShell-0_1 \
         wayland-utils \
+        wireplumber \
         wl-clipboard \
         wtype \
         xauth \
+        xdg-desktop-portal \
         xdotool \
         xdpyinfo \
         xorg-x11-server-Xvfb \
@@ -98,8 +119,8 @@ RUN zypper --non-interactive install --no-recommends \
         python313-devel \
     && zypper clean --all
 
-COPY --from=wheel-builder /build/pyproject.toml /tmp/pyproject.toml
-COPY --from=wheel-builder /build/dist/ /tmp/wheels/
+COPY pyproject.toml /tmp/pyproject.toml
+COPY --from=wheel / /tmp/wheels/
 RUN --mount=type=cache,target=/root/.cache/uv \
     python3 -m venv --system-site-packages /opt/kwin-mcp-venv \
     && uv pip install \
@@ -131,9 +152,8 @@ COPY --from=venv-builder /opt/kwin-mcp-venv/ /opt/kwin-mcp-venv/
 COPY --chown=1000:1000 pyproject.toml /app/pyproject.toml
 COPY --chown=1000:1000 tests/ /app/tests/
 COPY --chown=1000:1000 README.md CHANGELOG.md CONTRIBUTING.md ROADMAP.md /app/
-# Read-only references for the docs/listing checks; the package itself is the
-# installed wheel in /opt/kwin-mcp-venv.
-COPY --chown=1000:1000 src/ /app/src/
+# Read-only references for the docs checks; the program itself is the installed wheel.
+COPY --chown=1000:1000 crates/agent-kwin/ /app/crates/agent-kwin/
 COPY --chown=1000:1000 docker/README.md /app/docker/README.md
 COPY --chown=1000:1000 scripts/ /app/scripts/
 COPY --chown=1000:1000 integrations/ /app/integrations/

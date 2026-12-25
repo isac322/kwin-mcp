@@ -13,33 +13,44 @@ ARG FEDORA_IMAGE=fedora:44@sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1
 
 FROM ghcr.io/astral-sh/uv:0.12.19@sha256:04d046b13e60d6bcec73cbc5e1cad25d680dea90c8573340950a0ac2d1aef424 AS uv-bin
 
-FROM ${FEDORA_IMAGE} AS wheel-builder
+# Keep the Rust image in sync with the `checks` job in .github/workflows/rust.yml. It is Debian
+# trixie in every variant, so all of them install the same wheel.
+FROM rust:1.100.1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819 AS wheel-builder
 
 COPY --from=uv-bin /uv /usr/local/bin/uv
-RUN dnf -y install --setopt=install_weak_deps=False python3 \
-    && dnf clean all
-
 WORKDIR /build
-COPY pyproject.toml README.md ./
-COPY src/ ./src/
+COPY pyproject.toml README.md LICENSE THIRD-PARTY-LICENSES.txt ./
+COPY crates/agent-kwin/ ./crates/agent-kwin/
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv build --wheel --out-dir /build/dist
+    --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/build/crates/agent-kwin/target \
+    uv tool run --managed-python maturin@1.17.0 build --release --locked --compatibility pypi --out /build/dist
+
+# CI builds this stage once per architecture and passes the result to every variant with
+# --build-context wheel=DIR, which replaces the stage.
+FROM scratch AS wheel
+COPY --from=wheel-builder /build/dist/ /
 
 FROM ${FEDORA_IMAGE} AS runtime-base
 
 # The recorder in docker/e2e-environment.py reports the installed version of
 # every package named here, so this list is the single source for both.
 ENV KWIN_MCP_SYSTEM_PACKAGES="\
+        alsa-utils \
         at-spi2-core \
         breeze-cursor-theme \
         ca-certificates \
         dbus-daemon \
         dbus-tools \
+        dconf \
         dejavu-sans-fonts \
+        fuse3 \
         gobject-introspection \
         google-noto-color-emoji-fonts \
         google-noto-sans-cjk-vf-fonts \
         google-noto-sans-fonts \
+        gstreamer1 \
+        gstreamer1-plugins-base \
         gtk-layer-shell \
         gtk3 \
         kate \
@@ -54,7 +65,13 @@ ENV KWIN_MCP_SYSTEM_PACKAGES="\
         mesa-dri-drivers \
         mesa-libEGL \
         mesa-libGL \
+        pipewire \
+        pipewire-alsa \
+        pipewire-gstreamer \
+        pipewire-pulseaudio \
+        pipewire-utils \
         procps-ng \
+        pulseaudio-utils \
         python3 \
         python3-dbus \
         python3-gobject \
@@ -65,8 +82,10 @@ ENV KWIN_MCP_SYSTEM_PACKAGES="\
         shadow-utils \
         spectacle \
         wayland-utils \
+        wireplumber \
         wl-clipboard \
         wtype \
+        xdg-desktop-portal \
         xdotool \
         xdpyinfo \
         xorg-x11-server-Xvfb \
@@ -97,8 +116,8 @@ RUN dnf -y install --setopt=install_weak_deps=False \
         python3-devel \
     && dnf clean all
 
-COPY --from=wheel-builder /build/pyproject.toml /tmp/pyproject.toml
-COPY --from=wheel-builder /build/dist/ /tmp/wheels/
+COPY pyproject.toml /tmp/pyproject.toml
+COPY --from=wheel / /tmp/wheels/
 RUN --mount=type=cache,target=/root/.cache/uv \
     python3 -m venv --system-site-packages /opt/kwin-mcp-venv \
     && uv pip install \
@@ -130,9 +149,8 @@ COPY --from=venv-builder /opt/kwin-mcp-venv/ /opt/kwin-mcp-venv/
 COPY --chown=1000:1000 pyproject.toml /app/pyproject.toml
 COPY --chown=1000:1000 tests/ /app/tests/
 COPY --chown=1000:1000 README.md CHANGELOG.md CONTRIBUTING.md ROADMAP.md /app/
-# Read-only references for the docs/listing checks; the package itself is the
-# installed wheel in /opt/kwin-mcp-venv.
-COPY --chown=1000:1000 src/ /app/src/
+# Read-only references for the docs checks; the program itself is the installed wheel.
+COPY --chown=1000:1000 crates/agent-kwin/ /app/crates/agent-kwin/
 COPY --chown=1000:1000 docker/README.md /app/docker/README.md
 COPY --chown=1000:1000 scripts/ /app/scripts/
 COPY --chown=1000:1000 integrations/ /app/integrations/

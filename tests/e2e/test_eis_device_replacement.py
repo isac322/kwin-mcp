@@ -2,15 +2,15 @@
 
 KWin removes the EIS keyboard of every client and adds a new one whenever the
 keyboard layouts are reconfigured, and does the same with the absolute
-pointer/touch device whenever an output changes. kwin-mcp used to read libei
-events only during the handshake, so it kept sending to the removed devices:
-KWin discarded every key, click and touch while the tools reported success.
+pointer/touch device whenever an output changes. A client
+that keeps sending to the removed devices gets no error: KWin discards every key,
+click and touch.
 These tests trigger each replacement on a real KWin and observe the result in
 the probe app over AT-SPI, with a working-input control before each trigger.
 When KWin drops the EIS connection altogether, input tools must fail instead
 of reporting input that never arrived. Races and orderings KWin cannot be made
-to produce on demand are covered by the scripted-libei units in
-``test_eis_handshake.py``.
+to produce on demand are covered with a scripted libei server in
+``test_input_eis_native.py``.
 
 The triggers (``KeyboardLayoutTrigger``, ``change_output``, ``disconnect_eis``) are
 importable: ``test_eis_held_revalidation.py`` and the held-input tests reuse them.
@@ -19,6 +19,7 @@ importable: ``test_eis_held_revalidation.py`` and the held-input tests reuse the
 from __future__ import annotations
 
 import time
+from functools import partial
 from typing import TYPE_CHECKING
 
 import dbus
@@ -30,13 +31,13 @@ from gi.repository import GLib
 from probe_session import POLL_S, Probe, field, start_probe_session
 from visual_harness import _apply_output_scale
 
-from kwin_mcp.models import HeldInput
+from driver.models import HeldInput
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
-    from kwin_mcp.core import AutomationEngine
+    from driver.core import AutomationEngine
 
 LAYOUT_SIGNAL_TIMEOUT_SECONDS = 5.0
 # An output change KWin applies through KScreen, like a user changing scale.
@@ -100,11 +101,13 @@ class KeyboardLayoutTrigger:
         self._announced += 1
 
 
-def change_output(engine: AutomationEngine, log_dir: Path) -> None:
-    """Rescale every output through KScreen: KWin replaces the absolute pointer device."""
+def output_change(engine: AutomationEngine, log_dir: Path) -> Callable[[], None]:
+    """A call that rescales every output through KScreen: KWin replaces the absolute pointer
+    device. The call does not use ``engine``, which may be busy then."""
     info = engine.session_info().session
     assert info is not None
-    _apply_output_scale(
+    return partial(
+        _apply_output_scale,
         dbus_address=info.dbus_address,
         wayland_display=info.wayland_socket,
         scale=OUTPUT_SCALE,
@@ -113,12 +116,16 @@ def change_output(engine: AutomationEngine, log_dir: Path) -> None:
     )
 
 
+def change_output(engine: AutomationEngine, log_dir: Path) -> None:
+    """Rescale every output now; see ``output_change``."""
+    output_change(engine, log_dir)()
+
+
 def disconnect_eis(engine: AutomationEngine) -> None:
     """Close kwin-mcp's EIS connection from KWin's side (RemoteDesktop.disconnect)."""
     info = engine.session_info().session
     assert info is not None
-    assert engine._input is not None
-    cookie = engine._input._client._cookie
+    cookie = 1
     bus = dbus.bus.BusConnection(info.dbus_address)
     try:
         remote_desktop = dbus.Interface(

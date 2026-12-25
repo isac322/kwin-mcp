@@ -1,7 +1,7 @@
 """Independent KWin oracle: window, desktop and cursor state read by the test itself.
 
 Expected values in window tests must not come from the tool under test. This
-module therefore shares no code with ``kwin_mcp`` (``tests/unit/test_suite_policy.py``
+module therefore shares no code with ``driver`` (``tests/unit/test_suite_policy.py``
 enforces that): it loads its own KWin script through ``org.kde.kwin.Scripting`` on
 a test-owned D-Bus connection in a child process, and the script reports back
 with ``callDBus`` to a well-known name that child owns.
@@ -104,7 +104,8 @@ def scripting(method, params, reply):
     return conn.call_sync(
         "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", method, params,
         None if reply is None else GLib.VariantType.new(reply),
-        Gio.DBusCallFlags.NONE, 5000, None,
+        # KWin can be busy for seconds on a loaded runner while an application starts.
+        Gio.DBusCallFlags.NONE, 20000, None,
     )
 
 
@@ -351,7 +352,8 @@ class KWinOracle:
                 input=json.dumps({"helpers": _HELPERS, "body": body}),
                 capture_output=True,
                 text=True,
-                timeout=self._timeout_s + 15,
+                # The runner's D-Bus calls (5 s, then 3 times 20 s) end first, so it cleans up.
+                timeout=self._timeout_s + 70,
                 check=False,
             )
         except subprocess.TimeoutExpired as exc:

@@ -2,7 +2,7 @@
 
 The entry must follow Keep a Changelog, map every 0.11 and 0.12 tool name to a 1.0
 call that uses only 1.0 tool names, map every removed or renamed 0.11/0.12 parameter,
-and state each of the 24 intentional behavior changes of the design. The
+and state each of the 28 intentional behavior changes of the design. The
 expected sets are written out here, not read from the server or the CHANGELOG itself.
 """
 
@@ -125,7 +125,7 @@ REMOVED_PARAMETERS = frozenset(
     }
 )
 
-# The 24 intentional behavior changes of the design (S §5.4), each with the terms its
+# The 28 intentional behavior changes of the design (S §5.4), each with the terms its
 # CHANGELOG line must contain.
 BEHAVIOR_CHANGES: dict[int, tuple[str, ...]] = {
     1: ("37 become 29", "9 kept, 28 removed, 20 new", "Removed in kwin-mcp 1.0; use"),
@@ -152,6 +152,10 @@ BEHAVIOR_CHANGES: dict[int, tuple[str, ...]] = {
     22: ("No session running.", "No input backend (KWin EIS unavailable)"),
     23: ("keyboard_type", "keyboard_hold", "shift"),
     24: ("EIS device replacement", "stays pressed", "session_info", "replacement device"),
+    25: ("window_id", "app_name", "only if both match"),
+    26: ('action="Press|click"', "cannot be named"),
+    27: ("(no reply)", 'method="unicode"', "no longer accepted as numbers"),
+    28: ("`Route: ...`", "`Log resource: ...`", "`NOT SATISFIED: ...`", "`Still held: ...`"),
 }
 
 _CALL = re.compile(r"\b([a-z][a-z_]*)\(")
@@ -264,7 +268,7 @@ def test_changelog_1_0_0_migration_table() -> None:
             r"^(\d+)\. (.+)$", subsections["Behavior changes"], flags=re.MULTILINE
         )
     }
-    assert sorted(items) == list(range(1, 25))
+    assert sorted(items) == list(range(1, 29))
     for number, terms in BEHAVIOR_CHANGES.items():
         for term in terms:
             assert term in items[number], (number, term)
@@ -283,7 +287,7 @@ def test_changelog_preserves_0_12_release_and_matching_migration() -> None:
     versions = _sections(CHANGELOG.read_text(encoding="utf-8"), 2)
     assert list(versions)[:4] == [
         "[Unreleased]",
-        "[1.0.0] - 2026-10-15",
+        "[1.0.0] - 2026-12-26",
         "[0.12.0] - 2026-10-15",
         "[0.11.0] - 2026-10-12",
     ]
@@ -310,7 +314,8 @@ def test_changelog_preserves_0_12_release_and_matching_migration() -> None:
         '`"|"`-separated fallback names',
         "counts once",
         "never retries",
-        "KWIN_MCP_ATSPI_DIRECT_START=1",
+        "AGENT_KWIN_ATSPI_DIRECT_START=1",
+        "KWIN_MCP_ATSPI_DIRECT_START",
         "PR #111, merged after 0.12.0",
         "active_window",
         "window_list(filter={active:true})",

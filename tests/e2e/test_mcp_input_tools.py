@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from kwin_oracle import OracleWindow
     from mcp_harness import McpTestClient
 
-    from kwin_mcp.models import (
+    from driver.models import (
         ElementList,
         KeyboardHoldResult,
         KeyboardTypeResult,

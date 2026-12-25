@@ -3,42 +3,30 @@
 This file covers virtual sessions and session-less exits; the live-session exits
 are in ``test_exit_cleanup_live.py``, which reuses the stdio helpers defined here.
 
-A client that closes stdin (stdio EOF), or a supervisor that sends SIGTERM or
+A client that closes stdin (stdio EOF), or a service manager that sends SIGTERM or
 SIGHUP, must tear the session down exactly as ``session_stop`` would: for a
-virtual session the KWin compositor, its ``dbus-run-session`` wrapper bus, and
+virtual session the KWin compositor, its supervisor and bus, and
 every launched app terminate; for a live session the connection is dropped with
 its launched apps stopped and pre-existing apps untouched.
-
-Before the fix, ``server.main`` only called ``mcp.run()`` and never stopped the
-engine's session, so any of those exits left the compositor, wrapper, and the
-launched app running. The CLI only handled ``quit``/EOF/Ctrl-C, not SIGTERM or
-SIGHUP.
 
 The final ``session_stop`` always runs on the single tool thread (the engine is
 not thread-safe), so the main thread never calls into the engine while a tool may
 be running. When the tool thread is free the full ``session_stop`` runs. When a
 tool still holds it, the queued stop is cancelled before it runs and the process
-groups the server spawned (the virtual wrapper and each launched app, virtual or
+groups the server spawned (the virtual supervisor and each launched app, virtual or
 live) are terminated directly: ``SIGTERM`` to every group, a shared grace wait,
 ``SIGKILL`` to the survivors, and a second shared grace wait. KWin of a live
 session and any pre-existing app are never signalled.
 
 Three further guarantees are covered here: a tool whose remaining work outlives
-the exit drain (a long ``capture={delays_ms:[...]}`` burst) must not delay the exit -
-the owned groups are terminated and the process exits within the bound - ; a live
+the exit drain (a long ``capture={delays_ms:[...]}`` burst) must not delay the exit; a live
 session with several slow-exiting apps must lose every launched app while KWin
 survives, both when the stop runs and when the busy registry path runs; and a
 signal that arrives while the CLI is tearing the session down must not interrupt
 the teardown and skip the launched apps.
 
-The remaining coverage needs no session at all: a signal that lands inside the
-asyncio loop (mid tool submission, or idle) must still exit 128+signum with the
-cleanup outcome line on stderr — a raising handler there reaches ``main``
-wrapped or swallowed by the SDK's task machinery instead; a CLI exit must sweep
-owned process groups no session claimed; an in-escalation leader must not be
-reaped by a concurrent registry poll (the SIGKILL step would then skip the
-group); and a temp dir registered after ``close()`` must be removed, not
-recorded.
+The remaining coverage needs no session at all: a signal on an idle server must still
+exit 128+signum with the cleanup outcome line on stderr.
 """
 
 from __future__ import annotations
@@ -55,7 +43,6 @@ import shutil
 import signal
 import struct
 import subprocess
-import sys
 import tempfile
 import termios
 import threading
@@ -66,20 +53,6 @@ from typing import IO, TYPE_CHECKING
 import pytest
 from mcp_harness import LEGACY_PROTOCOL_VERSION
 from session_harness import live_kwin
-from test_session_atspi_direct_start import (
-    _deny_first_a11y_activation,
-    _install_interpreter_shim,
-    _process_identity,
-    _read_process_identity,
-    _real_launcher_argv,
-    _real_service_file,
-    _reap,
-    _record_identity,
-    _service_data_dir,
-    _spawn_neighbor,
-)
-
-from kwin_mcp.session import ATSPI_DIRECT_START_ENV
 
 if TYPE_CHECKING:
     from session_harness import LiveKWin
@@ -104,10 +77,6 @@ SERVER_EXIT_TIMEOUT_IDLE_SECONDS = 15.0
 # below a tools/list response (tens of KB), so that one unread response blocks the
 # transport writer.
 _SMALL_PIPE_BYTES = 4096
-# How long an AT-SPI worker may take to die after the server exits. The registry
-# path signals it with the other owned groups, so it is gone within the TERM/KILL
-# graces; an unowned worker would only exit once its own query timed out.
-_ATSPI_WORKER_SETTLE_SECONDS = 5.0
 # The element_query wait target that never appears, so the tool runs its full timeout.
 _MISSING_ELEMENT_QUERY = "no-such-element-xyz"
 
@@ -186,14 +155,10 @@ def _children(pid: int) -> list[int]:
 
 
 def _session_pgid(server_pid: int) -> int | None:
-    """The virtual session's process group id (the wrapper, a new-session leader).
-
-    ``Session.start`` launches ``dbus-run-session`` with ``start_new_session=True``
-    and no explicit pgid, so the wrapper's pid doubles as its group id.
-    """
+    """The virtual session's process group id (the supervisor leads it)."""
     for child in _children(server_pid):
         argv = _cmdline(child)
-        if argv and os.path.basename(argv[0]) == "dbus-run-session":
+        if argv and "__supervisor" in argv:
             return child
     return None
 
@@ -206,18 +171,6 @@ def _group_pids(pgid: int) -> set[int]:
             continue
         stat = _proc_stat(entry.name)
         if stat is not None and stat[1] == pgid:
-            result.add(int(entry.name))
-    return result
-
-
-def _atspi_workers() -> set[int]:
-    """Live AT-SPI worker pids (``python -m kwin_mcp.accessibility --serve``), any owner."""
-    result = set()
-    for entry in Path("/proc").iterdir():
-        if not entry.name.isdigit() or not _is_live(entry.name):
-            continue
-        argv = _cmdline(entry.name)
-        if "kwin_mcp.accessibility" in argv and "--serve" in argv:
             result.add(int(entry.name))
     return result
 
@@ -290,10 +243,10 @@ def _spawn_new_session(argv: list[str]) -> subprocess.Popen[str]:
     )
 
 
-def _spawn_with_stderr(argv: list[str]) -> subprocess.Popen[str]:
+def _spawn_with_stderr(argv: list[str], env: dict[str, str] | None = None) -> subprocess.Popen[str]:
     """Spawn the server with stderr piped, so the exit outcome line can be read.
 
-    The server writes a single ``kwin-mcp: exit cleanup: ...`` line to stderr before
+    The server writes a single ``agent-kwin: exit cleanup: ...`` line to stderr before
     ``os._exit``; the pipe buffer is far larger than that, so reading it after the
     process has exited is safe.
     """
@@ -303,6 +256,7 @@ def _spawn_with_stderr(argv: list[str]) -> subprocess.Popen[str]:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        env=env,
     )
 
 
@@ -475,7 +429,7 @@ def _wait_for_app_pid(reader: _LineReader, timeout: float) -> int | None:
 
 
 def _wait_for_pgid(server_pid: int, timeout: float) -> int | None:
-    """Wait until the session's wrapper process group is up, then return its pgid."""
+    """Wait until the session's supervisor process group is up, then return its pgid."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         pgid = _session_pgid(server_pid)
@@ -567,13 +521,13 @@ def _initialize_server(process: subprocess.Popen[str], reader: _LineReader) -> N
 
 
 def test_stdio_eof_stops_the_virtual_session_and_app() -> None:
-    """Closing the client's stdin stops the compositor, wrapper, and app."""
-    server = _spawn([sys.executable, "-m", "kwin_mcp"])
+    """Closing the client's stdin stops the compositor, supervisor, and app."""
+    server = _spawn(["kwin-mcp"])
     reader = _LineReader(_stdout(server))
     try:
         app_pid = _start_server_session_with_app(server, reader)
         pgid = _session_pgid(server.pid)
-        assert pgid is not None, "session started but the wrapper process group was not found"
+        assert pgid is not None, "session started but the supervisor process group was not found"
         assert _is_live(app_pid), f"session_start launched {app_pid} but it is not running"
 
         # EOF: closing stdin ends the MCP stdio transport; the server must exit 0.
@@ -588,13 +542,13 @@ def test_stdio_eof_stops_the_virtual_session_and_app() -> None:
 
 
 def test_server_sigterm_stops_the_virtual_session_and_app() -> None:
-    """SIGTERM to the server stops the compositor, wrapper, and app (exit 143)."""
-    server = _spawn([sys.executable, "-m", "kwin_mcp"])
+    """SIGTERM to the server stops the compositor, supervisor, and app (exit 143)."""
+    server = _spawn(["kwin-mcp"])
     reader = _LineReader(_stdout(server))
     try:
         app_pid = _start_server_session_with_app(server, reader)
         pgid = _session_pgid(server.pid)
-        assert pgid is not None, "session started but the wrapper process group was not found"
+        assert pgid is not None, "session started but the supervisor process group was not found"
         assert _is_live(app_pid), f"session_start launched {app_pid} but it is not running"
 
         os.kill(server.pid, signal.SIGTERM)
@@ -608,8 +562,8 @@ def test_server_sigterm_stops_the_virtual_session_and_app() -> None:
 
 
 def test_cli_sigterm_stops_the_virtual_session_and_app() -> None:
-    """SIGTERM to the CLI stops the compositor, wrapper, and app."""
-    cli = _spawn([sys.executable, "-m", "kwin_mcp.cli"])
+    """SIGTERM to the CLI stops the compositor, supervisor, and app."""
+    cli = _spawn(["kwin-mcp-cli"])
     reader = _LineReader(_stdout(cli))
     try:
         # Pipe mode: the CLI reads commands from stdin until EOF.
@@ -620,7 +574,7 @@ def test_cli_sigterm_stops_the_virtual_session_and_app() -> None:
         app_pid = _wait_for_app_pid(reader, SESSION_START_TIMEOUT_SECONDS)
         assert app_pid is not None, "CLI did not report the launched app"
         pgid = _session_pgid(cli.pid)
-        assert pgid is not None, "session started but the wrapper process group was not found"
+        assert pgid is not None, "session started but the supervisor process group was not found"
         assert _is_live(app_pid), f"session_start launched {app_pid} but it is not running"
 
         os.kill(cli.pid, signal.SIGTERM)
@@ -636,9 +590,9 @@ def test_eof_while_session_start_running_stops_the_session() -> None:
     """Closing stdin while session_start is still executing stops the whole session.
 
     Contract: a client that disconnects mid-startup must not leak the compositor,
-    wrapper, or app, whatever phase session_start is in.
+    supervisor, or app, whatever phase session_start is in.
     """
-    server = _spawn([sys.executable, "-m", "kwin_mcp"])
+    server = _spawn(["kwin-mcp"])
     reader = _LineReader(_stdout(server))
     try:
         _rpc(
@@ -667,7 +621,7 @@ def test_eof_while_session_start_running_stops_the_session() -> None:
         stdin.write(json.dumps(request) + "\n")
         stdin.flush()
         pgid = _wait_for_pgid(server.pid, SESSION_START_TIMEOUT_SECONDS)
-        assert pgid is not None, "session_start did not bring up the wrapper process group"
+        assert pgid is not None, "session_start did not bring up the supervisor process group"
 
         # Disconnect (EOF) while session_start is still executing; the server must stop
         # the session (waiting for the in-flight tool) and then exit 0.
@@ -679,20 +633,6 @@ def test_eof_while_session_start_running_stops_the_session() -> None:
         if server.poll() is None:
             server.kill()
             server.wait()
-
-
-def _wait_for_new_atspi_worker(before: set[int]) -> None:
-    """Wait until an AT-SPI worker that was not running before has started."""
-    assert _wait_until(lambda: _atspi_workers() - before, CLEANUP_SETTLE_SECONDS), (
-        "the in-flight element_query wait did not start an AT-SPI worker"
-    )
-
-
-def _assert_atspi_workers_gone(before: set[int]) -> None:
-    """No AT-SPI worker started during the test survives the server's exit."""
-    assert _wait_until(lambda: not (_atspi_workers() - before), _ATSPI_WORKER_SETTLE_SECONDS), (
-        f"AT-SPI workers survived the server exit: {sorted(_atspi_workers() - before)}"
-    )
 
 
 def _element_wait_request(
@@ -711,123 +651,18 @@ def _element_wait_request(
     return {"jsonrpc": "2.0", "id": request_id, "method": "tools/call", "params": params}
 
 
-@pytest.mark.parametrize("progress_token", [False, True], ids=["no-token", "progress-token"])
-def test_eof_while_tool_running_exits_bounded_and_clean(progress_token: bool) -> None:
-    """Closing stdin while a tool is running still exits bounded and leaves no survivors.
-
-    Regression: on stdio EOF the SDK cancels in-flight handlers without stopping the
-    executor job, so the old cleanup ran session_stop on the main thread concurrently
-    with the tool body still running on the tool thread — the engine is not
-    thread-safe, and the two could tear the session down in opposite orders (the stop
-    racing the in-flight tool, or the tool's a11y worker being killed mid-exchange).
-    The final stop is queued on the tool thread behind the in-flight tool; the 15 s
-    wait outlives the exit drain, so the stop is cancelled and the registry path
-    terminates the owned groups, the AT-SPI worker included.
-
-    The tool's progress heartbeats keep firing after the request was cancelled. They
-    must not create progress coroutines the closing loop never awaits (a
-    ``RuntimeWarning: coroutine ... was never awaited`` on stderr), with or without a
-    progressToken, and no orphaned worker may print a BrokenPipeError traceback.
-    """
-    workers_before = _atspi_workers()
-    server = _spawn_with_stderr([sys.executable, "-m", "kwin_mcp"])
-    reader = _LineReader(_stdout(server))
-    try:
-        app_pid = _start_server_session_with_app(server, reader)
-        pgid = _session_pgid(server.pid)
-        assert pgid is not None, "session started but the wrapper process group was not found"
-        assert _is_live(app_pid), f"session_start launched {app_pid} but it is not running"
-
-        # Occupy the tool thread with a long read-only wait on an element that never
-        # appears; the response is not awaited, so the tool is still running when the
-        # client disconnects.
-        stdin = _stdin(server)
-        request = _element_wait_request(3, progress_token=progress_token)
-        stdin.write(json.dumps(request) + "\n")
-        stdin.flush()
-        # The tool is now running on the tool thread, in the AT-SPI worker.
-        _wait_for_new_atspi_worker(workers_before)
-        time.sleep(1.0)
-        assert _group_pids(pgid), "session group died before the client disconnected"
-
-        # Disconnect (EOF) while the tool is still running: the server must exit 0
-        # within the bound (no hang on the in-flight tool) and tear the whole session
-        # down (compositor, wrapper, app, AT-SPI worker).
-        stdin.close()
-        exit_code = server.wait(timeout=SERVER_EXIT_TIMEOUT_TOOL_INFLIGHT_SECONDS)
-        assert exit_code == 0, f"server did not exit 0 on stdin EOF, got {exit_code}"
-        _assert_session_gone(pgid, app_pid)
-        _assert_atspi_workers_gone(workers_before)
-        # Read only once every process that inherited the pipe is gone.
-        stderr = server.stderr.read() if server.stderr is not None else ""
-        assert "never awaited" not in stderr, stderr
-        assert "RuntimeWarning" not in stderr, stderr
-        assert "Traceback" not in stderr, stderr
-    finally:
-        if server.poll() is None:
-            server.kill()
-            server.wait()
-
-
-@pytest.mark.parametrize("exit_mode", ["eof", "sigterm"])
-def test_busy_exit_terminates_the_atspi_worker(exit_mode: str) -> None:
-    """A busy exit on a live session leaves no AT-SPI worker and no BrokenPipeError.
-
-    Regression: the worker was a plain ``Popen`` outside the owned-process registry.
-    When a busy tool makes the exit take the registry path, ``terminate_all`` only
-    reached registered groups, so the worker of the in-flight ``element_query`` wait
-    outlived the server and later printed a BrokenPipeError traceback on the
-    inherited stderr. Now the registry owns the worker and terminates it.
-    """
-    with live_kwin() as live:
-        workers_before = _atspi_workers()
-        server = _spawn_with_stderr([sys.executable, "-m", "kwin_mcp"])
-        reader = _LineReader(_stdout(server))
-        try:
-            _connect_live_session(server, reader, live)
-            request = _element_wait_request(3, progress_token=False, timeout_ms=20000)
-            stdin = _stdin(server)
-            stdin.write(json.dumps(request) + "\n")
-            stdin.flush()
-            _wait_for_new_atspi_worker(workers_before)
-            time.sleep(1.0)
-
-            if exit_mode == "eof":
-                stdin.close()
-                expected_code = 0
-            else:
-                os.kill(server.pid, signal.SIGTERM)
-                expected_code = 128 + signal.SIGTERM
-            exit_code = server.wait(timeout=SERVER_EXIT_TIMEOUT_TOOL_OVERRUN_SECONDS)
-            assert exit_code == expected_code, f"expected exit {expected_code}, got {exit_code}"
-            _assert_atspi_workers_gone(workers_before)
-            # Read only once every process that inherited the pipe is gone.
-            stderr = server.stderr.read() if server.stderr is not None else ""
-            assert "registry" in stderr, (
-                f"expected the stderr outcome line to name the registry path, got: {stderr!r}"
-            )
-            assert "BrokenPipeError" not in stderr, stderr
-            assert live.process.poll() is None, "the live KWin was signalled"
-        finally:
-            if server.poll() is None:
-                server.kill()
-                server.wait()
-
-
 def test_second_sigterm_during_cleanup_still_exits() -> None:
     """A second SIGTERM while the stop is running does not hang the shutdown.
 
-    Regression: the signal handlers used to stay active during session_stop, so a second
-    SIGTERM raised _Shutdown through the cleanup and left the process half-torn-down.
     Stdin is left open (no EOF) so the only thing that can unblock the stop is the
     one-way signal transition.
     """
-    server = _spawn([sys.executable, "-m", "kwin_mcp"])
+    server = _spawn(["kwin-mcp"])
     reader = _LineReader(_stdout(server))
     try:
         app_pid = _start_server_session_with_app(server, reader)
         pgid = _session_pgid(server.pid)
-        assert pgid is not None, "session started but the wrapper process group was not found"
+        assert pgid is not None, "session started but the supervisor process group was not found"
         assert _is_live(app_pid), f"session_start launched {app_pid} but it is not running"
 
         # First SIGTERM: the server begins the bounded stop.
@@ -855,16 +690,16 @@ def test_eof_while_overrunning_tool_running_exits_bounded_and_clean() -> None:
 
     The in-flight tool holds the tool thread, so the queued session_stop cannot start
     within the exit drain: the server cancels it before it runs and terminates the owned
-    process groups directly (the wrapper and the launched app), without touching the
-    engine. The exit must not wait the 40 s tool out: it os._exits 0 within the bound
-    with no member of the wrapper group or the app surviving.
+    process groups directly (the supervisor and the launched app), without touching the
+    engine. The exit must not wait the 40 s tool out: it exits 0 within the bound
+    with no member of the supervisor group or the app surviving.
     """
-    server = _spawn([sys.executable, "-m", "kwin_mcp"])
+    server = _spawn(["kwin-mcp"])
     reader = _LineReader(_stdout(server))
     try:
         app_pid = _start_server_session_with_app(server, reader)
         pgid = _session_pgid(server.pid)
-        assert pgid is not None, "session started but the wrapper process group was not found"
+        assert pgid is not None, "session started but the supervisor process group was not found"
         assert _is_live(app_pid), f"session_start launched {app_pid} but it is not running"
 
         # Occupy the tool thread with a burst whose remaining work (a 40 s frame wait)
@@ -891,17 +726,16 @@ def test_eof_with_closed_stderr_while_overrunning_tool_exits_bounded_and_clean()
 
     A disconnecting client (or a crashing one) closes every pipe it holds, so the
     server's exit outcome line hits a broken pipe. That write is diagnostic only: it
-    must not skip the forced exit, or interpreter shutdown joins the tool thread, still
-    busy with the overrunning tool, and the exit waits the 40 s tool out. The server
-    must exit 0 within the bound with no member of the wrapper group or the app
+    must not delay the exit until the 40 s tool ends. The server
+    must exit 0 within the bound with no member of the supervisor group or the app
     surviving.
     """
-    server = _spawn_with_stderr([sys.executable, "-m", "kwin_mcp"])
+    server = _spawn_with_stderr(["kwin-mcp"])
     reader = _LineReader(_stdout(server))
     try:
         app_pid = _start_server_session_with_app(server, reader)
         pgid = _session_pgid(server.pid)
-        assert pgid is not None, "session started but the wrapper process group was not found"
+        assert pgid is not None, "session started but the supervisor process group was not found"
         assert _is_live(app_pid), f"session_start launched {app_pid} but it is not running"
 
         _fire_overrun_tool(server)
@@ -927,16 +761,16 @@ def test_sigterm_while_overrunning_tool_running_exits_bounded_and_clean() -> Non
 
     The in-flight tool holds the tool thread, so the queued session_stop cannot start
     within the exit drain: the server cancels it before it runs and terminates the owned
-    process groups directly (the wrapper and the launched app), without touching the
-    engine. The exit must not wait the 40 s tool out: it os._exits 143 within the bound
-    with no member of the wrapper group or the app surviving.
+    process groups directly (the supervisor and the launched app), without touching the
+    engine. The exit must not wait the 40 s tool out: it exits 143 within the bound
+    with no member of the supervisor group or the app surviving.
     """
-    server = _spawn([sys.executable, "-m", "kwin_mcp"])
+    server = _spawn(["kwin-mcp"])
     reader = _LineReader(_stdout(server))
     try:
         app_pid = _start_server_session_with_app(server, reader)
         pgid = _session_pgid(server.pid)
-        assert pgid is not None, "session started but the wrapper process group was not found"
+        assert pgid is not None, "session started but the supervisor process group was not found"
         assert _is_live(app_pid), f"session_start launched {app_pid} but it is not running"
 
         # Occupy the tool thread with a burst whose remaining work (a 40 s frame wait)
@@ -947,7 +781,7 @@ def test_sigterm_while_overrunning_tool_running_exits_bounded_and_clean() -> Non
         assert _group_pids(pgid), "session group died before the client disconnected"
 
         # SIGTERM while the overrunning tool is still running: the server must exit 143
-        # within the bound (not wait the old 35 s executor timeout) and tear the
+        # within the bound and tear the
         # session down.
         os.kill(server.pid, signal.SIGTERM)
         exit_code = server.wait(timeout=SERVER_EXIT_TIMEOUT_TOOL_OVERRUN_SECONDS)
@@ -959,6 +793,7 @@ def test_sigterm_while_overrunning_tool_running_exits_bounded_and_clean() -> Non
             server.wait()
 
 
+@pytest.mark.qa("QA-CLI-005")
 def test_cli_sigterm_during_session_stop_still_stops_launched_apps() -> None:
     """A SIGTERM while the CLI is tearing down a live session cannot skip launched apps.
 
@@ -974,7 +809,7 @@ def test_cli_sigterm_during_session_stop_still_stops_launched_apps() -> None:
     before the remaining (instant) apps are terminated.
     """
     with live_kwin() as live:
-        cli = _spawn_new_session([sys.executable, "-m", "kwin_mcp.cli"])
+        cli = _spawn_new_session(["kwin-mcp-cli"])
         reader = _LineReader(_stdout(cli))
         app_pids: list[int] = []
         try:
@@ -1029,102 +864,6 @@ def test_cli_sigterm_during_session_stop_still_stops_launched_apps() -> None:
                 cli.wait()
 
 
-def test_registry_spawn_after_close_and_close_waits_for_in_progress_spawn(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A spawn after close() is refused; close() waits for an in-progress spawn.
-
-    Unit-level, no KWin: the registry's spawn/close atomicity is the core of the
-    restructure, so it is exercised directly. A Popen that blocks on an event (no
-    sleeps-as-synchronization) holds the registry lock mid-spawn, so close() must not
-    proceed until that spawn finishes registering its group.
-    """
-    import kwin_mcp.session as session_module
-    from kwin_mcp.session import OwnedProcessRegistry
-
-    # (1) A spawn after close() must not start a process.
-    closed_registry = OwnedProcessRegistry()
-    closed_registry.close()
-    with pytest.raises(RuntimeError):
-        closed_registry.spawn(["true"])
-
-    # (2) close() must wait for an in-progress spawn to register.
-    registry = OwnedProcessRegistry()
-    spawn_in_progress = threading.Event()
-    release = threading.Event()
-    close_done = threading.Event()
-    fake_pid = os.getpid() + 1
-
-    class _BlockingPopen:
-        def __init__(self, args: object, **kwargs: object) -> None:
-            spawn_in_progress.set()
-            release.wait()
-            self.pid = fake_pid
-
-    monkeypatch.setattr(session_module.subprocess, "Popen", _BlockingPopen)
-    spawn_thread = threading.Thread(target=lambda: registry.spawn(["true"]), daemon=True)
-    spawn_thread.start()
-    assert spawn_in_progress.wait(timeout=5), "the spawn did not start"
-
-    # Start close() in a thread; it blocks on the registry lock the spawn holds.
-    close_thread = threading.Thread(
-        target=lambda: (registry.close(), close_done.set()), daemon=True
-    )
-    close_thread.start()
-    # While the spawn still holds the registry lock, close() must stay blocked: this
-    # pin catches a close() that proceeds before the in-progress spawn registered.
-    assert not close_done.wait(timeout=0.3), "close() proceeded while the spawn held the lock"
-
-    # Release the spawn: it registers its group and releases the lock, so close()
-    # (still blocked) can proceed only after the registration.
-    release.set()
-    spawn_thread.join(timeout=5)
-    assert close_done.wait(timeout=5), "close() did not complete after the spawn finished"
-
-    # The in-progress spawn finished registering before close() completed.
-    assert fake_pid in registry._processes, "the in-progress spawn did not register before close"
-
-
-def test_registry_terminate_all_does_not_signal_a_reaped_leader(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A leader that was reaped (unregistered) is not signalled by terminate_all.
-
-    Unit-level, no KWin (F6): the registry must never signal a group whose leader is
-    no longer an unreaped child of the process, because the kernel may have recycled
-    that pgid into an unrelated group. Spawn a short-lived child through the registry,
-    reap it through the same path ``Session.is_running`` uses (registry.poll), then run
-    ``terminate_all`` and assert no signal was attempted for that pgid.
-    """
-    import kwin_mcp.session as session_module
-    from kwin_mcp.session import OwnedProcessRegistry, Session
-
-    registry = OwnedProcessRegistry()
-    signals: list[tuple[int, int]] = []
-    monkeypatch.setattr(session_module, "process_registry", registry)
-    monkeypatch.setattr(
-        session_module,
-        "_signal_process_group",
-        lambda pgid, sig: signals.append((pgid, sig)),
-    )
-
-    session = Session()
-    proc = registry.spawn(["true"], start_new_session=True)
-    session._process = proc
-    pid = proc.pid
-
-    # Reap it through the same path Session.is_running uses, until it exits.
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline and session.is_running:
-        time.sleep(0.01)
-    assert not session.is_running, "the reaped leader still reports as running"
-
-    registry.close()
-    registry.terminate_all()
-    attempted = [sig for (pgid, sig) in signals if pgid == pid]
-    assert not attempted, f"terminate_all signalled a reaped leader {pid}: {attempted}"
-
-
 def _busy_exit_virtual_isolated_home(retention: dict[str, bool]) -> tuple[Path, Path]:
     """Busy-exit a virtual isolated-home session; return (home dir, artifacts dir).
 
@@ -1133,7 +872,7 @@ def _busy_exit_virtual_isolated_home(retention: dict[str, bool]) -> tuple[Path, 
     The app's log file lives in the artifacts dir, so the dir has content without
     capturing a frame (capture is unavailable in some virtual-session environments).
     """
-    server = _spawn_with_stderr([sys.executable, "-m", "kwin_mcp"])
+    server = _spawn_with_stderr(["kwin-mcp"])
     reader = _LineReader(_stdout(server))
     try:
         info = _start_server_session(server, reader, {"home": "isolated", "retention": retention})
@@ -1200,23 +939,20 @@ def test_virtual_keep_screen_captures_busy_exit_keeps_screen_capture_dir_removes
         shutil.rmtree(screenshot_dir, ignore_errors=True)
 
 
-# The app locks a subdirectory of its isolated home, so the busy-exit registry path
-# cannot remove that home: the removal error must not cost the bounded exit.
+# The app locks a subdirectory of its isolated home, as Go does with its module cache.
 _LOCKING_APP_COMMAND = (
     'sh -c \'mkdir -p "$HOME/locked/inner" && chmod 0 "$HOME/locked" && exec sleep 600\''
 )
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
-def test_busy_exit_with_undeletable_home_dir_still_exits_bounded() -> None:
-    """A temp dir the registry cannot remove does not block the bounded busy exit.
+def test_busy_exit_removes_a_home_an_app_locked() -> None:
+    """A directory without permissions does not keep the isolated home at the busy exit.
 
-    The launched app leaves an inaccessible subdirectory in the isolated home. On the
-    busy-exit registry path the home's removal fails; the server must still terminate
-    the owned groups and exit 0 within the bound instead of letting the error escape
-    past the forced exit (interpreter shutdown would then wait the 40 s tool out).
+    The registry path opens it up and removes the whole home, still terminates the owned
+    groups and exits 0 within the bound.
     """
-    server = _spawn_with_stderr([sys.executable, "-m", "kwin_mcp"])
+    server = _spawn_with_stderr(["kwin-mcp"])
     reader = _LineReader(_stdout(server))
     home_dir: Path | None = None
     try:
@@ -1233,7 +969,7 @@ def test_busy_exit_with_undeletable_home_dir_still_exits_bounded() -> None:
             )
         )
         pgid = _session_pgid(server.pid)
-        assert pgid is not None, "session started but the wrapper process group was not found"
+        assert pgid is not None, "session started but the supervisor process group was not found"
         locked = home_dir / "locked"
         assert _wait_until(lambda: locked.exists() and not os.access(locked, os.R_OK), 10), (
             f"the app did not lock {locked}"
@@ -1250,6 +986,7 @@ def test_busy_exit_with_undeletable_home_dir_still_exits_bounded() -> None:
             f"expected the stderr outcome line to name the registry path, got: {stderr!r}"
         )
         _assert_session_gone(pgid, app_pid)
+        assert not home_dir.exists(), f"the locked home survived the exit: {home_dir}"
     finally:
         if server.poll() is None:
             server.kill()
@@ -1259,153 +996,13 @@ def test_busy_exit_with_undeletable_home_dir_still_exits_bounded() -> None:
             shutil.rmtree(home_dir, ignore_errors=True)
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
-def test_registry_terminate_all_removes_remaining_dirs_past_a_failing_one(
-    tmp_path: Path,
-) -> None:
-    """One temp dir that cannot be removed does not stop the removal of the others.
-
-    Unit-level, no KWin: ``terminate_all`` runs on the exit path, so it must neither
-    raise nor stop at the first directory it cannot remove.
-    """
-    from kwin_mcp.session import OwnedProcessRegistry
-
-    stuck = tmp_path / "stuck"
-    (stuck / "locked" / "inner").mkdir(parents=True)
-    (stuck / "locked").chmod(0)
-    removable = tmp_path / "removable"
-    removable.mkdir()
-    registry = OwnedProcessRegistry()
-    registry.register_temp_dir(stuck)
-    registry.register_temp_dir(removable)
-    try:
-        registry.close()
-        registry.terminate_all()
-        assert not removable.exists(), "a dir after the failing one was not removed"
-    finally:
-        (stuck / "locked").chmod(0o700)
-
-
-_FAILING_CLEANUP_SERVER = """
-import sys
-import time
-
-import kwin_mcp.server as server
-
-
-def failing_terminate_all():
-    raise RuntimeError("injected cleanup failure")
-
-
-def fake_run():
-    server._tool_executor.submit(time.sleep, 30)
-    print("ready", flush=True)
-    sys.stdin.read()
-
-
-server.process_registry.terminate_all = failing_terminate_all
-server.KwinServer.run = lambda self, *args, **kwargs: fake_run()
-server.main()
-"""
-
-
-def test_exit_cleanup_failure_still_exits_bounded() -> None:
-    """An exception from the exit cleanup is reported, and the forced exit still runs.
-
-    No KWin: the transport is replaced by one that occupies the tool thread with a 30 s
-    job and waits for EOF, and the registry's ``terminate_all`` raises. The server must
-    exit 0 within the bound with the failure named on stderr, instead of letting the
-    exception skip the forced exit and wait the job out.
-    """
-    server = _spawn_with_stderr([sys.executable, "-c", _FAILING_CLEANUP_SERVER])
-    reader = _LineReader(_stdout(server))
-    try:
-        assert _wait_for_line(reader, "ready", 30), "the fake transport did not start"
-        _stdin(server).close()
-        exit_code = server.wait(timeout=SERVER_EXIT_TIMEOUT_TOOL_OVERRUN_SECONDS)
-        assert exit_code == 0, f"server did not exit 0 on stdin EOF, got {exit_code}"
-        stderr = server.stderr.read() if server.stderr is not None else ""
-        assert "injected cleanup failure" in stderr, (
-            f"expected the stderr outcome line to report the failure, got: {stderr!r}"
-        )
-    finally:
-        if server.poll() is None:
-            server.kill()
-            server.wait()
-
-
-# A server whose first tool submission raises SIGTERM into the asyncio loop, at the
-# exact awaitable boundary the signal used to be thrown through.
-_SIGTERM_ON_FIRST_SUBMIT_SERVER = """
-import os
-import signal
-
-import kwin_mcp.server as server
-
-real_submit = server._tool_executor.submit
-
-
-def sigterm_then_submit(*args, **kwargs):
-    server._tool_executor.submit = real_submit
-    os.kill(os.getpid(), signal.SIGTERM)
-    return real_submit(*args, **kwargs)
-
-
-server._tool_executor.submit = sigterm_then_submit
-server.main()
-"""
-
-
-def test_sigterm_during_tool_submission_exits_143_with_stdin_open() -> None:
-    """SIGTERM raised inside the asyncio loop during a tool submission still exits 143.
-
-    The first ``_tool_executor.submit`` (our ``session_stop`` call) kills the process
-    mid-``mcp.run()``. A handler that raises there reaches ``main`` wrapped by the
-    SDK's request task group, so the old ``except _Shutdown`` missed it and the
-    forced exit ran with code 0. Stdin stays open so only the signal path can end
-    the server; exit 143 plus the stderr outcome line proves the signal was
-    recorded and the shared cleanup ran.
-    """
-    server = _spawn_with_stderr([sys.executable, "-c", _SIGTERM_ON_FIRST_SUBMIT_SERVER])
-    reader = _LineReader(_stdout(server))
-    try:
-        _initialize_server(server, reader)
-
-        # The tool needs no session; its submit is what delivers the SIGTERM. The
-        # response is not awaited: the signal path may os._exit before writing it.
-        request = {
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {"name": "session_stop", "arguments": {}},
-        }
-        stdin = _stdin(server)
-        stdin.write(json.dumps(request) + "\n")
-        stdin.flush()
-
-        exit_code = server.wait(timeout=SERVER_EXIT_TIMEOUT_IDLE_SECONDS)
-        assert exit_code == 143, (
-            f"expected exit 143 when a signal lands mid-submission, got {exit_code}"
-        )
-        stderr = server.stderr.read() if server.stderr is not None else ""
-        assert "kwin-mcp: exit cleanup:" in stderr, (
-            f"the exit outcome line was not written to stderr: {stderr!r}"
-        )
-    finally:
-        if server.poll() is None:
-            server.kill()
-            server.wait()
-
-
 def test_sigint_idle_exits_130_with_stdin_open() -> None:
     """SIGINT on an idle, session-less server exits 130 while stdin stays open.
 
-    Same class of regression as the mid-submission SIGTERM: a signal that unwinds
-    the asyncio loop must land as the conventional 128+signum exit with the exit
-    cleanup still run, not as a bare loop unwind that exits 0 or wedges. Stdin
+    The exit is the conventional 128+signum, with the exit cleanup still run. Stdin
     stays open so EOF cannot end the server first.
     """
-    server = _spawn([sys.executable, "-m", "kwin_mcp"])
+    server = _spawn(["kwin-mcp"])
     reader = _LineReader(_stdout(server))
     try:
         _initialize_server(server, reader)
@@ -1433,7 +1030,7 @@ def test_sigterm_with_undrained_stdout_exits_143() -> None:
     transport writer is blocked on the full pipe. The forced exit must not wait on
     that pipe: SIGTERM still exits 143 within the bound.
     """
-    server = _spawn([sys.executable, "-m", "kwin_mcp"])
+    server = _spawn(["kwin-mcp"])
     try:
         stdin = _stdin(server)
         stdout = _stdout(server)
@@ -1486,7 +1083,7 @@ def test_full_stderr_does_not_hold_the_exit(ending: str, expected: int) -> None:
     stderr_read, stderr_write = os.pipe()
     try:
         server = subprocess.Popen(
-            [sys.executable, "-m", "kwin_mcp"],
+            ["kwin-mcp"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=stderr_write,
@@ -1520,153 +1117,16 @@ def test_full_stderr_does_not_hold_the_exit(ending: str, expected: int) -> None:
         os.close(stderr_read)
 
 
-def test_registry_escalation_kills_term_ignoring_member_despite_concurrent_poll() -> None:
-    """A registry poll during escalation must not reap the leader before SIGKILL.
-
-    Unit-level, no KWin. The leader's group holds a member that ignores SIGTERM,
-    so the TERM grace expires with the group still alive and the SIGKILL step is
-    what actually kills it. A concurrent ``registry.poll`` that reaped the leader
-    (what ``proc.poll()`` does) would leave ``_leader_reaped`` True and the KILL
-    step would skip the group, leaking the member; the contract requires the
-    escalation's polls to observe the exit without reaping it.
-    """
-    from kwin_mcp.session import OwnedProcessRegistry
-
-    registry = OwnedProcessRegistry()
-    leader = registry.spawn(
-        ["bash", "-c", "bash -c 'trap \"\" TERM; exec sleep 60' & wait"],
-        start_new_session=True,
-    )
-    pgid = leader.pid
-
-    def term_ignoring_member_is_sleeping() -> bool:
-        return any("sleep" in _cmdline(pid) for pid in _group_pids(pgid) if pid != leader.pid)
-
-    try:
-        # The member's ``trap`` runs before its ``exec sleep``, so a live member
-        # already running as ``sleep`` is guaranteed to ignore the pending SIGTERM.
-        assert _wait_until(term_ignoring_member_is_sleeping, 10), (
-            f"the TERM-ignoring member never exec'd sleep; group: {sorted(_group_pids(pgid))}"
-        )
-
-        escalator = threading.Thread(
-            target=lambda: registry.terminate_leaders([leader], reap=False), daemon=True
-        )
-        escalator.start()
-        while escalator.is_alive():
-            registry.poll(leader)
-            time.sleep(0.01)
-        escalator.join()
-
-        # The leader is dead by now, so the registry's poll must report the exit
-        # (without having reaped it mid-escalation, which is what the poll loop
-        # above was hammering on).
-        assert registry.poll(leader) is not None, (
-            "the leader exited during escalation but the registry's poll never saw it"
-        )
-        assert _wait_until(lambda: not _group_pids(pgid), CLEANUP_SETTLE_SECONDS), (
-            f"a TERM-ignoring member survived the escalation: {sorted(_group_pids(pgid))}"
-        )
-    finally:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(pgid, signal.SIGKILL)
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            leader.wait(timeout=5)
-
-
-def test_registry_register_temp_dir_after_close_removes_dir_and_raises() -> None:
-    """register_temp_dir on a closed registry removes the dir and raises.
-
-    Unit-level, no KWin. After ``close()`` a newly-registered dir would never be
-    visited by ``terminate_all`` (the registry path already ran or is past the
-    point of taking new work), so it must be removed on the spot rather than
-    recorded — the failure mode being asserted is a silent leak, not just a
-    missing RuntimeError.
-    """
-    from kwin_mcp.session import OwnedProcessRegistry
-
-    registry = OwnedProcessRegistry()
-    registry.close()
-    orphan_dir = Path(tempfile.mkdtemp())
-    try:
-        with pytest.raises(RuntimeError):
-            registry.register_temp_dir(orphan_dir)
-        assert not orphan_dir.exists(), (
-            f"register_temp_dir on a closed registry left {orphan_dir} behind"
-        )
-    finally:
-        shutil.rmtree(orphan_dir, ignore_errors=True)
-
-
-# A CLI that spawns an owned process group but never attaches it to a session:
-# on exit the registry sweep is the only thing that can stop it.
-_CLI_OWNED_GROUP_LEAK = """
-import kwin_mcp.cli as cli
-from kwin_mcp.session import process_registry
-
-proc = process_registry.spawn(["sleep", "60"], start_new_session=True)
-
-
-def cmdloop_with_pid(self, *args, **kwargs):
-    print(proc.pid, flush=True)
-    return cli.cmd.Cmd.cmdloop(self, *args, **kwargs)
-
-
-cli.KwinMcpShell.cmdloop = cmdloop_with_pid
-cli.main()
-"""
-
-
-@pytest.mark.parametrize("exit_mode", ["eof", "sigterm"])
-def test_cli_exit_terminates_owned_process_not_attached_to_a_session(exit_mode: str) -> None:
-    """A CLI exit kills an owned group that no session ever claimed.
-
-    The spawned ``sleep`` is a registry leader but never becomes a session app
-    (the launch is orphaned between spawn and registration, e.g. by a failed
-    app_launch), so ``session_stop`` has nothing to stop. Every CLI exit path —
-    EOF on stdin or a shutdown signal — must run the registry sweep so the group
-    is terminated rather than leaked. The pid marker is printed only once the
-    CLI has installed its signal handlers, so the SIGTERM variant cannot race
-    the handler installation.
-    """
-    cli = _spawn([sys.executable, "-c", _CLI_OWNED_GROUP_LEAK])
-    reader = _LineReader(_stdout(cli))
-    sleep_pid: int | None = None
-    try:
-        line = reader.get(timeout=SERVER_EXIT_TIMEOUT_IDLE_SECONDS)
-        assert line is not None, "the CLI never reported the owned process pid"
-        sleep_pid = int(line.strip())
-        assert _is_live(sleep_pid), f"the spawned process {sleep_pid} is not running"
-
-        if exit_mode == "sigterm":
-            # Stdin stays open, so the CLI exits through the signal path alone.
-            os.kill(cli.pid, signal.SIGTERM)
-        else:
-            _stdin(cli).close()
-        exit_code = cli.wait(timeout=SERVER_EXIT_TIMEOUT_IDLE_SECONDS)
-        assert exit_code == 0, f"the CLI did not exit 0 on {exit_mode}, got {exit_code}"
-        assert _wait_until(lambda: not _is_live(sleep_pid), CLEANUP_SETTLE_SECONDS), (
-            f"the owned process {sleep_pid} survived the CLI's {exit_mode} exit"
-        )
-    finally:
-        if sleep_pid is not None:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(sleep_pid, signal.SIGKILL)
-        if cli.poll() is None:
-            cli.kill()
-            cli.wait()
-
-
 # ---------------------------------------------------------------------------
 # 1.0 retention and signal coverage (QA list)
 # ---------------------------------------------------------------------------
 
 _REGISTRY_OUTCOME = (
-    "kwin-mcp: exit cleanup: owned-process registry path "
+    "agent-kwin: exit cleanup: owned-process registry path "
     "(stop cancelled before it ran; owned groups terminated)"
 )
 _SERIALIZED_OUTCOME = (
-    "kwin-mcp: exit cleanup: serialized session_stop path (completed on the tool thread)"
+    "agent-kwin: exit cleanup: serialized session_stop path (completed on the tool thread)"
 )
 # A keyboard_press whose capture burst holds the tool thread past the exit drain.
 _BUSY_CAPTURE_DELAY_MS = 10000
@@ -1683,7 +1143,7 @@ def test_virtual_keep_screenshots_busy_exit_keeps_screenshot_dir_removes_home() 
     ``retention={}`` the same exit removes the artifacts dir too.
     """
     for artifacts in (True, False):
-        server = _spawn_with_stderr([sys.executable, "-m", "kwin_mcp"])
+        server = _spawn_with_stderr(["kwin-mcp"])
         reader = _LineReader(_stdout(server))
         artifacts_dir: Path | None = None
         try:
@@ -1703,7 +1163,9 @@ def test_virtual_keep_screenshots_busy_exit_keeps_screenshot_dir_removes_home() 
                 )
             )
             pgid = _session_pgid(server.pid)
-            assert pgid is not None, "session started but the wrapper process group was not found"
+            assert pgid is not None, (
+                "session started but the supervisor process group was not found"
+            )
             assert any(artifacts_dir.iterdir()), f"no app log in {artifacts_dir}"
 
             request = {
@@ -1756,10 +1218,10 @@ def test_sigkill_retained_artifacts_survive() -> None:
     try:
         dirs: dict[bool, Path] = {}
         for artifacts in (True, False):
-            server = _spawn([sys.executable, "-m", "kwin_mcp"])
+            server = _spawn(["kwin-mcp"])
             reader = _LineReader(_stdout(server))
             try:
-                config_before = set(Path(tempfile.gettempdir()).glob("kwin-mcp-config-*"))
+                config_before = set(Path(tempfile.gettempdir()).glob("agent-kwin-config-*"))
                 info = _start_server_session(
                     server, reader, {"retention": {"artifacts": artifacts}}
                 )
@@ -1771,11 +1233,11 @@ def test_sigkill_retained_artifacts_survive() -> None:
                 app_pgids.append(launched["pid"])
                 log_path = Path(launched["log_path"])
                 config_dirs = (
-                    set(Path(tempfile.gettempdir()).glob("kwin-mcp-config-*")) - config_before
+                    set(Path(tempfile.gettempdir()).glob("agent-kwin-config-*")) - config_before
                 )
 
                 pgid = _session_pgid(server.pid)
-                assert pgid is not None, "session started but the wrapper group was not found"
+                assert pgid is not None, "session started but the supervisor group was not found"
                 pgids.append(pgid)
                 leaked.extend(config_dirs)
                 assert len(config_dirs) == 1, sorted(config_dirs)
@@ -1800,7 +1262,7 @@ def test_sigkill_retained_artifacts_survive() -> None:
                     server.wait()
 
         # The next session gets a fresh artifacts dir, never the leaked one.
-        server = _spawn([sys.executable, "-m", "kwin_mcp"])
+        server = _spawn(["kwin-mcp"])
         reader = _LineReader(_stdout(server))
         try:
             info = _start_server_session(server, reader)
@@ -1854,12 +1316,12 @@ def test_signal_exit_codes_after_cleanup(signum: int, second_sigterm: bool) -> N
     the stderr report names the serialized path, and the code is 143/129/130. A
     second SIGTERM while that cleanup runs must not change the outcome or the code.
     """
-    server = _spawn_with_stderr([sys.executable, "-m", "kwin_mcp"])
+    server = _spawn_with_stderr(["kwin-mcp"])
     reader = _LineReader(_stdout(server))
     try:
         app_pid = _start_server_session_with_app(server, reader)
         pgid = _session_pgid(server.pid)
-        assert pgid is not None, "session started but the wrapper process group was not found"
+        assert pgid is not None, "session started but the supervisor process group was not found"
         assert _is_live(app_pid), f"app_launch started {app_pid} but it is not running"
 
         os.kill(server.pid, signum)
@@ -1873,7 +1335,7 @@ def test_signal_exit_codes_after_cleanup(signum: int, second_sigterm: bool) -> N
         exit_code = server.wait(timeout=SERVER_EXIT_TIMEOUT_SECONDS)
         assert exit_code == 128 + signum, f"expected exit {128 + signum}, got {exit_code}"
         stderr = server.stderr.read() if server.stderr is not None else ""
-        assert stderr.count("kwin-mcp: exit cleanup:") == 1, stderr
+        assert stderr.count("agent-kwin: exit cleanup:") == 1, stderr
         assert _SERIALIZED_OUTCOME in stderr, stderr
         assert "Traceback" not in stderr, stderr
         _assert_session_gone(pgid, app_pid)
@@ -1881,207 +1343,3 @@ def test_signal_exit_codes_after_cleanup(signum: int, second_sigterm: bool) -> N
         if server.poll() is None:
             server.kill()
             server.wait()
-
-
-@pytest.mark.qa("QA-SES-028")
-@pytest.mark.parametrize("shell_options", ["unset", "monitor"], ids=["unset", "inherited-monitor"])
-@pytest.mark.parametrize("fault", ["launcher", "lookup"])
-def test_server_sigterm_during_direct_atspi_start_cleans_owned_children(
-    fault: str, shell_options: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Both shell-option modes keep stalled AT-SPI children owned across signal exit."""
-    real_interpreter = sys.executable
-    # Set the fresh installed server's actual environment, not a wrapper mock.
-    # Unset controls must not inherit unrelated Bash options from the test host.
-    monkeypatch.delenv("SHELLOPTS", raising=False)
-    if shell_options == "monitor":
-        monkeypatch.setenv("SHELLOPTS", "monitor")
-    identity_path = tmp_path / "stalled-launcher-identity"
-    launcher = tmp_path / "stalled-launcher"
-    if fault == "launcher":
-        launcher.write_text(
-            "#!/bin/bash\n"
-            f"{_record_identity(identity_path)}"
-            "trap '' TERM\n"
-            "exec /bin/sleep infinity\n"
-        )
-        launcher.chmod(0o755)
-        launcher_exec = shlex.quote(str(launcher))
-    else:
-        launcher_exec = shlex.join(_real_launcher_argv())
-    data_dir = _service_data_dir(tmp_path, monkeypatch, launcher_exec)
-    (data_dir / "dbus-1/accessibility-services/org.a11y.atspi.Registry.service").write_text(
-        _real_service_file("accessibility-services/org.a11y.atspi.Registry.service")
-    )
-    monkeypatch.setenv(ATSPI_DIRECT_START_ENV, "1")
-    _deny_first_a11y_activation(tmp_path, monkeypatch)
-    argv = [real_interpreter, "-m", "kwin_mcp"]
-    log: Path | None = None
-    if fault == "lookup":
-        # Change the interpreter dependency in the fresh installed server, not
-        # just in pytest: its real session wrapper must launch the stalled role.
-        with monkeypatch.context() as interpreter_patch:
-            log = _install_interpreter_shim(
-                tmp_path, interpreter_patch, stall_role="launcher", spoof_stdout=False
-            )
-        entry = (
-            "import runpy,sys; "
-            f"sys.executable = {str(tmp_path / 'interpreter-shim')!r}; "
-            "runpy.run_module('kwin_mcp', run_name='__main__')"
-        )
-        argv = [real_interpreter, "-c", entry]
-
-    neighbor = _spawn_neighbor(f"kwin-mcp-exit-neighbor-{tmp_path.name}")
-    neighbor_identity = _process_identity(neighbor.pid)
-    server: subprocess.Popen[str] | None = None
-    pgid: int | None = None
-    owned_identities: dict[int, tuple[int, int]] = {}
-    stalled_identity: tuple[int, int, int] | None = None
-
-    def remember_owned_children() -> None:
-        # Capture descendants while their parentage still proves test ownership.
-        # Inherited monitor can move a child outside the registered wrapper group.
-        roots = [
-            pid for pid, identity in owned_identities.items() if _process_identity(pid) == identity
-        ]
-        if pgid is not None and pgid in roots:
-            roots.extend(_group_pids(pgid))
-        seen: set[int] = set()
-        while roots:
-            pid = roots.pop()
-            if pid in seen:
-                continue
-            seen.add(pid)
-            identity = _process_identity(pid)
-            if identity is None:
-                continue
-            owned_identities[pid] = identity
-            roots.extend(_children(pid))
-
-    try:
-        assert neighbor_identity is not None
-        server = _spawn_with_stderr(argv)
-        reader = _LineReader(_stdout(server))
-        assert server.stderr is not None
-        stderr_reader = _LineReader(server.stderr)
-        _initialize_server(server, reader)
-        request = {
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {"name": "session_start", "arguments": {}},
-        }
-        stdin = _stdin(server)
-        stdin.write(json.dumps(request) + "\n")
-        stdin.flush()
-        pgid = _wait_for_pgid(server.pid, SESSION_START_TIMEOUT_SECONDS)
-        assert pgid is not None, "session_start never spawned its owned wrapper"
-        wrapper_identity = _process_identity(pgid)
-        assert wrapper_identity is not None and wrapper_identity[0] == pgid
-        owned_identities[pgid] = wrapper_identity
-
-        def child_is_waiting() -> bool:
-            nonlocal stalled_identity
-            try:
-                if log is None:
-                    candidate = _read_process_identity(identity_path)
-                else:
-                    records = [
-                        row.split()
-                        for row in log.read_text().splitlines()
-                        if row.split()[:1] == ["launcher"]
-                    ]
-                    if not records or len(records[-1]) != 4:
-                        return False
-                    _, pid_text, pgid_text, start_text = records[-1]
-                    candidate = (int(pid_text), int(pgid_text), int(start_text))
-            except (OSError, ValueError):
-                return False
-            pid, child_pgid, start_time = candidate
-            if _process_identity(pid) != (child_pgid, start_time):
-                return False
-            owned_identities[pid] = (child_pgid, start_time)
-            child_argv = _cmdline(pid)
-            # exec happens after installing SIG_IGN, so this is an event guard,
-            # not a sleep that might signal the child before its trap is ready.
-            if not child_argv or os.path.basename(child_argv[0]) != "sleep":
-                return False
-            if child_argv[1:] != ["infinity"]:
-                return False
-            stalled_identity = (pid, child_pgid, start_time)
-            return True
-
-        assert _wait_until(child_is_waiting, SESSION_START_TIMEOUT_SECONDS), (
-            f"the {fault} fault never reached its actual owned child wait"
-        )
-        assert stalled_identity is not None
-        remember_owned_children()
-        assert stalled_identity[1] == pgid, (
-            f"AT-SPI {fault} child escaped the owned session group with "
-            f"SHELLOPTS={shell_options}: child={stalled_identity}, wrapper={pgid}"
-        )
-        assert (tmp_path / "activation-denied").is_file()
-        assert server.poll() is None, "server exited before receiving SIGTERM"
-
-        # Leave stdin open: only SIGTERM, not an incidental transport EOF, exits.
-        deadline = time.monotonic() + SERVER_EXIT_TIMEOUT_TOOL_OVERRUN_SECONDS
-        server.send_signal(signal.SIGTERM)
-        exit_code = server.wait(timeout=max(0.0, deadline - time.monotonic()))
-        assert exit_code == 143, f"expected exit 143 on SIGTERM, got {exit_code}"
-
-        def drain_to_eof(stream_reader: _LineReader) -> str:
-            lines: list[str] = []
-            while time.monotonic() < deadline:
-                try:
-                    line = stream_reader.get(
-                        timeout=min(0.1, max(0.0, deadline - time.monotonic()))
-                    )
-                except EOFError:
-                    return "".join(lines)
-                if line is not None:
-                    lines.append(line)
-            pytest.fail(f"{fault} child retained a server pipe beyond the exit bound")
-
-        drain_to_eof(reader)
-        stderr = drain_to_eof(stderr_reader)
-        assert "kwin-mcp: exit cleanup:" in stderr, stderr
-        assert _wait_until(lambda: not _group_pids(pgid), max(0.0, deadline - time.monotonic())), (
-            f"owned group {pgid} survived shutdown: {sorted(_group_pids(pgid))}"
-        )
-        pid, child_pgid, start_time = stalled_identity
-        assert _process_identity(pid) != (child_pgid, start_time), stalled_identity
-        assert _process_identity(neighbor.pid) == neighbor_identity
-        assert _group_pids(neighbor.pid) == {neighbor.pid}
-    finally:
-        try:
-            if server is not None:
-                remember_owned_children()
-                if server.poll() is None:
-                    # Give real cleanup a chance even when an event assertion fails.
-                    server.send_signal(signal.SIGTERM)
-                    with contextlib.suppress(subprocess.TimeoutExpired):
-                        server.wait(timeout=SERVER_EXIT_TIMEOUT_TOOL_OVERRUN_SECONDS)
-                for owned_pgid in {identity[0] for identity in owned_identities.values()}:
-                    if owned_pgid <= 1 or owned_pgid in (os.getpgrp(), neighbor.pid):
-                        continue
-                    if not any(
-                        identity[0] == owned_pgid and _process_identity(pid) == identity
-                        for pid, identity in owned_identities.items()
-                    ):
-                        continue
-                    # An exact live PID/group/start-time match keeps this group's
-                    # ID reserved. This also cleans up a proven test-owned child
-                    # that escaped under monitor; never kill a reused numeric PID.
-                    with contextlib.suppress(ProcessLookupError, PermissionError):
-                        os.killpg(owned_pgid, signal.SIGKILL)
-                    _wait_until(
-                        lambda target=owned_pgid: not _group_pids(target), CLEANUP_SETTLE_SECONDS
-                    )
-                if server.poll() is None:
-                    server.kill()
-                    server.wait(timeout=SERVER_EXIT_TIMEOUT_TOOL_OVERRUN_SECONDS)
-                for stream in (server.stdin, server.stdout, server.stderr):
-                    if stream is not None:
-                        stream.close()
-        finally:
-            _reap(neighbor)

@@ -20,6 +20,12 @@ STRICT_SKIPS_ENV: Final = "KWIN_MCP_E2E_STRICT_SKIPS"
 REQUIRE_ENV: Final = "KWIN_MCP_E2E_REQUIRE"
 VIRTUAL_SCREENSHOT_SKIP_PREFIX: Final = "set KWIN_MCP_E2E_SCREENSHOT=1 to run"
 
+# A container without /dev/fuse and SYS_ADMIN; CI requires the "fuse" capability.
+HOST_FUSE_SKIP_PREFIX: Final = "the container cannot mount FUSE filesystems"
+
+# KWin before 6.8 has no OpenGL in a virtual session without a GPU, and streams nothing.
+SCREENCAST_SKIP_PREFIX: Final = "known KWin limit: no screencast without OpenGL"
+
 # The only skip reasons allowed when KWIN_MCP_E2E_STRICT_SKIPS=1. A skip reason
 # must start with one of these verbatim; any other skip (including
 # ``pytest.importorskip``) fails the run as ``unregistered skip: <reason>``.
@@ -27,6 +33,8 @@ KNOWN_LIMIT_PREFIXES: Final[tuple[str, ...]] = (
     # test_virtual_session_smoke.py: legacy KWin 6.3/6.7 virtual backends
     # never answer a ScreenShot2 capture; the only expected skip in CI.
     VIRTUAL_SCREENSHOT_SKIP_PREFIX,
+    HOST_FUSE_SKIP_PREFIX,
+    SCREENCAST_SKIP_PREFIX,
     # test_exit_cleanup*.py: directory-permission cases cannot fail as root.
     "root ignores directory permissions",
     # window_zoo could not create a layer-shell surface (GtkLayerShell missing or
@@ -41,98 +49,13 @@ KNOWN_LIMIT_PREFIXES: Final[tuple[str, ...]] = (
     # QA-INP-047: KWin 6.7.5 (Fedora 44, Tumbleweed, Arch) crashes (SIGSEGV) when an
     # EIS client holding a button and a key is SIGKILLed; KWin 6.3.6 (Debian) survives.
     "KWin limit: KWin crashes when a killed EIS client held input",
+    # test_session_cleanup.py: a mount in the isolated home needs a container with SYS_ADMIN.
+    "container limit: no mount namespace",
 )
 
 # The test the shard order starts with: a broken GtkLayerShell/LD_PRELOAD shim
 # then fails within seconds instead of after a whole shard (amendment A9).
 FIRST_TEST: Final = "tests/e2e/test_oracles.py::test_window_zoo_reports_layer_shell_available"
-
-# Test files that the migration plan creates in later phases. Their seeded
-# estimates may stay in tests/e2e/durations.json before the files exist; the
-# set is emptied when durations.json is regenerated from the new suite (P7).
-PLANNED_TEST_FILES: Final[frozenset[str]] = frozenset(
-    {
-        "tests/e2e/test_a11y_text_formats.py",
-        "tests/e2e/test_app_launch_log.py",
-        "tests/e2e/test_capture.py",
-        "tests/e2e/test_cli_surface.py",
-        "tests/e2e/test_clipboard.py",
-        "tests/e2e/test_desktop_list.py",
-        "tests/e2e/test_eis_held_revalidation.py",
-        "tests/e2e/test_element_act.py",
-        "tests/e2e/test_element_query.py",
-        "tests/e2e/test_element_refs.py",
-        "tests/e2e/test_exit_cleanup_live.py",
-        "tests/e2e/test_exit_cleanup_virtual.py",
-        "tests/e2e/test_held_input.py",
-        "tests/e2e/test_input_options_matrix.py",
-        "tests/e2e/test_keyboard_hold.py",
-        "tests/e2e/test_keyboard_press.py",
-        "tests/e2e/test_keyboard_type.py",
-        "tests/e2e/test_mcp_annotations.py",
-        "tests/e2e/test_mcp_clipboard.py",
-        "tests/e2e/test_mcp_errors.py",
-        "tests/e2e/test_mcp_images_flag.py",
-        "tests/e2e/test_mcp_input_tools.py",
-        "tests/e2e/test_mcp_progress.py",
-        "tests/e2e/test_mcp_resources.py",
-        "tests/e2e/test_mcp_scenarios.py",
-        "tests/e2e/test_mcp_schema_wire.py",
-        "tests/e2e/test_mcp_unknown_args.py",
-        "tests/e2e/test_pointer_click.py",
-        "tests/e2e/test_pointer_drag.py",
-        "tests/e2e/test_pointer_hold.py",
-        "tests/e2e/test_pointer_move.py",
-        "tests/e2e/test_pointer_scroll.py",
-        "tests/e2e/test_screen_capture.py",
-        "tests/e2e/test_screen_capture_visual.py",
-        "tests/e2e/test_session_accessibility_switch.py",
-        "tests/e2e/test_session_connect.py",
-        "tests/e2e/test_session_info.py",
-        "tests/e2e/test_session_processes.py",
-        "tests/e2e/test_session_retention.py",
-        "tests/e2e/test_session_start.py",
-        "tests/e2e/test_session_stop.py",
-        "tests/e2e/test_tool_surface_cutover.py",
-        "tests/e2e/test_touch.py",
-        "tests/e2e/test_wayland_list.py",
-        "tests/e2e/test_window_close_consent.py",
-        "tests/e2e/test_window_focus.py",
-        "tests/e2e/test_window_kinds.py",
-        "tests/e2e/test_window_list.py",
-        "tests/e2e/test_window_place.py",
-        "tests/e2e/test_window_place_desktop.py",
-        "tests/e2e/test_window_selector_errors.py",
-        "tests/unit/test_app_log_validation.py",
-        "tests/unit/test_changelog_migration.py",
-        "tests/unit/test_cli_parse_value.py",
-        "tests/unit/test_element_query_wait_progress.py",
-        "tests/unit/test_element_query_wait_settle.py",
-        "tests/unit/test_element_refs_table.py",
-        "tests/unit/test_held_state_machine.py",
-        "tests/unit/test_keyboard_type_progress.py",
-        "tests/unit/test_keychord_grammar.py",
-        "tests/unit/test_kwin_script_render.py",
-        "tests/unit/test_locator_matching.py",
-        "tests/unit/test_qa_traceability.py",
-        "tests/unit/test_readme_tables.py",
-        "tests/unit/test_render.py",
-        "tests/unit/test_schema_budget.py",
-        "tests/unit/test_schema_equivalence.py",
-        "tests/unit/test_schema_forbidden_strings.py",
-        "tests/unit/test_schema_rules.py",
-        "tests/unit/test_screenshot_reframe.py",
-        "tests/unit/test_server_flags.py",
-        "tests/unit/test_session_input_validation.py",
-        "tests/unit/test_target_resolution.py",
-        "tests/unit/test_tool_registration.py",
-        "tests/unit/test_tool_surface_snapshot.py",
-        "tests/unit/test_unknown_args.py",
-        "tests/unit/test_window_close_consent_flow.py",
-        "tests/unit/test_window_place_validation.py",
-        "tests/unit/test_window_selector_matching.py",
-    }
-)
 
 
 def parse_shard(text: str) -> tuple[int, int]:

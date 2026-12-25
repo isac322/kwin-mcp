@@ -7,11 +7,12 @@ For every wheel:
 
 - the file name carries the distribution name and the pyproject.toml version;
 - METADATA reports the same name, version, Requires-Python and classifier list as
-  pyproject.toml, requires ``mcp>=2.2.0,<3``, carries the production-stable status
+  pyproject.toml, requires no other distribution, carries the production-stable status
   classifier and no alpha one, and has a summary of at most 120 characters naming
   the product's primary keywords;
-- the archive holds every kwin_mcp module and ``py.typed``, and no removed module,
-  bytecode cache or test file.
+- the platform tag is one PyPI accepts and no newer than the oldest glibc of a
+  distribution with Plasma 6;
+- the archive holds the three executables and its metadata, nothing else.
 
 Exits 1 and lists every mismatch otherwise. Only the standard library is used, so
 the gate runs before any project dependency is installed.
@@ -29,30 +30,13 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-PACKAGE = "kwin_mcp"
-REQUIRED_MODULES = (
-    "__init__",
-    "__main__",
-    "server",
-    "cli",
-    "core",
-    "models",
-    "session",
-    "screenshot",
-    "accessibility",
-    "input",
-    "clipboard",
-    "progress",
-    "geometry",
-    "dbus_args",
-)
-REQUIRED_FILES = (*(f"{PACKAGE}/{module}.py" for module in REQUIRED_MODULES), f"{PACKAGE}/py.typed")
-# Modules that 1.0 removed; a wheel that still ships one was built from a stale tree.
-REMOVED_FILES = (f"{PACKAGE}/results.py",)
+EXECUTABLES = ("agent-kwin", "kwin-mcp", "kwin-mcp-cli")
+LICENSE_FILES = ("LICENSE", "THIRD-PARTY-LICENSES.txt")
+# KDE neon and Fedora 40 have glibc 2.39.
+MAX_GLIBC = (2, 39)
 
 STABLE_CLASSIFIER = "Development Status :: 5 - Production/Stable"
 ALPHA_CLASSIFIER = "Development Status :: 3 - Alpha"
-REQUIRED_MCP = "<3,>=2.2.0"
 SUMMARY_MAX_CHARS = 120
 SUMMARY_TERMS = ("MCP server", "Linux", "GUI automation", "KDE Plasma", "Wayland")
 
@@ -75,20 +59,6 @@ def read_metadata(archive: zipfile.ZipFile) -> email.message.Message:
     return email.parser.Parser().parsestr(text)
 
 
-def _requirement_specifier(requirement: str, distribution: str) -> str | None:
-    """The version specifier of ``distribution`` in a Requires-Dist line, without spaces.
-
-    Environment markers are ignored; specifier clauses are sorted so ``>=2.2.0,<3``
-    and ``<3,>=2.2.0`` compare equal.
-    """
-    requirement = requirement.split(";", 1)[0].strip()
-    match = re.match(r"([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*\(?([^)]*)\)?", requirement)
-    if match is None or normalize_name(match.group(1)) != normalize_name(distribution):
-        return None
-    clauses = [clause.strip().replace(" ", "") for clause in match.group(2).split(",")]
-    return ",".join(sorted(clause for clause in clauses if clause))
-
-
 def check_file_name(wheel: Path, name: str, version: str) -> list[str]:
     file_parts = wheel.name.split("-")
     if len(file_parts) < 5 or not wheel.name.endswith(".whl"):
@@ -98,21 +68,26 @@ def check_file_name(wheel: Path, name: str, version: str) -> list[str]:
         problems.append(f"file name distribution {file_parts[0]!r} != {name!r}")
     if file_parts[1] != version:
         problems.append(f"file name version {file_parts[1]!r} != {version!r}")
+    platform = wheel.stem.rsplit("-", 1)[1]
+    tags = re.findall(r"manylinux_(\d+)_(\d+)_(?:x86_64|aarch64)", platform)
+    if not tags or min((int(major), int(minor)) for major, minor in tags) > MAX_GLIBC:
+        problems.append(f"platform tag {platform!r} is not manylinux up to glibc {MAX_GLIBC}")
     return problems
 
 
 def check_contents(names: list[str]) -> list[str]:
-    present = set(names)
-    problems = [f"wheel lacks {path}" for path in REQUIRED_FILES if path not in present]
-    problems.extend(f"wheel ships removed {path}" for path in REMOVED_FILES if path in present)
-    for path in names:
-        parts = path.split("/")
-        if "__pycache__" in parts or path.endswith((".pyc", ".pyo")):
-            problems.append(f"wheel ships bytecode {path}")
-        elif parts[0] == "tests" or any(
-            part.startswith("test_") and part.endswith(".py") for part in parts
-        ):
-            problems.append(f"wheel ships test file {path}")
+    scripts = {path.rsplit("/", 1)[1] for path in names if ".data/scripts/" in path}
+    problems = [f"wheel lacks executable {name}" for name in EXECUTABLES if name not in scripts]
+    problems.extend(
+        f"wheel lacks {name}"
+        for name in LICENSE_FILES
+        if not any(path.endswith(f".dist-info/licenses/{name}") for path in names)
+    )
+    problems.extend(
+        f"wheel ships unexpected {path}"
+        for path in names
+        if ".dist-info/" not in path and path.rsplit("/", 1)[-1] not in EXECUTABLES
+    )
     return problems
 
 
@@ -148,13 +123,8 @@ def check_metadata(metadata: email.message.Message, project: dict[str, object]) 
     if ALPHA_CLASSIFIER in metadata_classifiers:
         problems.append(f"METADATA still has classifier {ALPHA_CLASSIFIER!r}")
 
-    mcp_specifiers = [
-        specifier
-        for requirement in metadata.get_all("Requires-Dist") or []
-        if (specifier := _requirement_specifier(requirement, "mcp")) is not None
-    ]
-    if mcp_specifiers != [REQUIRED_MCP]:
-        problems.append(f"METADATA Requires-Dist mcp {mcp_specifiers!r} != [{REQUIRED_MCP!r}]")
+    if requirements := metadata.get_all("Requires-Dist"):
+        problems.append(f"METADATA has Requires-Dist {requirements!r}")
 
     summary = metadata.get("Summary", "")
     if len(summary) > SUMMARY_MAX_CHARS:

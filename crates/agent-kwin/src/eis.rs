@@ -87,7 +87,8 @@ pub trait InputClient: Send {
     fn take_lost_roles(&mut self) -> Vec<Role>;
     /// Wait, bounded, until KWin has handled every request sent so far. Used before teardown,
     /// so the last releases are not dropped with the socket.
-    fn sync(&mut self);
+    /// Returns whether KWin has.
+    fn sync(&mut self) -> bool;
     fn pointer_move_absolute(&mut self, x: f64, y: f64) -> Result<()>;
     /// Press or release a button. The release reaches the app even if KWin replaced the device
     /// since the press.
@@ -99,6 +100,9 @@ pub trait InputClient: Send {
     fn pointer_scroll_stop(&mut self) -> Result<()>;
     /// Press or release a key, with the same promise as [`Self::pointer_button`].
     fn keyboard_key(&mut self, keycode: u32, pressed: bool) -> Result<()>;
+    /// The modifiers KWin counts as held, as a mask of the keymap, as of the last handled event.
+    /// `None` until it reports a change; KWin 6.3 never does.
+    fn modifiers(&self) -> Option<u32>;
     /// The keyboard layout KWin reads the next key with.
     fn layout(&mut self) -> Result<Layout>;
     /// Start a new touch and return its ID.
@@ -239,6 +243,8 @@ pub struct EisClient {
     abandoned_touches: Vec<u32>,
     pending_sync: Option<ei::Callback>,
     disconnected: bool,
+    /// The depressed modifiers KWin last reported.
+    modifiers: Option<u32>,
     /// Whether the session's keyboard layout is pinned to US, so that no keymap is needed.
     us_layout: bool,
 }
@@ -296,6 +302,7 @@ impl EisClient {
             abandoned_touches: Vec::new(),
             pending_sync: None,
             disconnected: false,
+            modifiers: None,
             us_layout: false,
         };
         let context = ei::Context::new(socket)
@@ -437,7 +444,10 @@ impl EisClient {
                         device.keymap_file = Some((File::from(keymap), size));
                     }
                 }
-                ei::keyboard::Event::Modifiers { serial, .. } => self.serial = serial,
+                ei::keyboard::Event::Modifiers { serial, depressed, .. } => {
+                    self.serial = serial;
+                    self.modifiers = Some(depressed);
+                }
                 _ => {}
             },
             _ => {}
@@ -690,18 +700,19 @@ impl InputClient for EisClient {
         std::mem::take(&mut self.lost_roles)
     }
 
-    fn sync(&mut self) {
-        let Some(connection) = &self.connection else { return };
+    fn sync(&mut self) -> bool {
+        let Some(connection) = &self.connection else { return false };
         self.pending_sync = Some(connection.sync(ei::Callback::VERSION));
         self.flush();
         let deadline = Instant::now() + SYNC_TIMEOUT;
         while self.pending_sync.is_some() && !self.disconnected {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return;
+                return false;
             }
             self.drain(remaining);
         }
+        !self.disconnected
     }
 
     fn pointer_move_absolute(&mut self, x: f64, y: f64) -> Result<()> {
@@ -767,6 +778,10 @@ impl InputClient for EisClient {
             keyboard.key(keycode, state);
             true
         })
+    }
+
+    fn modifiers(&self) -> Option<u32> {
+        self.modifiers
     }
 
     fn layout(&mut self) -> Result<Layout> {
@@ -896,6 +911,7 @@ mod tests {
     enum Command {
         ReplaceKeyboard,
         ReplacePointer,
+        Modifiers(u32),
         Disconnect,
     }
 
@@ -928,13 +944,13 @@ mod tests {
         }
     }
 
-    fn add_keyboard(seat: &eis::Seat) -> eis::Device {
+    fn add_keyboard(seat: &eis::Seat) -> (eis::Device, eis::Keyboard) {
         let keyboard = seat.device(3);
         keyboard.device_type(eis::device::DeviceType::Virtual);
-        keyboard.interface::<eis::Keyboard>(1);
+        let keys = keyboard.interface::<eis::Keyboard>(1);
         keyboard.done();
         keyboard.resumed(2);
-        keyboard
+        (keyboard, keys)
     }
 
     fn add_pointer(seat: &eis::Seat) -> eis::Device {
@@ -959,12 +975,12 @@ mod tests {
         let context = eis::Context::new(socket).unwrap();
         let mut handshaker = EisHandshaker::new(&context, 1);
         let mut connection: Option<eis::Connection> = None;
-        let mut keyboard: Option<(eis::Seat, eis::Device)> = None;
+        let mut keyboard: Option<(eis::Seat, (eis::Device, eis::Keyboard))> = None;
         let mut pointer: Option<(eis::Seat, eis::Device)> = None;
         loop {
             match commands.try_recv() {
                 Ok(Command::ReplaceKeyboard) => {
-                    let (seat, old) = keyboard.take().unwrap();
+                    let (seat, (old, _)) = keyboard.take().unwrap();
                     old.destroyed(3);
                     let new = add_keyboard(&seat);
                     keyboard = Some((seat, new));
@@ -976,6 +992,12 @@ mod tests {
                     old.destroyed(3);
                     let new = add_pointer(&seat);
                     pointer = Some((seat, new));
+                    context.flush().unwrap();
+                    acknowledge.send(()).unwrap();
+                }
+                Ok(Command::Modifiers(depressed)) => {
+                    let (_, (_, keys)) = keyboard.as_ref().unwrap();
+                    keys.modifiers(4, depressed, 16, 0, 0);
                     context.flush().unwrap();
                     acknowledge.send(()).unwrap();
                 }
@@ -1148,6 +1170,17 @@ mod tests {
         client.pointer_button(0x110, true).unwrap();
         client.pointer_button(0x110, false).unwrap();
         assert_eq!(kwin.take_log(&mut client), [press, "frame", release, "frame"]);
+    }
+
+    #[test]
+    fn the_modifiers_are_the_last_reported_ones() {
+        let (kwin, mut client) = connected();
+        assert_eq!(client.modifiers(), None);
+        for depressed in [5, 4, 0] {
+            kwin.run(Command::Modifiers(depressed));
+            client.sync();
+            assert_eq!(client.modifiers(), Some(depressed));
+        }
     }
 
     #[test]

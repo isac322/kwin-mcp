@@ -44,6 +44,9 @@ const STEP: Duration = Duration::from_millis(10);
 /// Time for a move or press to settle before the next button event.
 const SETTLE: Duration = Duration::from_millis(20);
 
+/// How long to wait for KWin's modifiers to be the expected ones, and how often to look.
+const MODIFIERS_TIMEOUT: Duration = Duration::from_millis(250);
+const MODIFIERS_POLL: Duration = Duration::from_millis(1);
 const SCROLL_STEP_PIXELS: f64 = 15.0;
 /// EIS expresses discrete scrolling in 120ths of a wheel detent.
 const SCROLL_DISCRETE_UNIT: i64 = 120;
@@ -244,6 +247,10 @@ pub struct InputBackend {
     /// Keys pressed by `keyboard_key_down` and not yet released, in press order.
     held_keys: Vec<Press>,
     disconnect_reported: bool,
+    /// The modifiers KWin counts as held while no gesture runs.
+    idle_modifiers: u32,
+    /// Whether KWin did not answer in time during this gesture; it is not waited for again.
+    kwin_hangs: bool,
 }
 
 impl InputBackend {
@@ -259,6 +266,8 @@ impl InputBackend {
             held_buttons: Vec::new(),
             held_keys: Vec::new(),
             disconnect_reported: false,
+            idle_modifiers: 0,
+            kwin_hangs: false,
         }
     }
 
@@ -414,8 +423,10 @@ impl InputBackend {
     ) -> Result<()> {
         let mut pressed = 0;
         let mut outcome = Ok(());
+        self.kwin_hangs = false;
+        let mut expected = self.idle_modifiers();
         for &modifier in modifiers {
-            outcome = self.client.keyboard_key(modifier, true);
+            outcome = self.change_modifier(modifier, true, &mut expected);
             if outcome.is_err() {
                 break;
             }
@@ -423,18 +434,66 @@ impl InputBackend {
             sleep(STEP);
         }
         if outcome.is_ok() {
+            if pressed > 0 {
+                self.await_modifiers(expected);
+            }
             outcome = gesture(self);
         }
         for &modifier in modifiers[..pressed].iter().rev() {
             sleep(STEP);
-            self.client.keyboard_key(modifier, false)?;
-        }
-        if pressed > 0 {
-            // A KWin that was busy handles what piled up in one go, and then tells the app wrong
-            // modifiers if that is the end of one chord and the start of the next.
-            self.client.sync();
+            self.change_modifier(modifier, false, &mut expected)?;
         }
         outcome
+    }
+
+    /// KWin's modifiers between two gestures, once the states of the last one are over. `None`
+    /// while a key is held, which may be a modifier.
+    fn idle_modifiers(&mut self) -> Option<u32> {
+        if !self.held_keys.is_empty() {
+            return None;
+        }
+        self.client.poll();
+        if self.client.modifiers().is_some_and(|now| now != self.idle_modifiers) {
+            self.await_modifiers(Some(0));
+            // What stays is held by the user of a live desktop; do not wait for it again.
+            self.idle_modifiers = self.client.modifiers().unwrap_or_default();
+        }
+        Some(self.idle_modifiers)
+    }
+
+    /// Press or release a modifier once KWin's modifiers are the `expected` ones, which this
+    /// updates.
+    fn change_modifier(
+        &mut self,
+        key: u32,
+        pressed: bool,
+        expected: &mut Option<u32>,
+    ) -> Result<()> {
+        self.await_modifiers(*expected);
+        self.client.keyboard_key(key, pressed)?;
+        self.kwin_hangs = self.kwin_hangs || !self.client.sync();
+        *expected = self.client.modifiers();
+        Ok(())
+    }
+
+    /// Wait, bounded, until KWin counts the `expected` modifiers as held.
+    ///
+    /// An input method such as plasma-keyboard sends every modifier state back to KWin, which
+    /// takes it for the current one. When that is late, KWin goes through the old states once more.
+    /// A modifier pressed or released meanwhile is combined with an old state for good: a chord
+    /// loses a modifier, or KWin keeps one that no key holds.
+    fn await_modifiers(&mut self, expected: Option<u32>) {
+        let Some(expected) = expected else { return };
+        let start = Instant::now();
+        while !self.kwin_hangs {
+            self.kwin_hangs = !self.client.sync();
+            if self.client.modifiers().is_none_or(|now| now == expected)
+                || start.elapsed() >= MODIFIERS_TIMEOUT
+            {
+                return;
+            }
+            sleep(MODIFIERS_POLL);
+        }
     }
 
     /// The layout to look up modifier keys with. A client that cannot read the desktop's keymap
@@ -785,6 +844,8 @@ impl InputBackend {
             Some((key, modifiers)) => self.tap_key(modifiers, *key)?,
             None => return Ok(()),
         }
+        // The next call may press a modifier again. Without a pause, a late state of this chord can
+        // still reach KWin after `await_modifiers` has looked.
         sleep(SETTLE);
         Ok(())
     }
@@ -1107,7 +1168,7 @@ fn request_step(
 #[cfg(test)]
 mod tests {
 
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, VecDeque};
     use std::process::Command;
     use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -1147,6 +1208,13 @@ mod tests {
         fault: Option<Fault>,
         next_touch: u32,
         syncs: u32,
+        /// Whether KWin answers no sync.
+        hangs: bool,
+        /// The modifiers KWin reports, and what each sync changes them to.
+        modifiers: Option<u32>,
+        late_modifiers: VecDeque<u32>,
+        /// The modifiers KWin reported when each event was sent.
+        modifiers_seen: Vec<Option<u32>>,
         layout: Layout,
         /// The layout to switch to once this many key events were sent.
         switch: Option<(usize, Layout)>,
@@ -1176,6 +1244,8 @@ mod tests {
             if state.fault.as_mut().is_some_and(|fault| fault(&event)) {
                 return Err(boom());
             }
+            let modifiers = state.modifiers;
+            state.modifiers_seen.push(modifiers);
             state.events.push(event);
             Ok(())
         }
@@ -1189,8 +1259,13 @@ mod tests {
         fn take_lost_roles(&mut self) -> Vec<Role> {
             std::mem::take(&mut self.state().lost_roles)
         }
-        fn sync(&mut self) {
-            self.state().syncs += 1;
+        fn sync(&mut self) -> bool {
+            let mut state = self.state();
+            state.syncs += 1;
+            if let Some(modifiers) = state.late_modifiers.pop_front() {
+                state.modifiers = Some(modifiers);
+            }
+            !state.hangs
         }
         fn pointer_move_absolute(&mut self, x: f64, y: f64) -> Result<()> {
             self.record(Motion(x, y))
@@ -1209,6 +1284,10 @@ mod tests {
         }
         fn keyboard_key(&mut self, keycode: u32, pressed: bool) -> Result<()> {
             self.record(Key(keycode, pressed))
+        }
+
+        fn modifiers(&self) -> Option<u32> {
+            self.state().modifiers
         }
 
         fn layout(&mut self) -> Result<Layout> {
@@ -1404,13 +1483,74 @@ mod tests {
     }
 
     #[test]
-    fn a_chord_ends_with_kwin_having_handled_it() {
+    fn a_chord_waits_for_late_modifier_states() {
         let (mut backend, fake) = setup();
-        backend.keyboard_key("keyboard_press", "a").unwrap();
-        assert_eq!(fake.state().syncs, 0);
+        {
+            let mut state = fake.state();
+            state.modifiers = Some(5);
+            // The last chord fades out, and the state before each press comes back once.
+            state.late_modifiers = [4, 0, 0, 4, 0, 4, 5, 1, 5, 1, 5, 4, 5, 4, 0].into();
+        }
+        backend.keyboard_key("keyboard_press", "ctrl+shift+a").unwrap();
+        let events = [
+            (CTRL, true),
+            (SHIFT, true),
+            (KEY_A, true),
+            (KEY_A, false),
+            (SHIFT, false),
+            (CTRL, false),
+        ];
+        assert_eq!(fake.take(), events.map(|(key, pressed)| Key(key, pressed)));
+        assert_eq!(fake.state().modifiers_seen, [0, 4, 5, 5, 5, 4].map(Some));
+    }
+
+    #[test]
+    fn a_modifier_the_user_holds_is_waited_for_once() {
+        let (mut backend, fake) = setup();
+        fake.state().modifiers = Some(1);
         backend.keyboard_key("keyboard_press", "ctrl+a").unwrap();
-        backend.mouse_click(5, 5, Left, 1, &[SHIFT], 0).unwrap();
+        let events = [(CTRL, true), (KEY_A, true), (KEY_A, false), (CTRL, false)];
+        assert_eq!(fake.take(), events.map(|(key, pressed)| Key(key, pressed)));
+        let syncs = fake.state().syncs;
+        backend.keyboard_type("abc").unwrap();
+        assert_eq!(fake.state().syncs, syncs);
+        // The user lets go, and presses it again.
+        fake.state().modifiers = Some(0);
+        backend.keyboard_type("a").unwrap();
+        fake.state().modifiers = Some(1);
+        backend.keyboard_type("a").unwrap();
+        assert!(fake.state().syncs > syncs + 1);
+    }
+
+    #[test]
+    fn a_chord_waits_once_for_a_kwin_that_hangs() {
+        let (mut backend, fake) = setup();
+        fake.state().hangs = true;
+        backend.keyboard_key("keyboard_press", "ctrl+shift+a").unwrap();
+        assert_eq!(fake.take().len(), 6);
+        assert_eq!(fake.state().syncs, 1);
+        backend.keyboard_key("keyboard_press", "ctrl+a").unwrap();
         assert_eq!(fake.state().syncs, 2);
+    }
+
+    #[test]
+    fn a_letter_waits_for_the_late_states_of_a_chord() {
+        let (mut backend, fake) = setup();
+        fake.state().modifiers = Some(5);
+        fake.state().late_modifiers = [4, 0].into();
+        backend.keyboard_type("a").unwrap();
+        assert_eq!(fake.state().modifiers_seen, [Some(0); 2]);
+    }
+
+    #[test]
+    fn a_chord_expects_the_modifiers_of_held_keys() {
+        let (mut backend, fake) = setup();
+        backend.keyboard_key_down("shift").unwrap();
+        fake.state().modifiers = Some(1);
+        fake.state().modifiers_seen.clear();
+        fake.state().late_modifiers = [5].into();
+        backend.keyboard_key("keyboard_press", "ctrl+a").unwrap();
+        assert_eq!(fake.state().modifiers_seen[..2], [Some(1), Some(5)]);
     }
 
     #[test]

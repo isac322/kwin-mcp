@@ -799,7 +799,7 @@ cd kwin-mcp
 (cd crates/agent-kwin && cargo clippy --locked --all-targets --all-features -- -D warnings && cargo test --locked)
 uv sync
 uv run ruff check .
-uv run ty check tests python
+uv run ty check tests
 ```
 
 ## License

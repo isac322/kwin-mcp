@@ -1798,8 +1798,8 @@ impl Worker {
                         && walk.found.iter().all(|found| found.element.rect.is_none()))
             };
             if satisfied && settling {
-                // Typically a window that is still opening or a page that is loading: re-poll briefly so the caller gets
-                // coordinates, then return what is there.
+                // Typically a window that is still opening or a page that is loading: re-poll
+                // briefly so the caller gets coordinates, then return what is there.
                 let settle = *settle_deadline.get_or_insert(deadline.min(now + POSITION_SETTLE));
                 if now < settle {
                     sleep(interval.min(settle - now)).await;

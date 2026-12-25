@@ -114,7 +114,7 @@ These changes are intentional. Each one keeps the capability; only the call shap
 - `element_query` and strict `element_act` find an application again after the accessibility registry dropped it for not answering (seen with at-spi2-core 2.60 after about 40 s).
 - A strict `element_act` is refused when a part of an application cannot be read. It used to take the unreadable part for empty and could act on one of several matches.
 - `element_query` finds applications again after the desktop's accessibility bus restarted during a session.
-- An `element_query` wait for a present element goes on for up to 1 s while the matches have no size yet, as on a page that is still loading, so that the result has a position to click. (#210)
+- An `element_query` wait for a present element goes on for up to 1 s while the matches are showing but none of them has a size yet, as on a page that is still loading. The result then usually has a position to click. A wait that starts while the window is still opening can return a match without one. (#210)
 - `element_act` refuses a strict locator that names no element (`{}` or only `app`), as 0.12 refused an empty query. (#197)
 - An application that stops answering costs an `element_query` one call timeout (0.8 s) instead of up to 30 s, and no longer invalidates every ref. A wait is not held up beyond its `timeout_ms` by an application that is silent from its start.
 - `keyboard_type(method="keys")`, `keyboard_press` and `keyboard_hold` press the right keys on a live desktop (`session_connect`) whose keyboard layout is not US. They sent the keys of the US layout and reported success, so `/` arrived as `-` on a Spanish layout and `ctrl+a` as `ctrl+q` on a French one. The active layout is read at each call, and `keyboard_type` stops with an error that says how much was typed if the layout changes meanwhile. A client without `libxkbcommon` gets an error that names the package to install. (#165)
@@ -128,6 +128,10 @@ These changes are intentional. Each one keeps the capability; only the call shap
 - Apps of a session start when the server inherited `WAYLAND_SOCKET`. They got the variable too, and it wins over `WAYLAND_DISPLAY`. (#188)
 - `session_start` works when `XDG_RUNTIME_DIR` is unset: the whole session uses `/run/user/UID`. If that does not exist either, the error says so. (#189)
 - An `element_query` wait that the client cancels ends at once. It used to block the next call until its timeout. (#213)
+- The wheel and the sdist contain the licence notices of the Rust crates in the program, in `THIRD-PARTY-LICENSES.txt`. (#212)
+- When the server ends while `keyboard_type` types, it stops between two keys and releases them. The old server typed on and could leave Shift down or crash KWin. (#195)
+- The hint for a removed argument names only arguments that the tool has. (#180)
+- `session_stop` removes the `kwin-xwayland-eis-socket.PID` files that a crashed or killed KWin leaves in `XDG_RUNTIME_DIR`.
 - `app_log` reads only the end of the log for `last_n_lines`. With `last_n_lines=0`, a log over 10 MB is cut to its end, and the text says how many bytes are left out. It used to read all of it, and a large log could use up the memory. (#203)
 
 ### Security

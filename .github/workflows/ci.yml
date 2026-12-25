@@ -92,6 +92,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.3.0
       - run: uv lock --check
+      - run: python3 scripts/third_party_licenses.py --check
       # Also builds a wheel from the sdist, as pip does on a platform without one.
       - run: uv build --out-dir sdist
       - uses: actions/download-artifact@v8

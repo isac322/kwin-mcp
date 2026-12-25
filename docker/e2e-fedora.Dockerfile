@@ -19,7 +19,7 @@ FROM rust:1.100.1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca
 
 COPY --from=uv-bin /uv /usr/local/bin/uv
 WORKDIR /build
-COPY pyproject.toml README.md LICENSE ./
+COPY pyproject.toml README.md LICENSE THIRD-PARTY-LICENSES.txt ./
 COPY crates/agent-kwin/ ./crates/agent-kwin/
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=cache,target=/usr/local/cargo/registry \

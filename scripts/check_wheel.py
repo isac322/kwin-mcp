@@ -31,6 +31,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 EXECUTABLES = ("agent-kwin", "kwin-mcp", "kwin-mcp-cli")
+LICENSE_FILES = ("LICENSE", "THIRD-PARTY-LICENSES.txt")
 # KDE neon and Fedora 40 have glibc 2.39.
 MAX_GLIBC = (2, 39)
 
@@ -77,6 +78,11 @@ def check_file_name(wheel: Path, name: str, version: str) -> list[str]:
 def check_contents(names: list[str]) -> list[str]:
     scripts = {path.rsplit("/", 1)[1] for path in names if ".data/scripts/" in path}
     problems = [f"wheel lacks executable {name}" for name in EXECUTABLES if name not in scripts]
+    problems.extend(
+        f"wheel lacks {name}"
+        for name in LICENSE_FILES
+        if not any(path.endswith(f".dist-info/licenses/{name}") for path in names)
+    )
     problems.extend(
         f"wheel ships unexpected {path}"
         for path in names

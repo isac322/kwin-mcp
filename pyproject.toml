@@ -4,6 +4,7 @@ version = "1.0.0"
 description = "MCP server for Linux desktop GUI automation on KDE Plasma 6 Wayland — virtual testing and live desktop automation"
 readme = "README.md"
 license = "MIT"
+license-files = ["LICENSE", "THIRD-PARTY-LICENSES.txt"]
 authors = [{ name = "Byeonghoon Yoo", email = "bhyoo@bhyoo.com" }]
 requires-python = ">=3.12"
 keywords = [

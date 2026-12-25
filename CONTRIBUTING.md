@@ -32,7 +32,7 @@ cd kwin-mcp
 uv sync
 ```
 
-`uv sync` compiles the program and puts `agent-kwin`, `kwin-mcp` and `kwin-mcp-cli` into `.venv/bin`, where `uv run` finds them. For work on the Rust code alone, `cargo build` in `crates/agent-kwin` is enough.
+`uv sync` compiles the program and puts `agent-kwin`, `kwin-mcp` and `kwin-mcp-cli` into `.venv/bin`, where `uv run` finds them. For work on the Rust code alone, `cargo build` in `crates/agent-kwin` is enough. After changing its dependencies, run `python3 scripts/third_party_licenses.py`; CI checks that `THIRD-PARTY-LICENSES.txt` matches `Cargo.lock`.
 
 ### Building the Package
 

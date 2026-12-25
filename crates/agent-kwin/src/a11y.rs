@@ -19,7 +19,7 @@ use std::time::Duration;
 use futures_util::future::join_all;
 use futures_util::stream::{self, FuturesUnordered, StreamExt};
 use tokio::sync::{OnceCell, Semaphore, mpsc, oneshot};
-use tokio::time::{Instant, sleep, timeout, timeout_at};
+use tokio::time::{Instant, sleep, sleep_until, timeout, timeout_at};
 use zbus::message::Type;
 use zbus::{
     DBusError as _, DynamicType, Message, MessageStream, OwnedObjectPath, OwnedVariant, Structure,
@@ -287,6 +287,13 @@ const APP_CONCURRENCY: usize = 32;
 
 const KWIN_TIMEOUT: Duration = Duration::from_secs(5);
 const PROC: &str = "/proc";
+/// How long buttons show an action as a press before they act, by the toolkit that names it so.
+/// They merge or drop another press before that. Both times leave room for a late timer.
+///
+/// Qt: `QAbstractButton::animateClick` takes 100 ms, 5 % more or less.
+const QT_PRESS: (&str, Duration) = ("press", Duration::from_millis(120));
+/// GTK 4: `ACTIVATE_TIMEOUT` of GtkButton is 250 ms. GTK 3 uses the same name but acts at once.
+const GTK_PRESS: (&str, Duration) = ("click", Duration::from_millis(270));
 /// Bound of one attempt; a wait adds its own timeout.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const RETRY_PAUSE: Duration = Duration::from_millis(500);
@@ -476,7 +483,10 @@ impl Accessibility {
                 };
                 unanswered.set(true);
                 let Target { found, index, action } = target;
-                let error = match worker.call(&found.entry.node, ACTION, "DoAction", &index).await {
+                let node = &found.entry.node;
+                let sent = worker.call(node, ACTION, "DoAction", &index).await;
+                worker.pressed(node, &action);
+                let error = match sent {
                     Ok(true) => None,
                     Ok(false) => {
                         unanswered.set(false);
@@ -1072,6 +1082,8 @@ struct Worker {
     startup_time: Duration,
     /// End of the wait in progress: a starting application must not hold it up for longer.
     wait_deadline: Cell<Option<Instant>>,
+    /// Elements that may still show a press, and until when.
+    presses: RefCell<Vec<(Node, Instant)>>,
 }
 
 impl Worker {
@@ -1110,6 +1122,7 @@ impl Worker {
             windows,
             startup_time,
             wait_deadline: Cell::new(None),
+            presses: RefCell::default(),
         })
     }
 
@@ -1989,6 +2002,34 @@ fn exposed_text(actions: &[String]) -> String {
 }
 
 impl Worker {
+    /// Remember that `action` was sent to `node`.
+    fn pressed(&self, node: &Node, action: &str) {
+        let press =
+            [QT_PRESS, GTK_PRESS].into_iter().find(|(name, _)| action.eq_ignore_ascii_case(name));
+        if let Some((_, time)) = press {
+            self.presses.borrow_mut().push((node.clone(), Instant::now() + time));
+        }
+    }
+
+    /// Wait until `node` has acted on its last press; returns whether that took a wait. Fails at
+    /// once when the process is exiting.
+    async fn finish_press(&self, node: &Node) -> Result<bool, String> {
+        let end = {
+            let mut presses = self.presses.borrow_mut();
+            let now = Instant::now();
+            presses.retain(|(_, end)| *end > now);
+            presses.iter().find(|(pressed, _)| pressed == node).map(|(_, end)| *end)
+        };
+        let Some(end) = end else { return Ok(false) };
+        tokio::select! {
+            () = sleep_until(end) => Ok(true),
+            () = aborted() => {
+                Err("agent-kwin is shutting down; the action was not sent".to_owned())
+            }
+            () = progress::cancelled() => Err("Request cancelled".to_owned()),
+        }
+    }
+
     /// The live element and the first available action in the caller's priority order.
     async fn target_by_ref(
         &self,
@@ -1996,6 +2037,10 @@ impl Worker {
         reference: &str,
         actions: &[String],
     ) -> Result<Target, String> {
+        // Before the reads, because the press may change the element.
+        if let Ok(entry) = refs.resolve(reference) {
+            self.finish_press(&entry.node).await?;
+        }
         let resolved = self.resolve(refs, &[reference.to_owned()]).await.pop();
         let found = resolved.unwrap_or_else(|| Err(gone(reference)))?;
         let node = &found.entry.node;
@@ -2045,10 +2090,19 @@ impl Worker {
         actions: &[String],
     ) -> Result<Target, String> {
         let criteria = Criteria::new(locator).map_err(|error| error.to_string())?;
-        let (mut candidates, exposed) = self
-            .strict_candidates(&criteria, actions)
-            .await
-            .map_err(|incomplete| incomplete.message(&criteria.app))?;
+        let (mut candidates, exposed) = loop {
+            let found = self
+                .strict_candidates(&criteria, actions)
+                .await
+                .map_err(|incomplete| incomplete.message(&criteria.app))?;
+            // The press may change what matches, so search again after it.
+            if let [only] = &found.0[..]
+                && self.finish_press(&only.entry.node).await?
+            {
+                continue;
+            }
+            break found;
+        };
         let description = locator.describe();
         if candidates.is_empty() {
             let wanted = match actions {
@@ -3823,6 +3877,56 @@ mod tests {
         fixture.edit(|button| button.broken = Some("DoAction"));
         let invoked = fixture.act(json!({"query": "Seven"}), &["Press"]).expect("was sent");
         assert_eq!(invoked.error.as_deref(), Some("atspi_error: injected failure (1)"));
+    }
+
+    /// Buttons merge or drop a press while they still show the last one (#218).
+    #[test]
+    fn a_second_press_waits_for_the_first() {
+        let eight = json!({"query": "Eight"});
+        for (action, (_, time)) in [("Press", QT_PRESS), ("click", GTK_PRESS)] {
+            let buttons = ["Seven", "Eight"].map(|name| button(name, &[action, "Toggle"]));
+            let mut fixture = Fixture::new(vec![kcalc(buttons.into())]);
+            let by_ref = json!(fixture.query(json!({"query": "Seven"})).remove(0).r#ref);
+            let strict = json!({"query": "Seven"});
+            for address in [&by_ref, &strict] {
+                let start = Instant::now();
+                fixture.act(address.clone(), &[action]).expect("acts");
+                // The press of another button does not make it forget this one.
+                fixture.act(eight.clone(), &[action]).expect("acts");
+                fixture.act(address.clone(), &[action]).expect("acts");
+                assert!(start.elapsed() >= time, "{:?}", start.elapsed());
+                std::thread::sleep(time);
+            }
+
+            // What the first press shows counts for a strict search.
+            fixture.act(strict.clone(), &[action]).expect("acts");
+            let sent = fixture.dispatched().len();
+            let desktop = fixture.desktop.clone();
+            let opened = std::thread::spawn(move || {
+                std::thread::sleep(time / 2);
+                let mut desktop = desktop.lock().expect("no panic");
+                desktop.apps[0].children[0].children.push(button("Seven", &[action]));
+            });
+            let refusal = fixture.refusal(strict, &[action]);
+            opened.join().expect("no panic");
+            assert!(refusal.starts_with("Refused ambiguous AT-SPI action: 2 "), "{refusal}");
+            assert_eq!(fixture.dispatched().len(), sent);
+        }
+
+        // Nothing else waits. A slow machine can miss the time once, a wait always does.
+        let buttons = ["Seven", "Eight"].map(|name| button(name, &["click", "Toggle"]));
+        let mut fixture = Fixture::new(vec![kcalc(buttons.into())]);
+        let [seven, eight] = ["Seven", "Eight"]
+            .map(|name| json!(fixture.query(json!({"query": name})).remove(0).r#ref));
+        let mut unhindered = || {
+            std::thread::sleep(GTK_PRESS.1);
+            let start = Instant::now();
+            for (address, action) in [(&seven, "Toggle"), (&seven, "click"), (&eight, "click")] {
+                fixture.act(address.clone(), &[action]).expect("acts");
+            }
+            start.elapsed() < GTK_PRESS.1
+        };
+        assert!((0..20).any(|_| unhindered()), "a first press waits");
     }
 
     fn nested(levels: usize) -> FakeNode {

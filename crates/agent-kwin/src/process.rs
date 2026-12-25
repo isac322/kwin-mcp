@@ -29,7 +29,7 @@ use crate::error::{Error, Result};
 use crate::mounts::unmount_services;
 use crate::pyfmt::{repr_list, repr_str};
 use crate::remove::remove_tree;
-use crate::session::set_accessibility_enabled;
+use crate::session::AccessibilityClaim;
 use crate::supervisor::SERVICE_DIR_PREFIX;
 
 /// Time between SIGTERM and SIGKILL for launched apps, shared across all of them.
@@ -232,8 +232,8 @@ struct State {
     closed: bool,
     leaders: Vec<Pid>,
     temp_paths: Vec<PathBuf>,
-    /// Session bus addresses whose accessibility switch this process turned on.
-    accessibility_restores: Vec<String>,
+    /// Of the sessions that need their desktop's accessibility switch on.
+    accessibility_claims: Vec<AccessibilityClaim>,
 }
 
 impl Registry {
@@ -243,7 +243,7 @@ impl Registry {
                 closed: false,
                 leaders: Vec::new(),
                 temp_paths: Vec::new(),
-                accessibility_restores: Vec::new(),
+                accessibility_claims: Vec::new(),
             }),
         }
     }
@@ -252,7 +252,7 @@ impl Registry {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Accept no spawn, temp path or accessibility switch from here on.
+    /// Accept no spawn, temp path or accessibility claim from here on.
     ///
     /// Each of them holds the lock from start to registration, so this observes them as either
     /// complete or not started.
@@ -325,32 +325,45 @@ impl Registry {
         left.into_iter().map(|(_, warning)| warning).collect()
     }
 
-    /// Turn a live desktop's accessibility switch on and record it for restoring.
-    ///
-    /// The record is taken before the call and kept when it fails: a `Set` whose reply was lost
-    /// may still have applied, and switching off what was never on is harmless.
-    pub fn switch_accessibility_on(&self, dbus_address: &str) -> Result<()> {
+    /// Record a claim for [`Self::release_accessibility`].
+    pub fn claim_accessibility(&self, claim: AccessibilityClaim) -> Result<()> {
         let mut state = self.lock();
         if state.closed {
+            claim.release();
+            return Err(Error::runtime(
+                "the process registry is closed; refusing to claim accessibility",
+            ));
+        }
+        state.accessibility_claims.push(claim);
+        Ok(())
+    }
+
+    /// Turn on the accessibility switch of a desktop that [`Self::claim_accessibility`] recorded.
+    pub fn switch_accessibility_on(&self, dbus_address: &str) -> Result<()> {
+        // The lock is held across the call, so an exit that starts meanwhile waits for it.
+        let mut state = self.lock();
+        let mut claims = state.accessibility_claims.iter_mut();
+        // The exit released it.
+        let Some(claim) = claims.find(|claim| claim.dbus_address() == dbus_address) else {
             return Err(Error::runtime(
                 "the process registry is closed; refusing to switch accessibility on",
             ));
-        }
-        state.accessibility_restores.push(dbus_address.to_owned());
-        set_accessibility_enabled(dbus_address, true)
+        };
+        claim.switch_on()
     }
 
-    /// Turn the switch back off if this process turned it on; best-effort, once.
+    /// Give up the claim on a desktop's accessibility switch, if there is one. The last one turns
+    /// the switch back off if a claim turned it on; best-effort, once.
     ///
     /// Must not run on an async runtime's thread, like everything that uses the D-Bus client.
-    pub fn restore_accessibility(&self, dbus_address: &str) {
+    pub fn release_accessibility(&self, dbus_address: &str) {
         // The lock is held across the call, so an exit that starts meanwhile waits for it.
         let mut state = self.lock();
-        let restores = &mut state.accessibility_restores;
-        let Some(index) = restores.iter().position(|known| known == dbus_address) else { return };
-        restores.swap_remove(index);
-        // A bus that is gone or refuses the call leaves the switch as it is.
-        let _ = set_accessibility_enabled(dbus_address, false);
+        let claims = &mut state.accessibility_claims;
+        let index = claims.iter().position(|claim| claim.dbus_address() == dbus_address);
+        if let Some(index) = index {
+            claims.swap_remove(index).release();
+        }
     }
 
     /// The exit code of a leader (negative signal number if killed), or `None` while it runs.
@@ -436,7 +449,7 @@ impl Registry {
         (state, owned)
     }
 
-    /// Stop every owned group, turn accessibility switches back off and remove temp paths.
+    /// Stop every owned group, release accessibility claims and remove temp paths.
     ///
     /// For the exit path, after `close()`. The engine thread may still own the `Child` handles,
     /// so the leaders are left for the exit of this process to reap. Returns a warning for each
@@ -444,9 +457,9 @@ impl Registry {
     pub fn terminate_all(&self) -> Vec<String> {
         let leaders = self.lock().leaders.clone();
         self.escalate(&leaders, TERM_GRACE, KILL_GRACE);
-        let restores = self.lock().accessibility_restores.clone();
-        for dbus_address in restores {
-            self.restore_accessibility(&dbus_address);
+        {
+            let mut state = self.lock();
+            state.accessibility_claims.drain(..).for_each(AccessibilityClaim::release);
         }
         let paths = self.lock().temp_paths.clone();
         self.remove_temp_paths(&paths)

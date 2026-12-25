@@ -134,6 +134,7 @@ These changes are intentional. Each one keeps the capability; only the call shap
 - The hint for a removed argument names only arguments that the tool has. (#180)
 - `session_stop` removes the `kwin-xwayland-eis-socket.PID` files that a crashed or killed KWin leaves in `XDG_RUNTIME_DIR`.
 - Clients that use `keyboard_type(method="unicode")` on one desktop at the same time take turns. They pasted each other's texts or lost their own while reporting success, and the old clipboard did not come back. A call that waits for 30 s fails and types nothing. (#206)
+- `session_stop` of a client that switched accessibility on (`session_connect(enable_accessibility=true)`) leaves it on while another client that asked for it is connected. The last one switches it off, also for a client that was killed. (#175)
 - `app_log` reads only the end of the log for `last_n_lines`. With `last_n_lines=0`, a log over 10 MB is cut to its end, and the text says how many bytes are left out. It used to read all of it, and a large log could use up the memory. (#203)
 
 ### Security

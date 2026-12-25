@@ -24,6 +24,7 @@ use zbus::{DynamicType, Message, OwnedVariant, Variant};
 use crate::bus::{Bus, BusError};
 use crate::deps;
 use crate::error::{Error, Result};
+use crate::lockfile::{ExclusiveLock, POLL_INTERVAL, SharedLock};
 use crate::models::{AppEntry, AppLogResult, HomeMode, KeptPaths, Retention, SessionKind};
 use crate::process::{self, Child, Exec, KILL_GRACE, Registry, TERM_GRACE};
 use crate::progress;
@@ -40,7 +41,7 @@ pub(crate) const ATSPI_REGISTRY_BUS_NAME: &str = "org.a11y.atspi.Registry";
 /// The operator's opt-in to run the accessibility launcher in the server's own security domain.
 pub(crate) const ATSPI_DIRECT_START_ENV: &str = "AGENT_KWIN_ATSPI_DIRECT_START";
 
-/// Bound of one whole `org.a11y.Bus` exchange, so that a stalled bus never holds the registry
+/// Bound of one whole D-Bus exchange about accessibility, so that a stalled bus never holds the registry
 /// lock or the server exit longer.
 const A11Y_CALL_TIMEOUT: Duration = Duration::from_secs(5);
 /// Upper bound of the startup handshake. The supervisor bounds its own steps and reports first
@@ -270,14 +271,19 @@ impl Session {
         self.launched().read_log(pid, last_n_lines)
     }
 
-    /// Switch accessibility on until `stop()`; false when it was already on, which then stays.
+    /// Keep accessibility on until `stop()`; false when it was already on. It goes off again with
+    /// the last client that needs it, unless it was on before the first one.
     pub fn enable_accessibility(&mut self) -> Result<bool> {
         let dbus_address = &self.info().dbus_address;
+        let registry = process::registry();
+        // Before the switch is read: another client may be about to turn it off. Recorded in the
+        // registry, so an exit while a tool is busy releases it too.
+        let claim = AccessibilityClaim::new(dbus_address, self.env().runtime_dir())?;
+        registry.claim_accessibility(claim)?;
         if accessibility_enabled(dbus_address)? {
             return Ok(false);
         }
-        // Recorded in the registry, so an exit while a tool is busy restores it too.
-        process::registry().switch_accessibility_on(dbus_address)?;
+        registry.switch_accessibility_on(dbus_address)?;
         Ok(true)
     }
 
@@ -514,8 +520,8 @@ impl LiveSession {
             return Stopped::default();
         }
         self.apps.terminate();
-        // A no-op unless this connection switched accessibility on.
-        self.apps.registry.restore_accessibility(&self.info.dbus_address);
+        // A no-op unless this connection asked for accessibility.
+        self.apps.registry.release_accessibility(&self.info.dbus_address);
         let warnings = if self.retention.artifacts {
             Vec::new()
         } else {
@@ -1089,6 +1095,91 @@ fn a11y_property<B: serde::Serialize + DynamicType>(
                 BusError::Local(_) => format!("org.a11y.Bus call failed: {error}"),
             })
         })
+}
+
+/// The id of a session bus, which differs for every start of one.
+fn bus_id(dbus_address: &str) -> Result<String> {
+    let started = Instant::now();
+    let id = Bus::connect(dbus_address, A11Y_CALL_TIMEOUT)
+        .and_then(|bus| {
+            bus.call(
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "GetId",
+                &(),
+                A11Y_CALL_TIMEOUT.saturating_sub(started.elapsed()),
+            )
+        })
+        .and_then(|reply| Ok(reply.body().deserialize::<String>()?))
+        .map_err(|error| Error::Runtime(format!("org.freedesktop.DBus.GetId failed: {error}")))?;
+    // It becomes part of a file name, and the bus may be that of a container.
+    if id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        Ok(id)
+    } else {
+        Err(Error::Runtime(format!("the session bus has an invalid id: {}", repr_str(&id))))
+    }
+}
+
+/// One session's need for a desktop's accessibility switch to be on.
+///
+/// The claims of all processes on one desktop share a lock file. Whoever turns the switch on marks
+/// the file, and the last claim to go turns it off if there is a mark, so a client that was killed
+/// leaves that to the others.
+#[derive(Debug)]
+pub struct AccessibilityClaim {
+    dbus_address: String,
+    /// `None` when there can be no lock file; the claim then only knows of itself.
+    lock: Option<SharedLock>,
+    switched_on: bool,
+}
+
+impl AccessibilityClaim {
+    fn new(dbus_address: &str, runtime_dir: &Path) -> Result<Self> {
+        let path = runtime_dir.join(format!("agent-kwin-a11y-{}.lock", bus_id(dbus_address)?));
+        // Somebody has the lock alone only while turning the switch off.
+        let deadline = Instant::now() + A11Y_CALL_TIMEOUT + Duration::from_secs(1);
+        let lock = loop {
+            match SharedLock::try_new(path.clone()) {
+                Ok(None) if Instant::now() >= deadline => {
+                    return Err(Error::runtime("another client is still switching it off"));
+                }
+                Ok(None) => thread::sleep(POLL_INTERVAL),
+                Ok(lock) => break lock,
+                Err(_) => break None,
+            }
+        };
+        Ok(Self { dbus_address: dbus_address.to_owned(), lock, switched_on: false })
+    }
+
+    pub fn dbus_address(&self) -> &str {
+        &self.dbus_address
+    }
+
+    pub fn switch_on(&mut self) -> Result<()> {
+        // Recorded before the call and kept when it fails: a `Set` whose reply was lost may still
+        // have applied, and switching off what was never on is harmless.
+        self.switched_on = true;
+        if let Some(lock) = &self.lock {
+            // Without the mark (a full disk), only this claim can turn the switch off.
+            let _ = lock.mark();
+        }
+        set_accessibility_enabled(&self.dbus_address, true)
+    }
+
+    pub fn release(self) {
+        let last = match self.lock.map(SharedLock::into_exclusive) {
+            // Another client still needs the switch.
+            Some(None) => return,
+            Some(last) => last,
+            None => None,
+        };
+        if self.switched_on || last.as_ref().is_some_and(ExclusiveLock::is_marked) {
+            // A bus that is gone or refuses the call leaves the switch as it is.
+            let _ = set_accessibility_enabled(&self.dbus_address, false);
+        }
+        // `last` goes only now: whoever waits for the lock reads the switch next.
+    }
 }
 
 /// Read `org.a11y.Status.IsEnabled` on the given session bus.

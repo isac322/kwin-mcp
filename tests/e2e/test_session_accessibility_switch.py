@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import os
 import select
+import signal
 import subprocess
 import tempfile
 import time
@@ -31,10 +32,11 @@ from session_harness import (
     live_kwin,
 )
 
+from driver.core import AutomationEngine
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
 
-    from driver.core import AutomationEngine
     from driver.models import SessionInfo
 
 ON_LINE = "Accessibility: on (org.a11y.Status.IsEnabled)"
@@ -432,4 +434,95 @@ def test_accessibility_restored_after_stop(engine: AutomationEngine) -> None:
         assert stopped.stopped
         assert stopped.kind == "live"
         assert stopped.render() == "Disconnected from live session."
+        assert not _oracle_is_enabled(live.dbus_address)
+
+
+# -- Several clients on one desktop ----------------------------------------
+
+
+@pytest.fixture
+def other() -> Generator[AutomationEngine]:
+    """A second client with a server of its own."""
+    client = AutomationEngine()
+    try:
+        yield client
+    finally:
+        client.close()
+
+
+def _connect(client: AutomationEngine, live: LiveKWin) -> str:
+    info = client.session_connect(
+        dbus_address=live.dbus_address,
+        wayland_display=live.wayland_display,
+        enable_accessibility=True,
+    )
+    return info.accessibility
+
+
+def _switch_locks() -> list[str]:
+    names = os.listdir(os.environ["XDG_RUNTIME_DIR"])
+    return [name for name in names if name.startswith("agent-kwin-a11y")]
+
+
+@pytest.mark.parametrize("first_to_stop", ["switched_on", "on"])
+def test_the_last_of_two_clients_switches_accessibility_off(
+    engine: AutomationEngine, other: AutomationEngine, first_to_stop: str
+) -> None:
+    with live_kwin() as live, _switch_restored_off(live):
+        clients = {_connect(engine, live): engine, _connect(other, live): other}
+        assert list(clients) == ["switched_on", "on"]
+
+        clients.pop(first_to_stop).session_stop()
+        assert _oracle_is_enabled(live.dbus_address)
+        (last,) = clients.values()
+        last.session_stop()
+        assert not _oracle_is_enabled(live.dbus_address)
+        assert _switch_locks() == []
+
+
+@pytest.mark.parametrize("connected_before", [True, False])
+def test_a_client_switches_accessibility_off_for_a_killed_one(
+    engine: AutomationEngine, other: AutomationEngine, connected_before: bool
+) -> None:
+    with live_kwin() as live, _switch_restored_off(live):
+        assert _connect(other, live) == "switched_on"
+        if connected_before:
+            assert _connect(engine, live) == "on"
+        assert other._server is not None
+        other._server.send_signal(signal.SIGKILL)
+        other._server.wait()
+        if not connected_before:
+            assert _connect(engine, live) == "on"
+        assert _oracle_is_enabled(live.dbus_address)
+
+        engine.session_stop()
+        assert not _oracle_is_enabled(live.dbus_address)
+        assert _switch_locks() == []
+
+
+def test_two_clients_leave_a_switch_that_was_already_on(
+    engine: AutomationEngine, other: AutomationEngine
+) -> None:
+    with live_kwin() as live, _switch_restored_off(live):
+        _oracle_set(live.dbus_address, True)
+        assert _connect(engine, live) == _connect(other, live) == "on"
+        engine.session_stop()
+        other.session_stop()
+        assert _oracle_is_enabled(live.dbus_address)
+        assert _switch_locks() == []
+
+
+def test_accessibility_is_restored_without_a_lock_file(
+    engine: AutomationEngine, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    with live_kwin() as live, _switch_restored_off(live):
+        display = str(live.socket_path)
+        # Before the server starts, which is with the first call.
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "missing"))
+        info = engine.session_connect(
+            dbus_address=live.dbus_address, wayland_display=display, enable_accessibility=True
+        )
+        assert info.accessibility == "switched_on"
+        assert _oracle_is_enabled(live.dbus_address)
+        engine.session_stop()
         assert not _oracle_is_enabled(live.dbus_address)

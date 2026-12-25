@@ -6,6 +6,7 @@
 //! children, goes to stderr, which the session keeps in a file for diagnostics.
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::os::unix::process::CommandExt;
@@ -161,7 +162,7 @@ fn supervise(options: &Options) -> io::Result<i32> {
                 }
             },
         };
-        shut_down(&mut children).await;
+        shut_down(options, &mut children).await;
         code
     }))
 }
@@ -517,10 +518,19 @@ async fn wait_for_kwin(
 
 /// Stop KWin first and the bus it uses last. Services the bus activated exit with it, or with
 /// the process group the session signals as a whole.
-async fn shut_down(children: &mut Children) {
+async fn shut_down(options: &Options, children: &mut Children) {
     let clients =
         children.kwin.iter_mut().chain(&mut children.atspi).chain(children.sound.children());
     terminate(clients, KWIN_TERM_GRACE, SHUTDOWN_KILL_GRACE).await;
+    if let Some(kwin) = &mut children.kwin
+        && !running(kwin)
+    {
+        // A KWin that crashed or was killed leaves the input socket of its Xwayland.
+        let socket = format!("kwin-xwayland-eis-socket.{}", kwin.id());
+        for name in [format!("{socket}.lock"), socket] {
+            let _ = fs::remove_file(options.wayland_socket.with_file_name(name));
+        }
+    }
     terminate(children.bus.iter_mut(), BUS_TERM_GRACE, SHUTDOWN_KILL_GRACE).await;
 }
 

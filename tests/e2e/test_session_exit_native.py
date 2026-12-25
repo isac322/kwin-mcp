@@ -146,6 +146,8 @@ def test_eof_during_an_element_wait_is_bounded_when_kwin_hangs() -> None:
         stderr = _leave(server, "eof", SERVER_EXIT_TIMEOUT_TOOL_OVERRUN_SECONDS)
         assert "serialized session_stop path (completed" in stderr, stderr
         _assert_session_gone(pgid, app_pid)
+        runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+        assert list(runtime.glob(f"kwin-xwayland-eis-socket.{kwin}*")) == []
 
 
 @pytest.mark.parametrize("exit_mode", ["eof", "sigterm"])

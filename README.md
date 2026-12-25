@@ -706,7 +706,7 @@ kwin-mcp 1.0.0 is a breaking release with no aliases. Every 0.11 and 0.12 capabi
 - 0.12.0 shipped 37 tools, including two virtual-desktop tools; use `desktop_list` and `window_place(window={id}, desktop)`. Its exact-name, spoken-name and fallback-action options on the old action tool become `Locator(query, match)` (`match="exact"` or `"spoken"`) and `element_act(element, action="Press|click")`. The same matching modes now work in `element_query`, including waits.
 - The typed active-window output added after 0.12.0 becomes `window_list(filter={active:true})`, observing every window kind in one query. `KWIN_MCP_ATSPI_DIRECT_START=1` is now `AGENT_KWIN_ATSPI_DIRECT_START=1`; the `kwin-mcp` and `kwin-mcp-cli` commands accept both names.
 
-The [1.0.0 entry of the CHANGELOG](CHANGELOG.md#100---2026-10-15) has the full tool migration table (every 0.11 and 0.12 tool and the 1.0 call that replaces it), the parameter migration table, and the 24 intentional behavior changes.
+The [1.0.0 entry of the CHANGELOG](CHANGELOG.md#100---2026-12-26) has the full tool migration table (every 0.11 and 0.12 tool and the 1.0 call that replaces it), the parameter migration table, and the 24 intentional behavior changes.
 
 ## Limitations
 

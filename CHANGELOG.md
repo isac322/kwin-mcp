@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.0.0] - 2026-10-15
+## [1.0.0] - 2026-12-26
 
 kwin-mcp is now a native program. The package installs `agent-kwin`, a Rust binary that is an MCP server, a REPL and a command-line tool, and that needs no Python bindings, compilers or helper programs. Clients that run `uvx kwin-mcp` or `kwin-mcp` need no configuration change.
 

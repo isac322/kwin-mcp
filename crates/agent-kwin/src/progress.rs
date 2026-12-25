@@ -64,6 +64,11 @@ pub async fn cancelled() {
     }
 }
 
+/// Whether the client gave up the call that runs on this thread.
+pub fn is_cancelled() -> bool {
+    CANCEL.with_borrow(|token| token.as_ref().is_some_and(CancellationToken::is_cancelled))
+}
+
 /// Emit progress. A `progress` that does not exceed the previous one starts a new phase,
 /// offset by the last emitted value, because MCP requires progress to increase.
 pub fn report(progress: f64, total: Option<f64>, message: Option<&str>) {

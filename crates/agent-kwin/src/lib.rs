@@ -15,6 +15,7 @@ pub mod input;
 pub mod keymap;
 pub mod kwin;
 pub mod layout;
+pub mod lockfile;
 pub mod mcp;
 pub mod models;
 pub mod mounts;

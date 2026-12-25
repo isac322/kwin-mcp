@@ -114,6 +114,7 @@ pub struct App {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionEnv {
     pub vars: BTreeMap<OsString, OsString>,
+    runtime_dir: PathBuf,
     wayland_socket: PathBuf,
 }
 
@@ -121,14 +122,19 @@ impl SessionEnv {
     pub fn new(vars: BTreeMap<OsString, OsString>) -> Self {
         let get = |name: &str| vars.get(OsStr::new(name)).cloned();
         let display = get("WAYLAND_DISPLAY").unwrap_or_default();
-        let wayland_socket = runtime_dir(get(RUNTIME_DIR_VARIABLE)).join(display);
-        Self { vars, wayland_socket }
+        let runtime_dir = runtime_dir(get(RUNTIME_DIR_VARIABLE));
+        let wayland_socket = runtime_dir.join(display);
+        Self { vars, runtime_dir, wayland_socket }
     }
 
     /// The session bus address, or `""` for the default bus.
     pub fn dbus_address(&self) -> &str {
         let address = self.vars.get(OsStr::new("DBUS_SESSION_BUS_ADDRESS"));
         address.and_then(|address| address.to_str()).unwrap_or_default()
+    }
+
+    pub fn runtime_dir(&self) -> &Path {
+        &self.runtime_dir
     }
 
     /// Absolute path of the compositor's socket.

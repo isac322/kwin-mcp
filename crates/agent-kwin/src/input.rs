@@ -1,5 +1,8 @@
 //! Mouse, keyboard and touch gestures over the EIS client, and the state of held controls.
 
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -14,6 +17,7 @@ use crate::keymap::{
     text_needs_layout, text_strokes, us_stroke,
 };
 use crate::layout::Layout;
+use crate::lockfile::{ExclusiveLock, POLL_INTERVAL};
 use crate::models::{HeldInput, MouseButtonName, RouteKind, TypeRoute};
 use crate::process::check_sleep;
 use crate::progress;
@@ -55,6 +59,10 @@ const CLIPBOARD_READY_TIMEOUT: Duration = READY_BUDGET.saturating_add(Duration::
 const CLIPBOARD_ARM_TIMEOUT: Duration = Duration::from_secs(2);
 const CLIPBOARD_RESTORE_GRACE: Duration = Duration::from_millis(200);
 const CLIPBOARD_TRANSFER_TIMEOUT: Duration = Duration::from_secs(4);
+/// How long a paste waits for those of other clients. The slowest one takes 21 s by the bounds
+/// above and that of the restore. Waiting and then pasting that slowly still ends within 60 s,
+/// after which common MCP clients give up a call.
+const CLIPBOARD_TURN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Set once the process is exiting: every long wait inside a gesture then stops at once, and the
 /// gesture's own cleanup releases what it pressed, so the exit path can stop the session.
@@ -865,6 +873,8 @@ impl InputBackend {
         if clipboard::virtual_keyboard_type(env, text)? {
             return Ok(Some(TypeRoute { kind: RouteKind::Wtype, chord: None }));
         }
+        // Before the focus is looked at, which can change during the wait.
+        let _turn = clipboard_turn(env)?;
         let Some(chord) = paste_chord(focused_class().as_deref()) else { return Ok(None) };
         let chord = self.reachable_paste_chord(chord)?;
         before_paste(self, chord)?;
@@ -1042,6 +1052,43 @@ impl InputBackend {
             }
         }
         outcome
+    }
+}
+
+/// Wait until no other process pastes into the compositor of `env`, and keep them waiting.
+///
+/// A paste that overlaps another one takes the other's read of the clipboard for the app's.
+/// Returns `None` when there can be no lock file; the paste then goes on without.
+fn clipboard_turn(env: &SessionEnv) -> Result<Option<ExclusiveLock>> {
+    // The socket's inode names the compositor however the client spelled its display.
+    let Ok(socket) = fs::metadata(env.wayland_socket()) else { return Ok(None) };
+    let name = format!("agent-kwin-paste-{:x}-{:x}", socket.dev(), socket.ino());
+    let lock = |suffix| env.runtime_dir().join(format!("{name}{suffix}.lock"));
+    let deadline = Instant::now() + CLIPBOARD_TURN_TIMEOUT;
+    // Held only while waiting, so that a client that pastes without a pause cannot get its next
+    // turn before the one that waits.
+    let _next = wait_for_lock(&lock("-next"), deadline)?;
+    wait_for_lock(&lock(""), deadline)
+}
+
+fn wait_for_lock(path: &Path, deadline: Instant) -> Result<Option<ExclusiveLock>> {
+    loop {
+        match ExclusiveLock::try_new(path.to_owned()) {
+            Ok(None) => {}
+            Ok(lock) => return Ok(lock),
+            Err(_) => return Ok(None),
+        }
+        if progress::is_cancelled() {
+            return Err(Error::Aborted("Request cancelled".to_owned()));
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::Runtime(format!(
+                "Another client has been pasting text into this desktop for {} s; nothing was \
+                 typed.\nTry again when it is done.",
+                CLIPBOARD_TURN_TIMEOUT.as_secs()
+            )));
+        }
+        wait(POLL_INTERVAL)?;
     }
 }
 

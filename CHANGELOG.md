@@ -133,6 +133,7 @@ These changes are intentional. Each one keeps the capability; only the call shap
 - When the server ends while `keyboard_type` types, it stops between two keys and releases them. The old server typed on and could leave Shift down or crash KWin. (#195)
 - The hint for a removed argument names only arguments that the tool has. (#180)
 - `session_stop` removes the `kwin-xwayland-eis-socket.PID` files that a crashed or killed KWin leaves in `XDG_RUNTIME_DIR`.
+- Clients that use `keyboard_type(method="unicode")` on one desktop at the same time take turns. They pasted each other's texts or lost their own while reporting success, and the old clipboard did not come back. A call that waits for 30 s fails and types nothing. (#206)
 - `app_log` reads only the end of the log for `last_n_lines`. With `last_n_lines=0`, a log over 10 MB is cut to its end, and the text says how many bytes are left out. It used to read all of it, and a large log could use up the memory. (#203)
 
 ### Security

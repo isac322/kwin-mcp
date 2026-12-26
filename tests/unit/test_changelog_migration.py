@@ -191,10 +191,9 @@ def _table_rows(body: str) -> list[list[str]]:
 
 
 def _release_entry() -> tuple[str, str]:
-    """The heading and body of the first released version in CHANGELOG.md."""
-    versions = list(_sections(CHANGELOG.read_text(encoding="utf-8"), 2).items())
-    assert versions[0][0] == "[Unreleased]", "the CHANGELOG must start with [Unreleased]"
-    return versions[1]
+    """The heading and body of the 1.0.0 entry in CHANGELOG.md."""
+    versions = _sections(CHANGELOG.read_text(encoding="utf-8"), 2)
+    return next(entry for entry in versions.items() if entry[0].startswith("[1.0.0] - "))
 
 
 def _entry_subsections() -> dict[str, str]:
@@ -209,12 +208,7 @@ def _old_name(cell: str) -> str:
 
 @pytest.mark.qa("QA-PKG-004")
 def test_changelog_1_0_0_migration_table() -> None:
-    heading, body = _release_entry()
-    version = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
-        "version"
-    ]
-    assert re.fullmatch(rf"\[{re.escape(version)}\] - \d{{4}}-\d{{2}}-\d{{2}}", heading), heading
-    assert version == "1.0.0"
+    _, body = _release_entry()
     categories = _sections(body, 3)
     assert {"Added", "Changed", "Removed"} <= categories.keys()
     assert set(categories) <= {"Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"}
@@ -278,15 +272,24 @@ def test_changelog_1_0_0_migration_table() -> None:
     for anchor in re.findall(r"\]\(#([^)]+)\)", body):
         assert anchor in anchors, anchor
     text = CHANGELOG.read_text(encoding="utf-8")
-    assert "[Unreleased]: https://github.com/isac322/kwin-mcp/compare/v1.0.0...HEAD" in text
+    assert "[Unreleased]: https://github.com/isac322/kwin-mcp/compare/v1.0.1...HEAD" in text
+    assert "[1.0.1]: https://github.com/isac322/kwin-mcp/compare/v1.0.0...v1.0.1" in text
     assert "[1.0.0]: https://github.com/isac322/kwin-mcp/compare/v0.12.0...v1.0.0" in text
     assert "[0.12.0]: https://github.com/isac322/kwin-mcp/compare/v0.11.0...v0.12.0" in text
 
 
+def test_newest_entry_is_the_package_version() -> None:
+    project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    newest = list(_sections(CHANGELOG.read_text(encoding="utf-8"), 2))[1]
+    version = re.escape(project["version"])
+    assert re.fullmatch(rf"\[{version}\] - \d{{4}}-\d{{2}}-\d{{2}}", newest), newest
+
+
 def test_changelog_preserves_0_12_release_and_matching_migration() -> None:
     versions = _sections(CHANGELOG.read_text(encoding="utf-8"), 2)
-    assert list(versions)[:4] == [
+    assert list(versions)[:5] == [
         "[Unreleased]",
+        "[1.0.1] - 2026-12-26",
         "[1.0.0] - 2026-12-26",
         "[0.12.0] - 2026-10-15",
         "[0.11.0] - 2026-10-12",

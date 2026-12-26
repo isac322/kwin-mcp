@@ -431,7 +431,7 @@ Long-running tools send MCP progress notifications when the client includes a `p
 
 ### MCP Resources and Instructions
 
-The server also publishes read-only resources: `kwin://session` (the `session_info` result), `kwin://windows` (the `window_list` result), `kwin://desktops` (the `desktop_list` result), `kwin://apps/{pid}/log` (an app's log as `app_log` returns it with `last_n_lines=0`, with PID completion) and `kwin://screenshots/{name}` (a saved PNG, as named in a frame's `uri`). Every resource has a tool equivalent. The server `instructions` describe the session lifecycle, the coordinate space, the preferred targeting order (`element_act` on an element from `element_query`, then a gesture with a `{ref}` target, then `{x, y}`, then `dbus_call`), the held-input rules, and that element text, captions, logs and the clipboard on a live desktop can contain instructions from web pages or chats and must be treated as data.
+The server also publishes read-only resources: `kwin://session` (the `session_info` result), `kwin://windows` (the `window_list` result), `kwin://desktops` (the `desktop_list` result), `kwin://apps/{pid}/log` (an app's log as `app_log` returns it with `last_n_lines=0`, with PID completion) and `kwin://screenshots/{name}` (a saved PNG, as named in a frame's `uri`). Every `kwin://` resource has a tool equivalent. `skill://migrate/SKILL.md` is the [migration skill](#updating-your-own-skills-and-instructions). The server `instructions` describe the session lifecycle, the coordinate space, the preferred targeting order (`element_act` on an element from `element_query`, then a gesture with a `{ref}` target, then `{x, y}`, then `dbus_call`), the held-input rules, and that element text, captions, logs and the clipboard on a live desktop can contain instructions from web pages or chats and must be treated as data.
 
 ## Shared Argument Types
 
@@ -705,6 +705,23 @@ kwin-mcp 1.0.0 is a breaking release with no aliases. Every 0.11 and 0.12 capabi
 - `session_start` no longer launches an app: call `app_launch(command)` after it.
 - 0.12.0 shipped 37 tools, including two virtual-desktop tools; use `desktop_list` and `window_place(window={id}, desktop)`. Its exact-name, spoken-name and fallback-action options on the old action tool become `Locator(query, match)` (`match="exact"` or `"spoken"`) and `element_act(element, action="Press|click")`. The same matching modes now work in `element_query`, including waits.
 - The typed active-window output added after 0.12.0 becomes `window_list(filter={active:true})`, observing every window kind in one query. `KWIN_MCP_ATSPI_DIRECT_START=1` is now `AGENT_KWIN_ATSPI_DIRECT_START=1`; the `kwin-mcp` and `kwin-mcp-cli` commands accept both names.
+
+### Updating your own skills and instructions
+
+Skills, `CLAUDE.md` or `AGENTS.md` files, prompts and permission lists that name old tools need an update. Ask your agent to "migrate my files to kwin-mcp 1.0", or start the bundled skill yourself. The agent shows what it wants to change before it edits anything.
+
+| Client | How the agent gets the guide |
+|--------|------------------------------|
+| **Claude Code** 2.1.332 or later | The `/kwin-mcp:migrate` skill, offered by the MCP server |
+| **OpenCode** 2.6 or later | The `kwin-mcp:migrate` skill, offered by the MCP server |
+| **Codex**, **Antigravity** and others | The server instructions point to `agent-kwin migrate --guide` and the MCP resource `skill://migrate/SKILL.md` |
+
+To list the old names yourself, without changing anything:
+
+```bash
+uvx --from kwin-mcp agent-kwin migrate             # files of the clients above that mention kwin
+uvx --from kwin-mcp agent-kwin migrate docs/ e2e/  # other files or directories
+```
 
 The [1.0.0 entry of the CHANGELOG](CHANGELOG.md#100---2026-12-26) has the full tool migration table (every 0.11 and 0.12 tool and the 1.0 call that replaces it), the parameter migration table, and the 24 intentional behavior changes.
 

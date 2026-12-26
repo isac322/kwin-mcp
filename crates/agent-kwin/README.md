@@ -179,6 +179,16 @@ On a live desktop `window close` asks on the terminal first. `--yes` answers in 
 
 KWin restricts its ScreenShot2 interface on a live desktop to authorized executables; otherwise agent-kwin falls back to Spectacle. See the `screen_capture` entry in the kwin-mcp [Limitations](../../README.md#limitations). The executable to authorize is `agent-kwin` itself.
 
+### Finding Names of kwin-mcp 0.12
+
+`agent-kwin migrate` searches your skills, instruction files and settings for tool names and arguments of kwin-mcp 0.12, and prints each with its line and replacement. It needs no session and changes no file.
+
+```bash
+agent-kwin migrate          # Claude Code, Codex, Antigravity and OpenCode files that mention kwin
+agent-kwin migrate docs/    # every text file in other places
+agent-kwin migrate --guide  # the guide with every old tool and argument, for you or your agent
+```
+
 ### Output and Exit Codes
 
 A result is printed to stdout as readable text. `--json` prints the structured result instead, with the same fields as the MCP tool's `structuredContent`. Errors go to stderr.

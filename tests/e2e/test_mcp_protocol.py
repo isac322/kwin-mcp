@@ -240,7 +240,7 @@ async def test_initialize_reports_kwin_mcp_server_name_and_package_version() -> 
         server_info = client.initialize_result.server_info
 
     assert server_info.name == "agent-kwin"
-    assert server_info.version == "1.0.0"
+    assert server_info.version == "1.0.1"
 
 
 @pytest.mark.qa("QA-SURF-007")

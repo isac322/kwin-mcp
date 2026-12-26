@@ -202,8 +202,8 @@ async def test_meta_and_server_info() -> None:
             assert SIZE_HINT_KEY not in meta, (tool.name, meta)
 
     assert server_info.name == "agent-kwin"
-    assert server_info.version == "1.0.0"
-    assert server_info.version == "1.0.0"
+    assert server_info.version == "1.0.1"
+    assert server_info.version == "1.0.1"
     assert server_info.icons is not None
     assert len(server_info.icons) == 1
     assert all(not tool.icons for tool in tools)

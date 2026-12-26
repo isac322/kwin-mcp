@@ -22,11 +22,12 @@ use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ClientRequest, CompleteRequestParams,
     CompleteResult, CompletionInfo, ContentBlock, ElicitRequest, ElicitRequestParams, ElicitResult,
     ElicitationAction, ElicitationSchema, ErrorCode, GetPromptRequestParams, GetPromptResponse,
-    Icon, Implementation, InputRequest, InputRequiredResult, InputResponses, JsonObject,
-    JsonRpcMessage, ListResourceTemplatesResult, ListResourcesResult, ListToolsResult,
-    PaginatedRequestParams, ProgressNotificationParam, ProtocolVersion, ReadResourceRequestParams,
-    ReadResourceResponse, ReadResourceResult, Reference, Resource, ResourceContents,
-    ResourceTemplate, ServerCapabilities, ServerConfig, SubscriptionFilter, Tool,
+    GetSkillRequestParams, GetSkillResult, Icon, Implementation, InputRequest, InputRequiredResult,
+    InputResponses, JsonObject, JsonRpcMessage, ListResourceTemplatesResult, ListResourcesResult,
+    ListSkillsResult, ListToolsResult, PaginatedRequestParams, ProgressNotificationParam,
+    ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult,
+    Reference, Resource, ResourceContents, ResourceTemplate, ServerCapabilities, ServerConfig,
+    SubscriptionFilter, Tool,
 };
 use rmcp::service::{
     QuitReason, RequestContext, RxJsonRpcMessage, ServerInitializeError, SubscriptionContext,
@@ -44,6 +45,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::engine::{CloseTarget, Engine, NO_SESSION_TEXT};
 use crate::error::{Error, Result};
 use crate::input::abort_waits;
+use crate::migrate;
 use crate::models::{CloseConsent, ToolResult, WindowSelector};
 use crate::process::registry;
 use crate::progress::{self, ReportFn};
@@ -192,6 +194,9 @@ const INSTRUCTIONS: &str = "\
 agent-kwin drives KDE Plasma 6 on Wayland: an isolated virtual KWin session \
 (session_start) or the live desktop (session_connect). One session at a time: start or \
 connect, launch apps with app_launch, work, then call session_stop.
+A skill, note or permission list that names tools this server does not have was written for \
+kwin-mcp 0.12: translate it with the resource skill://migrate/SKILL.md (or the output of \
+agent-kwin migrate --guide), and offer the user to update the file.
 Coordinates: every point, rect and window frame, in and out, is in global logical px. \
 Physical pixels appear only inside a Frame (width, height, mapping).
 Prefer, in order: element_act on an element from element_query; a gesture with \
@@ -276,6 +281,7 @@ fn server_config(flags: &ServerFlags) -> ServerConfig {
         .enable_completions()
         .enable_prompts()
         .enable_resources()
+        .enable_skills()
         .enable_tools()
         .build();
     let instructions = if flags.default_live_session {
@@ -821,6 +827,9 @@ impl Server {
             text,
             meta: None,
         };
+        if uri == migrate::SKILL_URI {
+            return Ok(text("text/markdown", migrate::GUIDE.to_owned()));
+        }
         let twin = match uri {
             "kwin://session" => Some("session_info"),
             "kwin://windows" => Some("window_list"),
@@ -940,6 +949,7 @@ impl ServerHandler for Server {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
+        let skill = migrate::skill();
         let resource = |name: &str, description: &str| {
             Resource::new(format!("kwin://{name}"), name)
                 .with_description(description)
@@ -949,7 +959,29 @@ impl ServerHandler for Server {
             resource("session", "The session_info result."),
             resource("windows", "The window_list result for every window."),
             resource("desktops", "The desktop_list result."),
+            Resource::new(skill.uri, "migrate")
+                .with_description(skill.frontmatter.description)
+                .with_mime_type("text/markdown"),
         ]))
+    }
+
+    async fn list_skills(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListSkillsResult, ErrorData> {
+        Ok(ListSkillsResult::with_all_items(vec![migrate::skill()]))
+    }
+
+    async fn get_skill(
+        &self,
+        request: GetSkillRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<GetSkillResult, ErrorData> {
+        if request.uri != migrate::SKILL_URI {
+            return Err(ErrorData::invalid_params(format!("Unknown skill: {}", request.uri), None));
+        }
+        Ok(GetSkillResult::new(migrate::skill()))
     }
 
     async fn list_resource_templates(

@@ -696,41 +696,44 @@ fn either(choices: &[Value]) -> String {
 
 // -- Removed tools and unknown arguments ---------------------------------------------------
 
+/// The tool names 1.0 removed, each with the call that replaces it.
+pub const REMOVED_TOOLS: &[(&str, &str)] = &[
+    ("screenshot", "screen_capture(region, max_edge, include_cursor)"),
+    ("accessibility_tree", "element_query(locator={app, role}, max_depth)"),
+    ("find_ui_elements", "element_query(locator={query, app, states})"),
+    (
+        "wait_for_element",
+        "element_query(locator={query, app, states}, wait={timeout_ms, poll_interval_ms})",
+    ),
+    ("list_windows", "element_query(max_depth=1)"),
+    ("invoke_ui_action", "element_act(element={strict:{query, app}}, action)"),
+    ("mouse_click", "pointer_click(target={x,y}, ...)"),
+    ("mouse_move", "pointer_move(target={x,y})"),
+    ("mouse_scroll", "pointer_scroll(target={x,y}, delta, axis, unit, steps)"),
+    ("mouse_drag", "pointer_drag(from={x,y}, to={x,y}, ...)"),
+    ("mouse_button_down", "pointer_hold(phase='press', button, target={x,y})"),
+    ("mouse_button_up", "pointer_hold(phase='release', button, target={x,y})"),
+    ("keyboard_type_unicode", "keyboard_type(text, method='unicode')"),
+    ("keyboard_key", "keyboard_press(keys)"),
+    ("keyboard_key_down", "keyboard_hold(phase='press', keys)"),
+    ("keyboard_key_up", "keyboard_hold(phase='release', keys)"),
+    ("touch_multi_swipe", "touch_swipe(from={x,y}, to={x,y}, fingers=3)"),
+    ("clipboard_get", "clipboard_read()"),
+    ("clipboard_set", "clipboard_write(text)"),
+    ("launch_app", "app_launch(command, env)"),
+    ("read_app_log", "app_log(pid, last_n_lines)"),
+    ("focus_window", "window_focus(window={id} or {app_id, caption})"),
+    ("window_geometry", "window_list(filter={app_id} or {id})"),
+    ("active_window", "window_list(filter={active:true})"),
+    ("window_set_geometry", "window_place(window={id}, frame={x, y, width, height})"),
+    ("window_set_desktop", "window_place(window={id}, desktop)"),
+    ("virtual_desktops", "desktop_list()"),
+    ("wayland_info", "wayland_list(filter)"),
+];
+
 /// The error text for a tool name 1.0 removed, or `None` for any other name.
 pub fn removed_tool_text(name: &str) -> Option<String> {
-    let replacement = match name {
-        "screenshot" => "screen_capture(region, max_edge, include_cursor)",
-        "accessibility_tree" => "element_query(locator={app, role}, max_depth)",
-        "find_ui_elements" => "element_query(locator={query, app, states})",
-        "wait_for_element" => {
-            "element_query(locator={query, app, states}, wait={timeout_ms, poll_interval_ms})"
-        }
-        "list_windows" => "element_query(max_depth=1)",
-        "invoke_ui_action" => "element_act(element={strict:{query, app}}, action)",
-        "mouse_click" => "pointer_click(target={x,y}, ...)",
-        "mouse_move" => "pointer_move(target={x,y})",
-        "mouse_scroll" => "pointer_scroll(target={x,y}, delta, axis, unit, steps)",
-        "mouse_drag" => "pointer_drag(from={x,y}, to={x,y}, ...)",
-        "mouse_button_down" => "pointer_hold(phase='press', button, target={x,y})",
-        "mouse_button_up" => "pointer_hold(phase='release', button, target={x,y})",
-        "keyboard_type_unicode" => "keyboard_type(text, method='unicode')",
-        "keyboard_key" => "keyboard_press(keys)",
-        "keyboard_key_down" => "keyboard_hold(phase='press', keys)",
-        "keyboard_key_up" => "keyboard_hold(phase='release', keys)",
-        "touch_multi_swipe" => "touch_swipe(from={x,y}, to={x,y}, fingers=3)",
-        "clipboard_get" => "clipboard_read()",
-        "clipboard_set" => "clipboard_write(text)",
-        "launch_app" => "app_launch(command, env)",
-        "read_app_log" => "app_log(pid, last_n_lines)",
-        "focus_window" => "window_focus(window={id} or {app_id, caption})",
-        "window_geometry" => "window_list(filter={app_id} or {id})",
-        "active_window" => "window_list(filter={active:true})",
-        "window_set_geometry" => "window_place(window={id}, frame={x, y, width, height})",
-        "window_set_desktop" => "window_place(window={id}, desktop)",
-        "virtual_desktops" => "desktop_list()",
-        "wayland_info" => "wayland_list(filter)",
-        _ => return None,
-    };
+    let (_, replacement) = REMOVED_TOOLS.iter().find(|(removed, _)| *removed == name)?;
     Some(format!("Unknown tool: {name}. Removed in kwin-mcp 1.0; use {replacement}."))
 }
 
@@ -758,7 +761,7 @@ const FROM_TO: &[&str] = &["pointer_drag", "touch_swipe"];
 
 /// Arguments the previous tool surface accepted: the tools that have the replacement, the old
 /// names, and the remedy.
-const REMOVED_ARGUMENTS: &[(&[&str], &[&str], &str)] = &[
+pub const REMOVED_ARGUMENTS: &[(&[&str], &[&str], &str)] = &[
     (&["session_start"], &["app_command"], "Call app_launch(command) after session_start instead."),
     (&["session_start"], &["env"], "Pass env to app_launch(command, env) instead."),
     (

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-26
+
+Help for skills, instruction files and permission lists that still name the tools of 0.12.
+
+### Added
+
+- `agent-kwin migrate` finds tool names and arguments of 0.12 in the skills, instruction files and settings of Claude Code, Codex, Antigravity and OpenCode, in the current directory and in the home directory, and prints what replaces them. It changes no file. `agent-kwin migrate PATH...` searches other places, `--json` prints structured results, and `--guide` prints the migration guide. Without an installation: `uvx --from kwin-mcp agent-kwin migrate`.
+- The MCP server offers the `migrate` skill with the MCP Skills extension: clients that support it, such as Claude Code 2.1.332 and OpenCode 2.6, show it as `kwin-mcp:migrate`. It has the tool and argument tables and tells the agent to ask before it changes your files. Other clients can read it as the resource `skill://migrate/SKILL.md`.
+- The server `instructions` tell the agent to translate old tool names with that guide and to offer the update of the file.
+
 ## [1.0.0] - 2026-12-26
 
 kwin-mcp is now a native program. The package installs `agent-kwin`, a Rust binary that is an MCP server, a REPL and a command-line tool, and that needs no Python bindings, compilers or helper programs. Clients that run `uvx kwin-mcp` or `kwin-mcp` need no configuration change.
@@ -571,7 +581,8 @@ Every 0.11 or 0.12 parameter that was removed or renamed. Parameters not listed 
 - Keyboard input: text typing and key combinations via KWin EIS
 - FastMCP-based MCP server with stdio transport
 
-[Unreleased]: https://github.com/isac322/kwin-mcp/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/isac322/kwin-mcp/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/isac322/kwin-mcp/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/isac322/kwin-mcp/compare/v0.12.0...v1.0.0
 [0.12.0]: https://github.com/isac322/kwin-mcp/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/isac322/kwin-mcp/compare/v0.10.0...v0.11.0

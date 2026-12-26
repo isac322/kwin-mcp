@@ -17,6 +17,7 @@ pub mod kwin;
 pub mod layout;
 pub mod lockfile;
 pub mod mcp;
+pub mod migrate;
 pub mod models;
 pub mod mounts;
 pub mod process;

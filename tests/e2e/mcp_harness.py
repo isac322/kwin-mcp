@@ -82,6 +82,7 @@ import json
 import os
 import subprocess
 import tempfile
+import tomllib
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
@@ -148,6 +149,9 @@ LEGACY_PROTOCOL_VERSION = "2025-11-25"
 MODERN_PROTOCOL_VERSION = "2026-07-28"
 ERAS: tuple[str, str] = (LEGACY_PROTOCOL_VERSION, MODERN_PROTOCOL_VERSION)
 
+PACKAGE_VERSION: str = tomllib.loads(
+    (Path(__file__).parents[2] / "pyproject.toml").read_text(encoding="utf-8")
+)["project"]["version"]
 MODELS: dict[str, type[BaseModel]] = {
     "session_start": models.SessionInfo,
     "session_connect": models.SessionInfo,

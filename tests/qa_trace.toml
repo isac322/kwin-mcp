@@ -2350,7 +2350,7 @@ extra_tests = ["tests/e2e/test_installed_package.py::test_wheel_contents"]
 slow = false
 
 [items."QA-PKG-002"]
-title = "Entry points installed and callable; version 1.0.1 everywhere"
+title = "Entry points installed and callable; one version everywhere"
 priority = "P0"
 auto = "e2e"
 check = "pytest"

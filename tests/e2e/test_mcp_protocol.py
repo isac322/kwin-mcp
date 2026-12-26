@@ -14,6 +14,7 @@ from mcp_harness import (
     ERAS,
     LEGACY_PROTOCOL_VERSION,
     MAX_LINE_BYTES,
+    PACKAGE_VERSION,
     TOOL_NAMES,
     McpTestClient,
     ModernMcpTestClient,
@@ -240,7 +241,7 @@ async def test_initialize_reports_kwin_mcp_server_name_and_package_version() -> 
         server_info = client.initialize_result.server_info
 
     assert server_info.name == "agent-kwin"
-    assert server_info.version == "1.0.1"
+    assert server_info.version == PACKAGE_VERSION
 
 
 @pytest.mark.qa("QA-SURF-007")

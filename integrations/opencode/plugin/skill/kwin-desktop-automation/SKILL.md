@@ -1,11 +1,11 @@
 ---
 name: kwin-desktop-automation
-description: Use when the user asks to launch, click, type, screenshot, or otherwise drive a Linux KDE Plasma / Wayland desktop app through the kwin-mcp MCP server. Trigger when kwin-mcp tools are available and the task involves desktop GUI automation, end-to-end GUI testing, kiosk / embedded device control, or live KDE Plasma session interaction. Teaches session-mode selection (virtual vs live), the observe-act-verify loop, element refs and element_act vs screen capture tradeoffs, ASCII vs Unicode typing, held input, and platform pitfalls (global logical coordinates, QMenu invisibility, EIS edge limits, clipboard opt-in).
+description: Use when the user asks to launch, click, type, screenshot, or otherwise drive a Linux KDE Plasma / Wayland desktop app through the agent-kwin MCP server (also registered as kwin-mcp). Trigger when its tools are available and the task involves desktop GUI automation, end-to-end GUI testing, kiosk / embedded device control, or live KDE Plasma session interaction. Teaches session-mode selection (virtual vs live), the observe-act-verify loop, element refs and element_act vs screen capture tradeoffs, ASCII vs Unicode typing, held input, and platform pitfalls (global logical coordinates, QMenu invisibility, EIS edge limits, clipboard opt-in).
 ---
 
 # kwin-desktop-automation
 
-Drive Linux KDE Plasma 6 Wayland desktops through the `kwin-mcp` MCP server. The MCP server provides 29 capabilities; this skill provides the operational discipline to use them efficiently, in the right order, and without falling into platform-specific traps.
+Drive Linux KDE Plasma 6 Wayland desktops through the `agent-kwin` MCP server, which may be registered under its former name `kwin-mcp`. The MCP server provides 29 capabilities; this skill provides the operational discipline to use them efficiently, in the right order, and without falling into platform-specific traps.
 
 ## When to apply
 
@@ -16,7 +16,7 @@ Activate this skill whenever the user wants to:
 - Drive a live KDE Plasma session (their actual desktop) or a KWin instance inside a container.
 - Inspect or operate a kiosk / embedded Linux device exposing AT-SPI2.
 
-If no kwin-mcp tools are available, this skill does not apply.
+If no agent-kwin or kwin-mcp tools are available, this skill does not apply.
 
 ## Conventions across all 29 tools
 
@@ -38,7 +38,7 @@ Useful arguments:
 **Live — `session_connect`**
 Attaches to an already-running KWin: the user's real desktop, or a KWin running inside a container / kiosk / embedded device. Use when the user says "my", "current", "this window", "what I'm looking at", "container", "kiosk", or "live". Defaults to `$DBUS_SESSION_BUS_ADDRESS` and `$WAYLAND_DISPLAY`; clipboard is always enabled. `session_stop` only disconnects — it never kills the live KWin or its apps, only apps you launched with `app_launch`.
 
-If the kwin-mcp server was launched with `--default-live-session`, the descriptions of `session_start` and `session_connect` say so: in that mode `session_connect` is the default and `session_start` is only for an explicitly requested isolated session.
+If the server was launched with `--default-live-session`, the descriptions of `session_start` and `session_connect` say so: in that mode `session_connect` is the default and `session_start` is only for an explicitly requested isolated session.
 
 `session_info` reports the current session (or none), its backends, the apps you launched (with PIDs for `app_log`) and any held input.
 
@@ -61,12 +61,12 @@ Use exact, case-sensitive AT-SPI state nicks such as `visible`, `showing`, and `
 
 Pick the cheapest tool that answers the question. Do not start with `screen_capture` if `element_query(locator={"query": "Save"})` would suffice.
 
-`screen_capture` and `capture` frames name the saved PNG path. If the kwin-mcp server runs with `--screenshot-images`, the result also includes each captured image directly, after the text, so you can look at it without opening the file. Otherwise, read the PNG at the reported path. Each attached image costs context, so request only the frames you need.
+`screen_capture` and `capture` frames name the saved PNG path. If the server runs with `--screenshot-images`, the result also includes each captured image directly, after the text, so you can look at it without opening the file. Otherwise, read the PNG at the reported path. Each attached image costs context, so request only the frames you need.
 
 **Action tools, preferred first:**
 
 - `element_act(element={"ref": "e1.12"}, action="Press")` when the element exposes the intended AT-SPI action. It works semantically without pointer coordinates, so it still works when the control is obscured or another window is foreground. Without a ref, use `element={"strict": {"app": "kate", "query": "Save"}}`: it runs only when exactly one element exposes that action; zero or several candidates is an error that lists the actions the matches expose, and an unreadable part of the tree fails closed. A result saying the application did not confirm means the action may have run; check the UI before retrying. kwin-mcp never retries actions automatically.
-- For cross-toolkit action names, `element_act(element={"strict": {"app": "kate", "query": "Save", "match": "exact"}}, action="Press|click")` supplies `"|"`-separated ordered fallbacks (`action: "Press|click"` in JSON). kwin-mcp prefers `Press`, then `click`, counts each matching element only once, and reports the action actually dispatched. Two distinct matching elements remain ambiguous even if they expose different actions. Fallback selection does not retry a dispatched action.
+- For cross-toolkit action names, `element_act(element={"strict": {"app": "kate", "query": "Save", "match": "exact"}}, action="Press|click")` supplies `"|"`-separated ordered fallbacks (`action: "Press|click"` in JSON). The server prefers `Press`, then `click`, counts each matching element only once, and reports the action actually dispatched. Two distinct matching elements remain ambiguous even if they expose different actions. Fallback selection does not retry a dispatched action.
 - A gesture on a ref: `pointer_click(target={"ref": "e1.12"})`. The pointer goes to the centre of the element's live rectangle (add `dx`/`dy` to offset). A stale ref is an error: re-run `element_query`. An element reported as `@ unavailable (reason)` has no trustworthy position, and a ref target on it is an error — do not click a guessed position.
 - A gesture on coordinates: `pointer_click(target={"x": 400, "y": 300})`. Element rectangles are already global logical coordinates; `count=2` double-clicks; `modifiers="ctrl"` holds keys for the click only.
 - `dbus_call` only as a last resort.

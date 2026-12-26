@@ -10,7 +10,7 @@ agent-kwin launches, observes and controls Wayland applications, either in an is
 | `agent-kwin <group> <verb>` | One-shot shell commands, such as `agent-kwin pointer click 100,200`, that share a session |
 | `agent-kwin repl` | Prompt or pipe that runs many tools in one process |
 
-The PyPI package [kwin-mcp](https://pypi.org/project/kwin-mcp/) installs it, together with the commands `kwin-mcp` (`agent-kwin mcp`) and `kwin-mcp-cli` (`agent-kwin repl`). The [kwin-mcp README](../../README.md#available-tools) documents every tool.
+The PyPI package [agent-kwin](https://pypi.org/project/agent-kwin/) installs it. The package under the former name, [kwin-mcp](https://pypi.org/project/kwin-mcp/), adds the commands `kwin-mcp` (`agent-kwin mcp`) and `kwin-mcp-cli` (`agent-kwin repl`). The [main README](../../README.md#available-tools) documents every tool.
 
 ## Table of Contents
 
@@ -73,16 +73,16 @@ sudo zypper install spectacle  # optional
 ## Installation
 
 ```bash
-uv tool install kwin-mcp
+uv tool install agent-kwin
 ```
 
-`pip install kwin-mcp` works too. The wheels are for x86_64 and aarch64 Linux with glibc 2.39 or later; elsewhere, uv and pip build the program from source.
+`pip install agent-kwin` works too. The wheels are for x86_64 and aarch64 Linux with glibc 2.39 or later; elsewhere, uv and pip build the program from source.
 
 To build it from a checkout, you need Rust 1.89 or later (use [rustup](https://rustup.rs/) if your distribution ships an older one) and a C linker such as the one in `gcc`:
 
 ```bash
-git clone https://github.com/isac322/kwin-mcp.git
-cd kwin-mcp
+git clone https://github.com/isac322/agent-kwin.git
+cd agent-kwin
 cargo install --path crates/agent-kwin
 ```
 
@@ -103,9 +103,9 @@ For Claude Code, add this to your project's `.mcp.json`. Other clients that take
 }
 ```
 
-If the client does not have the directory of `agent-kwin` on its `PATH`, use the absolute path as `command`. `uvx kwin-mcp` runs the same server without an installation.
+If the client does not have the directory of `agent-kwin` on its `PATH`, use the absolute path as `command`. `uvx agent-kwin mcp` runs the same server without an installation.
 
-Server flags go after `mcp`. The kwin-mcp README describes them in its [Server Flags](../../README.md#server-flags) section:
+Server flags go after `mcp`. The main README describes them in its [Server Flags](../../README.md#server-flags) section:
 
 | Flag | Effect |
 |------|--------|
@@ -177,7 +177,7 @@ agent-kwin session stop
 
 On a live desktop `window close` asks on the terminal first. `--yes` answers in advance. Without a terminal and without `--yes`, the window stays open and the result says why.
 
-KWin restricts its ScreenShot2 interface on a live desktop to authorized executables; otherwise agent-kwin falls back to Spectacle. See the `screen_capture` entry in the kwin-mcp [Limitations](../../README.md#limitations). The executable to authorize is `agent-kwin` itself.
+KWin restricts its ScreenShot2 interface on a live desktop to authorized executables; otherwise agent-kwin falls back to Spectacle. See the `screen_capture` entry in the main [Limitations](../../README.md#limitations). The executable to authorize is `agent-kwin` itself.
 
 ### Finding Names of kwin-mcp 0.12
 

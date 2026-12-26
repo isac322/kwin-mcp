@@ -4,9 +4,10 @@ Source of truth:
 - pyproject.toml [project].version → marketplace.json + plugin.json + package.json (3 manifests)
 - integrations/claude-code/skills/kwin-desktop-automation/SKILL.md
   → integrations/opencode/plugin/skill/.../SKILL.md (byte-identical mirror)
+- pyproject.toml → packaging/agent-kwin/pyproject.toml (the PyPI package agent-kwin)
 
 Run without args to write the synced state (idempotent). Run with --check to
-fail when any manifest version or bundled SKILL.md is out of sync (used by CI).
+fail when any of them is out of sync (used by CI).
 """
 
 import argparse
@@ -34,6 +35,19 @@ TARGETS: list[tuple[Path, list[FieldPath]]] = [
         REPO / "integrations" / "opencode" / "plugin" / "package.json",
         [("version",)],
     ),
+]
+
+# The PyPI package agent-kwin has the metadata of kwin-mcp, but only the program itself.
+AGENT_KWIN_PYPROJECT = REPO / "packaging" / "agent-kwin" / "pyproject.toml"
+AGENT_KWIN_CHANGES: list[tuple[str, str]] = [
+    ('name = "kwin-mcp"\n', 'name = "agent-kwin"\n'),
+    ("https://pypi.org/project/kwin-mcp/", "https://pypi.org/project/agent-kwin/"),
+    (
+        "# The wheel holds only the native programs agent-kwin, kwin-mcp and kwin-mcp-cli.\n",
+        "# The wheel holds only the native program agent-kwin.\n",
+    ),
+    ('manifest-path = "crates/', 'manifest-path = "../../crates/'),
+    ('features = ["kwin-mcp-package"]\n', ""),
 ]
 
 SKILL_SOURCE = (
@@ -121,6 +135,27 @@ def _sync_skill(*, check: bool) -> list[str]:
     return drift
 
 
+def _sync_agent_kwin_package(*, check: bool) -> list[str]:
+    text = PYPROJECT.read_text(encoding="utf-8")
+    text = text[: text.index("[dependency-groups]")].rstrip() + "\n"
+    for old, new in AGENT_KWIN_CHANGES:
+        if text.count(old) != 1:
+            return [f"pyproject.toml: expected {old!r} exactly once"]
+        text = text.replace(old, new)
+    text = (
+        "# Written by scripts/sync_plugin_version.py from the pyproject.toml in the root.\n" + text
+    )
+    target = AGENT_KWIN_PYPROJECT
+    rel = target.relative_to(REPO)
+    if target.exists() and target.read_text(encoding="utf-8") == text:
+        return []
+    if check:
+        return [f"{rel}: out of sync with pyproject.toml"]
+    target.write_text(text, encoding="utf-8")
+    print(f"updated {rel}")
+    return []
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -131,6 +166,7 @@ def main() -> int:
     args = parser.parse_args()
 
     drift = _sync_versions(check=args.check) + _sync_skill(check=args.check)
+    drift += _sync_agent_kwin_package(check=args.check)
     if drift:
         for line in drift:
             print(line, file=sys.stderr)

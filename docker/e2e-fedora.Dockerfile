@@ -122,7 +122,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     python3 -m venv --system-site-packages /opt/kwin-mcp-venv \
     && uv pip install \
         --python /opt/kwin-mcp-venv/bin/python \
-        /tmp/wheels/*.whl \
+        /tmp/wheels/kwin_mcp-*.whl \
     && uv pip install \
         --python /opt/kwin-mcp-venv/bin/python \
         --group /tmp/pyproject.toml:dev
@@ -132,7 +132,7 @@ ARG FEDORA_IMAGE
 
 LABEL org.opencontainers.image.title="kwin-mcp E2E (Fedora)" \
       org.opencontainers.image.description="Virtual KWin environment for kwin-mcp end-to-end tests on Fedora" \
-      org.opencontainers.image.source="https://github.com/isac322/kwin-mcp" \
+      org.opencontainers.image.source="https://github.com/isac322/agent-kwin" \
       org.opencontainers.image.base.name="fedora:44" \
       org.opencontainers.image.base.digest="sha256:43b29f65a41eb9c35e1cd5323e3bdf3b655c2357a9f4f1ff2f9c2798e5045d80"
 

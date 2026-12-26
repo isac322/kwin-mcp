@@ -272,10 +272,11 @@ def test_changelog_1_0_0_migration_table() -> None:
     for anchor in re.findall(r"\]\(#([^)]+)\)", body):
         assert anchor in anchors, anchor
     text = CHANGELOG.read_text(encoding="utf-8")
-    assert "[Unreleased]: https://github.com/isac322/kwin-mcp/compare/v1.0.1...HEAD" in text
-    assert "[1.0.1]: https://github.com/isac322/kwin-mcp/compare/v1.0.0...v1.0.1" in text
-    assert "[1.0.0]: https://github.com/isac322/kwin-mcp/compare/v0.12.0...v1.0.0" in text
-    assert "[0.12.0]: https://github.com/isac322/kwin-mcp/compare/v0.11.0...v0.12.0" in text
+    assert "[Unreleased]: https://github.com/isac322/agent-kwin/compare/v1.0.2...HEAD" in text
+    assert "[1.0.2]: https://github.com/isac322/agent-kwin/compare/v1.0.1...v1.0.2" in text
+    assert "[1.0.1]: https://github.com/isac322/agent-kwin/compare/v1.0.0...v1.0.1" in text
+    assert "[1.0.0]: https://github.com/isac322/agent-kwin/compare/v0.12.0...v1.0.0" in text
+    assert "[0.12.0]: https://github.com/isac322/agent-kwin/compare/v0.11.0...v0.12.0" in text
 
 
 def test_newest_entry_is_the_package_version() -> None:
@@ -287,8 +288,9 @@ def test_newest_entry_is_the_package_version() -> None:
 
 def test_changelog_preserves_0_12_release_and_matching_migration() -> None:
     versions = _sections(CHANGELOG.read_text(encoding="utf-8"), 2)
-    assert list(versions)[:5] == [
+    assert list(versions)[:6] == [
         "[Unreleased]",
+        "[1.0.2] - 2026-12-26",
         "[1.0.1] - 2026-12-26",
         "[1.0.0] - 2026-12-26",
         "[0.12.0] - 2026-10-15",

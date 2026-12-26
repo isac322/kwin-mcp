@@ -40,10 +40,14 @@ COPY --from=uv-bin /uv /usr/local/bin/uv
 WORKDIR /build
 COPY pyproject.toml README.md LICENSE THIRD-PARTY-LICENSES.txt ./
 COPY crates/agent-kwin/ ./crates/agent-kwin/
+COPY packaging/ ./packaging/
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/crates/agent-kwin/target \
-    uv tool run --managed-python maturin@1.17.0 build --release --locked --compatibility pypi --out /build/dist
+    for package in . packaging/agent-kwin; do \
+        (cd "$package" && uv tool run --managed-python maturin@1.17.0 build \
+            --release --locked --compatibility pypi --out /build/dist) || exit 1; \
+    done
 
 # CI builds this stage once per architecture and passes the result to every variant with
 # --build-context wheel=DIR, which replaces the stage.
@@ -143,7 +147,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     python3 -m venv --system-site-packages /opt/kwin-mcp-venv \
     && uv pip install \
         --python /opt/kwin-mcp-venv/bin/python \
-        /tmp/wheels/*.whl \
+        /tmp/wheels/kwin_mcp-*.whl \
     && uv export --project /tmp/lock --frozen --only-group dev --no-hashes \
         --output-file /tmp/dev-requirements.txt \
     && uv pip install \
@@ -155,7 +159,7 @@ ARG DEBIAN_SNAPSHOT
 
 LABEL org.opencontainers.image.title="kwin-mcp E2E" \
       org.opencontainers.image.description="Reproducible virtual KWin environment for kwin-mcp end-to-end tests" \
-      org.opencontainers.image.source="https://github.com/isac322/kwin-mcp" \
+      org.opencontainers.image.source="https://github.com/isac322/agent-kwin" \
       org.opencontainers.image.base.name="debian:trixie-slim" \
       org.opencontainers.image.base.digest="sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a" \
       io.github.isac322.kwin-mcp.debian-snapshot="${DEBIAN_SNAPSHOT}"

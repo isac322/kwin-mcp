@@ -1,8 +1,8 @@
-# Contributing to kwin-mcp
+# Contributing to agent-kwin
 
-Thank you for your interest in contributing to kwin-mcp, an MCP server and CLI for Linux desktop GUI automation on KDE Plasma 6 Wayland.
+Thank you for your interest in contributing to agent-kwin, an MCP server and CLI for Linux desktop GUI automation on KDE Plasma 6 Wayland.
 
-The product is `agent-kwin`, a Rust program in `crates/agent-kwin`. The PyPI package `kwin-mcp` ships its binary. Python is only used for the tests and the repository's scripts.
+The product is `agent-kwin`, a Rust program in `crates/agent-kwin`. The PyPI packages `agent-kwin` and `kwin-mcp` (the former name, with the commands `kwin-mcp` and `kwin-mcp-cli`) ship its binary. Python is only used for the tests and the repository's scripts.
 
 ## Development Setup
 
@@ -27,8 +27,8 @@ Only the tests need these packages, not the program.
 ### Clone and Install
 
 ```bash
-git clone https://github.com/isac322/kwin-mcp.git
-cd kwin-mcp
+git clone https://github.com/isac322/agent-kwin.git
+cd agent-kwin
 uv sync
 ```
 
@@ -261,7 +261,7 @@ integrations/
   |     +-- skills/kwin-desktop-automation/SKILL.md      # source-of-truth skill
   +-- opencode/
         +-- opencode.json.example                        # OpenCode plugin config example
-        +-- plugin/                                      # @isac322/kwin-mcp-opencode npm package
+        +-- plugin/                                      # @isac322/agent-kwin-opencode npm package
               +-- package.json                           # npm manifest
               +-- src/index.ts                           # V2 Plugin.define/setup implementation
               +-- skill/kwin-desktop-automation/SKILL.md # generated skill mirror
@@ -288,9 +288,9 @@ Read the exit path before changing session teardown. When the server exits, `mcp
 
 ## Reporting Issues
 
-- **Bug reports**: Use the [bug report template](https://github.com/isac322/kwin-mcp/issues/new?template=bug_report.md) and include your kwin-mcp version, OS, KDE Plasma version, and steps to reproduce
-- **Feature requests**: Use the [feature request template](https://github.com/isac322/kwin-mcp/issues/new?template=feature_request.md) with a clear use case description
+- **Bug reports**: Use the [bug report template](https://github.com/isac322/agent-kwin/issues/new?template=bug_report.md) and include your agent-kwin version, OS, KDE Plasma version, and steps to reproduce
+- **Feature requests**: Use the [feature request template](https://github.com/isac322/agent-kwin/issues/new?template=feature_request.md) with a clear use case description
 
 ## License
 
-By contributing to kwin-mcp, you agree that your contributions will be licensed under the [MIT License](LICENSE).
+By contributing to agent-kwin, you agree that your contributions will be licensed under the [MIT License](LICENSE).

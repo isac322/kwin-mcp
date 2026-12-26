@@ -1,7 +1,7 @@
 {
-  "name": "@isac322/kwin-mcp-opencode",
-  "version": "1.0.1",
-  "description": "OpenCode plugin for kwin-mcp \u2014 auto-registers the kwin-mcp MCP server (uvx kwin-mcp) and ships the kwin-desktop-automation skill on backend startup.",
+  "name": "@isac322/agent-kwin-opencode",
+  "version": "1.0.2",
+  "description": "OpenCode plugin for agent-kwin \u2014 auto-registers the agent-kwin MCP server (uvx agent-kwin mcp) and ships the kwin-desktop-automation skill on backend startup.",
   "type": "module",
   "main": "./dist/index.js",
   "exports": {
@@ -20,8 +20,9 @@
     "build:js": "swc src -d dist --strip-leading-paths",
     "build": "npm run clean && npm run build:skill && npm run build:js",
     "typecheck": "tsgo -p tsconfig.json",
-    "test:contract": "npm run build && node test/contract.mjs",
-    "prepack": "npm run build"
+    "test:contract": "npm run build:legacy && node test/contract.mjs && cd legacy && node test/contract.mjs",
+    "prepack": "npm run build",
+    "build:legacy": "npm run build && node legacy.mjs"
   },
   "dependencies": {
     "@opencode/plugin": "^2.0.29",
@@ -36,6 +37,7 @@
   "keywords": [
     "opencode",
     "opencode-plugin",
+    "agent-kwin",
     "kwin-mcp",
     "mcp",
     "model-context-protocol",
@@ -53,13 +55,13 @@
   ],
   "license": "MIT",
   "author": "Byeonghoon Yoo <bhyoo@bhyoo.com>",
-  "homepage": "https://github.com/isac322/kwin-mcp/tree/main/integrations/opencode/plugin",
+  "homepage": "https://github.com/isac322/agent-kwin/tree/main/integrations/opencode/plugin",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/isac322/kwin-mcp.git",
+    "url": "git+https://github.com/isac322/agent-kwin.git",
     "directory": "integrations/opencode/plugin"
   },
   "bugs": {
-    "url": "https://github.com/isac322/kwin-mcp/issues"
+    "url": "https://github.com/isac322/agent-kwin/issues"
   }
 }

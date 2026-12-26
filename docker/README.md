@@ -203,7 +203,7 @@ For each click-option case, including the held click, the input-option matrix ch
 | `test_session_cleanup.py` | Homes with locked directories are removed by `session_stop`, EOF, `SIGTERM` and the session daemon; leftovers are named in `warnings` and tried again at exit; files behind a mount in the home survive (needs `--cap-add SYS_ADMIN --security-opt apparmor=unconfined`, skipped otherwise). |
 | `test_surface_native.py` | The REPL's replies, help and mistyped commands, the version, and sessions without KWin's EIS plugin. |
 | `test_pointer_reconnect.py` | A `pointer_click` after `session_stop` and `session_connect` to the same KWin reaches a new window under the parked cursor (#66). |
-| `test_environment_evidence.py`, `test_installed_package.py` | Allowlisted `environment.json` provenance; the installed distribution: version 1.0.1 equal to `pyproject.toml` and `serverInfo.version`, the `Production/Stable` classifier, the three executables, `kwin-mcp --help` equal to the shipped usage text, usage errors with exit status 2. |
+| `test_environment_evidence.py`, `test_installed_package.py` | Allowlisted `environment.json` provenance; the installed distribution: version 1.0.2 equal to `pyproject.toml` and `serverInfo.version`, the `Production/Stable` classifier, the three executables, `kwin-mcp --help` equal to the shipped usage text, usage errors with exit status 2. |
 
 **Cross-cutting files**
 

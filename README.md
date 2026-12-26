@@ -1,27 +1,29 @@
-# kwin-mcp
+# agent-kwin
 
 **MCP server and CLI for Linux desktop GUI automation on KDE Plasma 6 Wayland, in one native binary**
 
-[![PyPI version](https://img.shields.io/pypi/v/kwin-mcp)](https://pypi.org/project/kwin-mcp/)
-[![Downloads](https://img.shields.io/pypi/dm/kwin-mcp)](https://pypi.org/project/kwin-mcp/)
-[![Python 3.12+](https://img.shields.io/pypi/pyversions/kwin-mcp)](https://pypi.org/project/kwin-mcp/)
+[![PyPI version](https://img.shields.io/pypi/v/agent-kwin)](https://pypi.org/project/agent-kwin/)
+[![Downloads](https://img.shields.io/pypi/dm/agent-kwin)](https://pypi.org/project/agent-kwin/)
+[![Python 3.12+](https://img.shields.io/pypi/pyversions/agent-kwin)](https://pypi.org/project/agent-kwin/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![CI](https://github.com/isac322/kwin-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/isac322/kwin-mcp/actions/workflows/ci.yml)
+[![CI](https://github.com/isac322/agent-kwin/actions/workflows/ci.yml/badge.svg)](https://github.com/isac322/agent-kwin/actions/workflows/ci.yml)
 
-kwin-mcp installs `agent-kwin`, a [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server and command-line tool written in Rust. It enables AI agents (Claude Code, Cursor, and other MCP clients) to launch, interact with, and observe any Wayland application in an isolated virtual KWin session -- without affecting the user's desktop display or input. It also supports **live desktop automation** by connecting to an existing KWin session (real desktop or container) for collaborative workflows. With 29 MCP tools covering sessions, apps, screen capture, the AT-SPI2 accessibility tree, window management, mouse, keyboard, touch, clipboard, and D-Bus, it provides everything needed for end-to-end GUI testing and desktop automation on Linux.
+agent-kwin is a [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server and command-line tool written in Rust. It enables AI agents (Claude Code, Cursor, and other MCP clients) to launch, interact with, and observe any Wayland application in an isolated virtual KWin session -- without affecting the user's desktop display or input. It also supports **live desktop automation** by connecting to an existing KWin session (real desktop or container) for collaborative workflows. With 29 MCP tools covering sessions, apps, screen capture, the AT-SPI2 accessibility tree, window management, mouse, keyboard, touch, clipboard, and D-Bus, it provides everything needed for end-to-end GUI testing and desktop automation on Linux.
 
 | Command | Use |
 |---------|-----|
-| `kwin-mcp`, or `agent-kwin mcp` | MCP server on stdio, for Claude Code and other MCP clients |
+| `agent-kwin mcp` | MCP server on stdio, for Claude Code and other MCP clients |
 | `agent-kwin <group> <verb>` | One-shot shell commands, such as `agent-kwin pointer click 100,200`, that share a session |
-| `kwin-mcp-cli`, or `agent-kwin repl` | Prompt or pipe that runs many tools in one process |
+| `agent-kwin repl` | Prompt or pipe that runs many tools in one process |
 
 > [!IMPORTANT]
+> **agent-kwin is the new name of kwin-mcp.** Nothing needs to change on your side: the PyPI package `kwin-mcp` and its commands `kwin-mcp` and `kwin-mcp-cli` get the same releases, and old links to the repository redirect.
+>
 > **kwin-mcp 1.0 renamed and reshaped the tools, and is now a native program.** MCP client configurations that run `uvx kwin-mcp` or `kwin-mcp` need no change. The 29 tools of 1.0 replace the 37 tools of 0.12, with shared argument types and structured output on every tool. A removed tool name returns an error that names its replacement. See [Migrating from 0.11](#migrating-from-011) (also covers 0.12).
 
 ## Table of Contents
 
-- [Why kwin-mcp?](#why-kwin-mcp)
+- [Why agent-kwin?](#why-agent-kwin)
 - [Use Cases](#use-cases)
 - [Quick Start](#quick-start)
 - [Configuration](#configuration)
@@ -38,7 +40,7 @@ kwin-mcp installs `agent-kwin`, a [Model Context Protocol (MCP)](https://modelco
 - [Contributing](#contributing)
 - [License](#license)
 
-## Why kwin-mcp?
+## Why agent-kwin?
 
 - **Isolated sessions** -- Each session runs its own D-Bus daemon and `kwin_wayland --virtual` compositor. Your host desktop never receives its windows or input. This is not a filesystem or network sandbox; see [Isolation scope](#isolation-scope).
 - **Live session support** -- Connect to a real KDE Plasma desktop or a KWin instance inside a container (e.g. `systemd-nspawn`) for collaborative "share my screen" workflows.
@@ -53,7 +55,7 @@ kwin-mcp installs `agent-kwin`, a [Model Context Protocol (MCP)](https://modelco
 
 ### Automated GUI Testing
 
-Run end-to-end GUI tests for KDE/Qt/GTK applications in headless isolated sessions. kwin-mcp launches each app in its own virtual KWin compositor, interacts via mouse, keyboard, and touch input, then verifies results through screenshots and the accessibility tree -- all without a physical display.
+Run end-to-end GUI tests for KDE/Qt/GTK applications in headless isolated sessions. agent-kwin launches each app in its own virtual KWin compositor, interacts via mouse, keyboard, and touch input, then verifies results through screenshots and the accessibility tree -- all without a physical display.
 
 ### AI-Driven Desktop Automation
 
@@ -65,7 +67,7 @@ Connect to your real desktop session and let Claude observe and interact with wh
 
 ### Headless GUI Testing in CI/CD
 
-Integrate Linux desktop GUI testing into CI/CD pipelines. kwin-mcp's virtual sessions require no X11 or physical display server, making it suitable for headless environments like GitHub Actions or GitLab CI runners on Linux.
+Integrate Linux desktop GUI testing into CI/CD pipelines. agent-kwin's virtual sessions require no X11 or physical display server, making it suitable for headless environments like GitHub Actions or GitLab CI runners on Linux.
 
 ### Kiosk and Embedded Device Automation
 
@@ -89,10 +91,10 @@ See [Installing System Dependencies](#installing-system-dependencies) for other 
 
 ```bash
 # Using uv (recommended)
-uv tool install kwin-mcp
+uv tool install agent-kwin
 
 # Or using pip
-pip install kwin-mcp
+pip install agent-kwin
 ```
 
 **3. Configure Claude Code**
@@ -102,9 +104,9 @@ Add to your project's `.mcp.json`:
 ```json
 {
   "mcpServers": {
-    "kwin-mcp": {
+    "agent-kwin": {
       "command": "uvx",
-      "args": ["kwin-mcp"]
+      "args": ["agent-kwin", "mcp"]
     }
   }
 }
@@ -124,12 +126,12 @@ Claude Code will autonomously start an isolated session, launch the app, read th
 
 ### Recommended: install as a plugin
 
-The fastest way to wire kwin-mcp into your editor is to install one of the bundled plugins. Each plugin auto-registers the MCP server **and** ships the `kwin-desktop-automation` skill, which teaches the agent which tool to call when (session-mode selection, the observe → act → verify loop, element refs, ASCII vs Unicode typing, global logical coordinates, held input, and other platform pitfalls).
+The fastest way to wire agent-kwin into your editor is to install one of the bundled plugins. Each plugin auto-registers the MCP server **and** ships the `kwin-desktop-automation` skill, which teaches the agent which tool to call when (session-mode selection, the observe → act → verify loop, element refs, ASCII vs Unicode typing, global logical coordinates, held input, and other platform pitfalls).
 
 **Claude Code** — install the plugin from the marketplace:
 
 ```text
-/plugin marketplace add isac322/kwin-mcp
+/plugin marketplace add isac322/agent-kwin
 /plugin install kwin-mcp@kwin-mcp
 ```
 
@@ -138,20 +140,20 @@ The fastest way to wire kwin-mcp into your editor is to install one of the bundl
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["@isac322/kwin-mcp-opencode"]
+  "plugins": ["@isac322/agent-kwin-opencode"]
 }
 ```
 
-For manual OpenCode V2 setup without the plugin, add `kwin-mcp` under `mcp.servers`:
+For manual OpenCode V2 setup without the plugin, add `agent-kwin` under `mcp.servers`:
 
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
     "servers": {
-      "kwin-mcp": {
+      "agent-kwin": {
         "type": "local",
-        "command": ["uvx", "kwin-mcp"]
+        "command": ["uvx", "agent-kwin", "mcp"]
       }
     }
   }
@@ -170,9 +172,9 @@ Add to your project's `.mcp.json`:
 ```json
 {
   "mcpServers": {
-    "kwin-mcp": {
+    "agent-kwin": {
       "command": "uvx",
-      "args": ["kwin-mcp"]
+      "args": ["agent-kwin", "mcp"]
     }
   }
 }
@@ -183,8 +185,9 @@ Or if installed globally:
 ```json
 {
   "mcpServers": {
-    "kwin-mcp": {
-      "command": "kwin-mcp"
+    "agent-kwin": {
+      "command": "agent-kwin",
+      "args": ["mcp"]
     }
   }
 }
@@ -197,9 +200,9 @@ Add to your `claude_desktop_config.json`:
 ```json
 {
   "mcpServers": {
-    "kwin-mcp": {
+    "agent-kwin": {
       "command": "uvx",
-      "args": ["kwin-mcp"]
+      "args": ["agent-kwin", "mcp"]
     }
   }
 }
@@ -208,30 +211,27 @@ Add to your `claude_desktop_config.json`:
 ### Running Directly
 
 ```bash
-# As an installed script
-kwin-mcp
-
-# The same server under the program's own name
+# The MCP server
 agent-kwin mcp
 
 # Print the server's usage and options, then exit (does not start the server)
-kwin-mcp --help
+agent-kwin mcp --help
 
 # Interactive CLI (REPL for rapid testing)
-kwin-mcp-cli
+agent-kwin repl
 
 # Live session mode (default to real desktop instead of virtual)
-kwin-mcp --default-live-session
-kwin-mcp-cli --default-live-session
+agent-kwin mcp --default-live-session
+agent-kwin repl --default-live-session
 
 # Attach captured frames to tool results as MCP image content
-kwin-mcp --screenshot-images
+agent-kwin mcp --screenshot-images
 
 # Downscale every captured frame so its longer side is at most 2576 pixels
-kwin-mcp --screenshot-images --screenshot-max-edge 2576
+agent-kwin mcp --screenshot-images --screenshot-max-edge 2576
 
 # Never ask before closing a window on the live desktop; refuse instead
-kwin-mcp --live-consent refuse
+agent-kwin mcp --live-consent refuse
 ```
 
 See [Command Line](#command-line) for the one-shot commands and the REPL.
@@ -264,7 +264,7 @@ By default, `screen_capture` and the `capture` frame bursts of the action tools 
 Claude Code:
 
 ```bash
-claude mcp add kwin-mcp -- uvx kwin-mcp --screenshot-images
+claude mcp add agent-kwin -- uvx agent-kwin mcp --screenshot-images
 ```
 
 Any JSON MCP config takes the flag as another argument:
@@ -272,9 +272,9 @@ Any JSON MCP config takes the flag as another argument:
 ```json
 {
   "mcpServers": {
-    "kwin-mcp": {
+    "agent-kwin": {
       "command": "uvx",
-      "args": ["kwin-mcp", "--screenshot-images"]
+      "args": ["agent-kwin", "mcp", "--screenshot-images"]
     }
   }
 }
@@ -284,7 +284,7 @@ The flag is off by default because every attached frame is sent to the model and
 
 ### Screenshot Size (`--screenshot-max-edge`, `region`, `max_edge`)
 
-A screenshot of a large desktop can be too big for a model. A 7680x1440 workspace is an 11-megapixel PNG of several megabytes. A model provider downscales an oversized image before the model sees it, and the model's pixel coordinates then refer to the resized image, which the `Coordinate space` line does not describe. kwin-mcp can bound and crop the image itself, so the line stays exact:
+A screenshot of a large desktop can be too big for a model. A 7680x1440 workspace is an 11-megapixel PNG of several megabytes. A model provider downscales an oversized image before the model sees it, and the model's pixel coordinates then refer to the resized image, which the `Coordinate space` line does not describe. agent-kwin can bound and crop the image itself, so the line stays exact:
 
 - `--screenshot-max-edge N` downscales every saved screenshot and `capture` frame so its longer side is at most `N` pixels, keeping the aspect ratio. `0`, the default, keeps full resolution. The bound must keep the image within the provider's limits, or the provider resizes it again and the formula below no longer matches the model's coordinates. According to [Anthropic's vision documentation](https://platform.claude.com/docs/en/build-with-claude/vision#evaluate-image-size) (checked 2026-10-10), Claude 4.7 and later models take at most 2576 pixels on the long edge and 4784 visual tokens of 28x28 pixels; earlier models take 1568 pixels and 1568 tokens. 2576 suits a wide desktop such as 7680x1440 (2576x483); a 16:9 image fits at 2576x1449 on the newer models and 1456x819 on earlier ones, and a squarer image or crop needs a smaller bound. `N` must be ASCII digits, and the flag may be given only once; anything else is a usage error (exit status 2) before the server starts.
 - `screen_capture(max_edge)` and `capture={max_edge}` override the flag for one call; `max_edge=0` returns full resolution.
@@ -294,7 +294,7 @@ When an image was downscaled, its `Coordinate space` line keeps the logical orig
 
 ### Live Window Close Consent (`--live-consent`)
 
-On a live desktop, `window_close` could discard unsaved work in a real application, so kwin-mcp asks the user before it closes anything:
+On a live desktop, `window_close` could discard unsaved work in a real application, so agent-kwin asks the user before it closes anything:
 
 - `--live-consent=elicit` (the default) shows the user an MCP form-elicitation prompt: `agent-kwin wants to close window <id> (<app>) on your desktop. Unsaved work in that window may be lost.`, with a "Close this window" checkbox. The window closes only when the user accepts with the box checked. A decline tells the agent not to retry unless the user asks. A cancel (`consent: "cancelled"`) is not treated as a refusal, because a headless client such as `claude -p` cancels every prompt without showing it to anyone: the result says the confirmation was dismissed or never shown and points the agent to the app's own UI if the user asked for the close. A client that does not support form elicitation gets a non-error refusal (`consent: "unsupported"`) instead of a prompt.
 - `--live-consent=refuse` never prompts and refuses every live `window_close` with the same non-error refusal, which points the agent to the app's own UI. Use it for headless clients that cannot answer a prompt, such as `claude -p`: with the default, such a client cancels the prompt, and in our runs Claude then declined to close the window any other way; with `refuse` it closed the window with the app's shortcut.
@@ -322,7 +322,7 @@ agent-kwin session stop
 
 The MCP server keeps its session in its own process and does not share it with these commands.
 
-`agent-kwin repl` (or `kwin-mcp-cli`) runs the 29 tools in one process, under their full names, and prints the same text the MCP server returns. Arguments are `key=value` pairs; object, list and union parameters take JSON:
+`agent-kwin repl` runs the 29 tools in one process, under their full names, and prints the same text the MCP server returns. Arguments are `key=value` pairs; object, list and union parameters take JSON:
 
 ```text
 agent-kwin> session_start
@@ -336,7 +336,7 @@ The [agent-kwin README](crates/agent-kwin/README.md) covers argument shorthands,
 
 ## Available Tools
 
-kwin-mcp registers 29 tools. Parameters are listed in schema order: a bare name is required, `name?=default` is optional with its default (JSON). Every coordinate, in and out, is a global logical pixel. The argument types (`Target`, `Locator`, `WindowSelector`, `Capture`, ...) are described in [Shared Argument Types](#shared-argument-types).
+agent-kwin registers 29 tools. Parameters are listed in schema order: a bare name is required, `name?=default` is optional with its default (JSON). Every coordinate, in and out, is a global logical pixel. The argument types (`Target`, `Locator`, `WindowSelector`, `Capture`, ...) are described in [Shared Argument Types](#shared-argument-types).
 
 ### Session Management (4 tools)
 
@@ -344,8 +344,8 @@ kwin-mcp registers 29 tools. Parameters are listed in schema order: a bare name 
 |------|-----------|-------------|
 | `session_start` | `screen_width?=1920`, `screen_height?=1080`, `enable_clipboard?=false`, `home?="host"`, `retention?={"artifacts":false,"home":false}`, `output_count?=1` | Start an isolated virtual KWin Wayland session (one at a time) with its own D-Bus daemon, `kwin_wayland --virtual` compositor, AT-SPI2 bus and EIS input. `screen_width`/`screen_height` size each output in logical pixels and must be positive integers. `output_count` creates that many outputs (positive integer, default `1`, no application upper bound); KWin controls the initial layout. With multiple outputs, `session.screen` reports the KWin workspace union, or `null` if unavailable (a failed query adds a warning). The single-output default still reports the requested size. Large counts consume more compositor resources; this option does not set per-output positions or scales. `enable_clipboard=true` serves the clipboard tools (off by default). `home="isolated"` gives launched apps a temporary HOME with isolated XDG directories (not a security sandbox; see [Isolation scope](#isolation-scope)). `retention={artifacts, home}` decides now what survives the session end: the artifacts directory (screenshots, frames, app logs) and the isolated HOME; `home=true` requires `home="isolated"`. Startup is deadline-bounded and atomic: a failed step stops the partly started session and reports the captured session stderr. Then launch apps with `app_launch`. |
 | `session_connect` | `dbus_address?=""`, `wayland_display?=""`, `enable_accessibility?=false`, `retention?={"artifacts":false,"home":false}` | Attach to an already running KWin session: the real desktop or a KWin inside a container. Empty values default to `$DBUS_SESSION_BUS_ADDRESS` and `$WAYLAND_DISPLAY` (a socket name is resolved under `$XDG_RUNTIME_DIR`). Clipboard is always enabled. Actions affect real applications, and `window_close` asks the user first (see [Live Window Close Consent](#live-window-close-consent---live-consent)). `enable_accessibility=true` turns on the desktop's `org.a11y.Status.IsEnabled` switch until `session_stop` (see [Accessibility Tree](#accessibility-tree)). `retention.home` is an error here; live sessions use the host HOME. |
-| `session_stop` | _(none)_ | End the current session. Virtual: terminate the whole session process group (`SIGTERM`, then `SIGKILL` for members that remain), KWin, launched apps and the bus. Live: detach, kill only apps launched through kwin-mcp, restore the accessibility switch. Releases all held input and reports it. Idempotent: with no session it returns `stopped: false` and `No session running.` |
-| `session_info` | _(none)_ | Report the current session (or `null`): its kind, Wayland socket, bus address, screen size, enabled backends (input, clipboard, accessibility), retention and artifacts directory, every app launched through kwin-mcp, and the held input. Works without a session. |
+| `session_stop` | _(none)_ | End the current session. Virtual: terminate the whole session process group (`SIGTERM`, then `SIGKILL` for members that remain), KWin, launched apps and the bus. Live: detach, kill only apps launched through agent-kwin, restore the accessibility switch. Releases all held input and reports it. Idempotent: with no session it returns `stopped: false` and `No session running.` |
+| `session_info` | _(none)_ | Report the current session (or `null`): its kind, Wayland socket, bus address, screen size, enabled backends (input, clipboard, accessibility), retention and artifacts directory, every app launched through agent-kwin, and the held input. Works without a session. |
 
 ### App Launch and Logs (2 tools)
 
@@ -425,7 +425,7 @@ Every tool declares an MCP `outputSchema` and returns `structuredContent` that m
 
 A call that does not do what was asked comes back as an MCP tool error (`isError: true`, text `Error executing tool <name>: <message>`), and the REPL prints it as one `Error: <message>` line on stderr. The message has two lines: what failed, then a remedy the agent can copy, for example `No session running.` / `Call session_start (virtual) or session_connect (live desktop).` This covers invalid arguments, unknown argument names (the error names the replacement or the closest valid name), refusals and unmet preconditions, missing or ambiguous targets (an ambiguous window selector lists the candidate ids with their kind), and failed mechanisms (a KWin query, the clipboard, D-Bus, or a missing program, where the error names the package to install). Absence is data, not an error: an empty `element_query` or `window_list`, an `element_query` wait that timed out, a `window_close` refusal, a window that vanished before `window_focus`/`window_place` could read it back, and `session_stop` with no session are normal results that say so. A frame capture that fails after the action already happened is reported in `warnings`.
 
-Every tool publishes honest MCP tool annotations in `tools/list`, one profile per tool, so clients can decide which calls need user confirmation. The 8 observation tools (`session_info`, `app_log`, `screen_capture`, `element_query`, `window_list`, `desktop_list`, `clipboard_read`, `wayland_list`) are read-only. `pointer_move` and `window_focus` are non-destructive and idempotent, so a client can auto-approve hover and focus. `session_start` is non-destructive and `session_connect` is non-destructive but open-world. The input tools, `element_act`, `window_place`, `window_close`, `clipboard_write`, `session_stop`, `app_launch` and `dbus_call` are destructive: injected input or an invoked action can trigger any action in the app, `clipboard_write` replaces the selection, and `app_launch` and `dbus_call` reach the host. The hold tools, `clipboard_write` and `session_stop` are idempotent. `window_place` and `window_close` are not, because they resolve their window selector on every call: repeating one with `window={active:true}` acts on whichever window is active by then. The annotations are hints for the client; kwin-mcp does not enforce them.
+Every tool publishes honest MCP tool annotations in `tools/list`, one profile per tool, so clients can decide which calls need user confirmation. The 8 observation tools (`session_info`, `app_log`, `screen_capture`, `element_query`, `window_list`, `desktop_list`, `clipboard_read`, `wayland_list`) are read-only. `pointer_move` and `window_focus` are non-destructive and idempotent, so a client can auto-approve hover and focus. `session_start` is non-destructive and `session_connect` is non-destructive but open-world. The input tools, `element_act`, `window_place`, `window_close`, `clipboard_write`, `session_stop`, `app_launch` and `dbus_call` are destructive: injected input or an invoked action can trigger any action in the app, `clipboard_write` replaces the selection, and `app_launch` and `dbus_call` reach the host. The hold tools, `clipboard_write` and `session_stop` are idempotent. `window_place` and `window_close` are not, because they resolve their window selector on every call: repeating one with `window={active:true}` acts on whichever window is active by then. The annotations are hints for the client; agent-kwin does not enforce them.
 
 Long-running tools send MCP progress notifications when the client includes a `progressToken` in the request: `session_start` and `session_connect` report their startup steps, `element_query` with `wait` reports polling (never past its total), `capture` bursts report captured frames, and long `pointer_click`/`touch_tap` holds, `pointer_drag`, touch gestures, and `keyboard_type` report their progress; `keyboard_type` always ends with its final `Typed N/N characters` step. Clients that send no token receive no notifications, and tool results are the same either way.
 
@@ -472,7 +472,7 @@ An element that `element_query` did not return is not always gone. These fields 
 
 **App-chosen text.** Element names, roles, action names, app ids, window captions and desktop names are escaped in the text results: a quote prints as `\"`, a line break as `\n`, and a role, action or app id that contains a delimiter is printed in quotes. `structuredContent` has the original strings; use those in a `Locator` or `WindowSelector`. App logs, clipboard text and `dbus_call` string replies are printed as they are.
 
-**Held input.** Gestures (`pointer_click`, `pointer_scroll`, `pointer_drag`, `keyboard_press`, `keyboard_type`, touch gestures) release everything they press before they return, even on error. Only `pointer_hold(phase="press")` and `keyboard_hold(phase="press")` leave input held. A gesture that would press or release a held control is refused before it sends anything, and the error names the release call; gestures on other controls keep working (typing lowercase text while `ctrl` is held sends shortcuts, scrolling while `left` is held drags). If KWin's EIS connection drops, kwin-mcp can no longer send releases: the next result clears the held sets and warns that KWin may keep the input pressed (KWin 6.3.6 and 6.7.5 keep an emulated button down after the disconnect). If KWin replaces an input device (an output or keyboard-layout change), the app never receives a release for that device's controls: they stay held, the next result warns `held <controls> stays pressed`, and a later release goes through the replacement device. A held key then no longer modifies new keys, because KWin resets its modifier state; the warning says so. Reading the state (`session_info`) never sends input.
+**Held input.** Gestures (`pointer_click`, `pointer_scroll`, `pointer_drag`, `keyboard_press`, `keyboard_type`, touch gestures) release everything they press before they return, even on error. Only `pointer_hold(phase="press")` and `keyboard_hold(phase="press")` leave input held. A gesture that would press or release a held control is refused before it sends anything, and the error names the release call; gestures on other controls keep working (typing lowercase text while `ctrl` is held sends shortcuts, scrolling while `left` is held drags). If KWin's EIS connection drops, agent-kwin can no longer send releases: the next result clears the held sets and warns that KWin may keep the input pressed (KWin 6.3.6 and 6.7.5 keep an emulated button down after the disconnect). If KWin replaces an input device (an output or keyboard-layout change), the app never receives a release for that device's controls: they stay held, the next result warns `held <controls> stays pressed`, and a later release goes through the replacement device. A held key then no longer modifies new keys, because KWin resets its modifier state; the warning says so. Reading the state (`session_info`) never sends input.
 
 ## How It Works
 
@@ -481,7 +481,7 @@ Claude Code / AI agent          Shell, scripts                 Terminal, pipe
        | MCP (stdio)                   |                              |
        v                               v                              v
 agent-kwin mcp                 agent-kwin <group> <verb>      agent-kwin repl
-(= kwin-mcp)      (mcp.rs)     (cli.rs)                       (= kwin-mcp-cli)  (repl.rs)
+(mcp.rs)                       (cli.rs)                       (repl.rs)
        |                               | Unix socket                  |
        |                               v                              |
        |                       session daemon  (daemon.rs)            |
@@ -513,11 +513,11 @@ agent-kwin mcp                 agent-kwin <group> <verb>      agent-kwin repl
 
 ### Session Isolation (+ Optional Home Isolation)
 
-kwin-mcp provides four layers of isolation from the host desktop, and an optional fifth:
+agent-kwin provides four layers of isolation from the host desktop, and an optional fifth:
 
 1. **D-Bus isolation** -- A `dbus-daemon` of its own gives the session a private bus. The isolated session's services (KWin, AT-SPI2, portals) are invisible to the host. The services this bus activates (portals, the permission store, gvfs, the accessibility bus) get a runtime directory of their own, and with `home="host"` a data directory of their own, so they neither take over the host's Flatpak document mount nor change its saved permissions.
 2. **Display isolation** -- `kwin_wayland --virtual` creates its own Wayland compositor with a virtual framebuffer. No windows appear on the host display.
-3. **Input isolation** -- Input events are injected through KWin's EIS interface into the isolated compositor only. The host desktop receives no input from kwin-mcp.
+3. **Input isolation** -- Input events are injected through KWin's EIS interface into the isolated compositor only. The host desktop receives no input from agent-kwin.
 4. **Sound isolation** -- The session runs its own PipeWire, WirePlumber and pipewire-pulse with one silent output (`agent-kwin`). Apps that use PipeWire, PulseAudio or ALSA's library (libasound) play in real time without being heard, and do not change the host's volumes or listen to its sound or microphone. What they play can be recorded: PulseAudio programs use the `agent-kwin.monitor` source (`parecord -d agent-kwin.monitor`), PipeWire programs capture the sink (`pw-record -P stream.capture.sink=true --target agent-kwin`). See [Isolation scope](#isolation-scope).
 5. **Home directory isolation** (optional) -- `session_start(home="isolated")` creates a temporary HOME directory with isolated XDG directories (`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`). Apps that follow the XDG base directories read and write these instead of host user settings (e.g. `~/.config/kdeglobals`), improving test reproducibility. KWin and launched apps keep the host's `XDG_RUNTIME_DIR`: the Wayland socket resides there, and so do sockets that apps may need (`systemctl --user`, keyrings).
 
@@ -533,7 +533,7 @@ The private sound server needs `pipewire`, `wireplumber` (0.5 or later) and `pip
 
 ### Automatic Session Cleanup at Exit
 
-When the MCP server process ends — on stdio EOF, `SIGTERM`, `SIGHUP`, or `SIGINT` — it calls `session_stop`, so a session the client never stopped does not outlive the server, and the `retention` chosen at session start is honored. A virtual session's KWin compositor, its D-Bus daemon, and every app launched through `app_launch` are terminated; in a live `session_connect` session the user's KWin and pre-existing apps are never signalled — only apps kwin-mcp launched are stopped. Held input is released on both. The exit code follows convention: 0 on a clean EOF, 1 on an unexpected server failure, and 128+signum on a signal (143 for `SIGTERM`, 129 for `SIGHUP`, 130 for `SIGINT`).
+When the MCP server process ends — on stdio EOF, `SIGTERM`, `SIGHUP`, or `SIGINT` — it calls `session_stop`, so a session the client never stopped does not outlive the server, and the `retention` chosen at session start is honored. A virtual session's KWin compositor, its D-Bus daemon, and every app launched through `app_launch` are terminated; in a live `session_connect` session the user's KWin and pre-existing apps are never signalled — only apps agent-kwin launched are stopped. Held input is released on both. The exit code follows convention: 0 on a clean EOF, 1 on an unexpected server failure, and 128+signum on a signal (143 for `SIGTERM`, 129 for `SIGHUP`, 130 for `SIGINT`).
 
 The final stop runs on the same single thread as tool calls, serialized with any in-flight tool. If a running tool still holds that thread after a 2 s drain, the server instead terminates the process groups it spawned directly and removes the temporary directories `session_stop` would remove for the session's `retention`. The REPL and the daemon behind the one-shot commands clean up the same way when they end. The daemon outlives the commands and the terminal; see its [lifetime](crates/agent-kwin/README.md#sessions-and-the-daemon).
 
@@ -565,13 +565,13 @@ Coordinate space: logical: origin (-1280, 0); size 3200x1080; backend screenshot
 
 `origin` is the top-left of KWin's virtual screen geometry. It is negative when an output sits left of or above `(0, 0)`. To click image pixel `(px, py)`, pass `target={x: origin_x + px, y: origin_y + py}`; no scale conversion is needed. On a single output at scale 1, the origin is `(0, 0)` and the size equals the screen size.
 
-Backends deliver different pixel spaces, and kwin-mcp normalizes each one:
+Backends deliver different pixel spaces, and agent-kwin normalizes each one:
 
 - **ScreenShot2** `CaptureWorkspace` already renders logical pixels for the whole virtual screen, including outputs at negative positions.
-- **Spectacle** captures device pixels, which kwin-mcp rescales to logical pixels. When all screens share one scale, Spectacle's composite clips outputs at negative logical positions. kwin-mcp cannot recreate those pixels: it leaves them transparent and reports `coverage partial` with the captured regions. With mixed scales, Spectacle releases before 6.7.90 (including all Gear-numbered releases such as 24.12) place each screen through OpenCV and abort (or distort the screen) when one lies outside their canvas, for example at a negative position. kwin-mcp detects that layout from the topology and does not start Spectacle; the capture fails with an error naming the output instead.
-- **X11** (test-only, reported as `x11-scrot`) captures the X root, where each KWin output is an X window of `logical size * scale` pixels. kwin-mcp locates those windows and rescales each one to logical pixels.
+- **Spectacle** captures device pixels, which agent-kwin rescales to logical pixels. When all screens share one scale, Spectacle's composite clips outputs at negative logical positions. agent-kwin cannot recreate those pixels: it leaves them transparent and reports `coverage partial` with the captured regions. With mixed scales, Spectacle releases before 6.7.90 (including all Gear-numbered releases such as 24.12) place each screen through OpenCV and abort (or distort the screen) when one lies outside their canvas, for example at a negative position. agent-kwin detects that layout from the topology and does not start Spectacle; the capture fails with an error naming the output instead.
+- **X11** (test-only, reported as `x11-scrot`) captures the X root, where each KWin output is an X window of `logical size * scale` pixels. agent-kwin locates those windows and rescales each one to logical pixels.
 
-kwin-mcp reads the output topology through KWin scripting immediately before and after each capture and checks the captured image against it, retrying once when the layout changed mid-capture. If the mapping still cannot be proven, `screen_capture` fails with an error containing `coordinate mapping cannot be proven` rather than returning guessed coordinates; a burst frame keeps its raw PNG and reports `Coordinate space: unavailable (reason)` with `mapping: null` instead. Observed stability is not an atomicity guarantee: a topology change that reverted between the two observations can go unnoticed.
+agent-kwin reads the output topology through KWin scripting immediately before and after each capture and checks the captured image against it, retrying once when the layout changed mid-capture. If the mapping still cannot be proven, `screen_capture` fails with an error containing `coordinate mapping cannot be proven` rather than returning guessed coordinates; a burst frame keeps its raw PNG and reports `Coordinate space: unavailable (reason)` with `mapping: null` instead. Observed stability is not an atomicity guarantee: a topology change that reverted between the two observations can go unnoticed.
 
 ### Accessibility Tree
 
@@ -582,7 +582,7 @@ The virtual session's accessibility bus normally starts through D-Bus activation
 For an SELinux-enforcing virtual-session host where activation is denied, opt in in the server environment:
 
 ```bash
-AGENT_KWIN_ATSPI_DIRECT_START=1 uvx kwin-mcp
+AGENT_KWIN_ATSPI_DIRECT_START=1 uvx agent-kwin mcp
 ```
 
 The child reads the named AT-SPI service files from operator-trusted `XDG_DATA_DIRS` roots, defaulting to `/usr/local/share:/usr/share`; those roots need not mirror every root D-Bus activation searches. Before executing the launcher, it validates both service commands. The registry child reads and validates its own file again when it starts; if that file has become invalid, direct startup rolls back. `Exec=` parsing follows dbus-daemon's argument splitting. Acquisition retains the 128 KiB content limit and file-descriptor checks: missing or nonregular candidates and existing invalid-path/link cases remain skippable, while malformed, unreadable, or oversized regular files and inaccessible metadata, paths, or roots stop lookup.
@@ -661,29 +661,41 @@ sudo zypper install pipewire wireplumber pipewire-pulseaudio pipewire-alsa  # op
 
 ## Installation
 
-Install the [system packages](#installing-system-dependencies) first. Every method below except `cargo install` provides `agent-kwin`, `kwin-mcp` and `kwin-mcp-cli`.
+Install the [system packages](#installing-system-dependencies) first. Every method below provides the `agent-kwin` command.
 
 ### Using uv (recommended)
 
 ```bash
-uv tool install kwin-mcp
+uv tool install agent-kwin
 ```
 
-uv also provides `uvx`, which the `.mcp.json` examples above use to run kwin-mcp. If the `kwin-mcp` command is not found after `uv tool install`, run `uv tool update-shell` and restart your shell so uv's tool directory is on `PATH`.
+uv also provides `uvx`, which the `.mcp.json` examples above use to run agent-kwin. If the `agent-kwin` command is not found after `uv tool install`, run `uv tool update-shell` and restart your shell so uv's tool directory is on `PATH`.
 
 ### Using pip
 
 ```bash
-pip install kwin-mcp
+pip install agent-kwin
 ```
+
+### Prebuilt binary (without Python or uv)
+
+Download the archive for your CPU, `x86_64` or `aarch64`, and `SHA256SUMS` from the [latest release](https://github.com/isac322/agent-kwin/releases/latest). The binary needs glibc 2.39 or later.
+
+```bash
+sha256sum --check --ignore-missing SHA256SUMS
+tar xzf agent-kwin-*-linux-gnu.tar.gz
+install -Dm755 agent-kwin-*-linux-gnu/agent-kwin ~/.local/bin/agent-kwin
+```
+
+Then register `agent-kwin mcp`, for example with `claude mcp add agent-kwin -- agent-kwin mcp`. Use the absolute path if the client does not have `~/.local/bin` on its `PATH`.
 
 ### From source
 
 Building needs [Rust](https://rustup.rs/) 1.89 or later and a C linker such as the one in `gcc`:
 
 ```bash
-git clone https://github.com/isac322/kwin-mcp.git
-cd kwin-mcp
+git clone https://github.com/isac322/agent-kwin.git
+cd agent-kwin
 uv tool install .
 ```
 
@@ -712,15 +724,15 @@ Skills, `CLAUDE.md` or `AGENTS.md` files, prompts and permission lists that name
 
 | Client | How the agent gets the guide |
 |--------|------------------------------|
-| **Claude Code** 2.1.332 or later | The `/kwin-mcp:migrate` skill, offered by the MCP server |
-| **OpenCode** 2.6 or later | The `kwin-mcp:migrate` skill, offered by the MCP server |
+| **Claude Code** 2.1.332 or later | The `/agent-kwin:migrate` skill, offered by the MCP server under the name you registered it with, so `/kwin-mcp:migrate` in older configurations |
+| **OpenCode** 2.6 or later | The `agent-kwin:migrate` skill, named the same way |
 | **Codex**, **Antigravity** and others | The server instructions point to `agent-kwin migrate --guide` and the MCP resource `skill://migrate/SKILL.md` |
 
 To list the old names yourself, without changing anything:
 
 ```bash
-uvx --from kwin-mcp agent-kwin migrate             # files of the clients above that mention kwin
-uvx --from kwin-mcp agent-kwin migrate .           # every text file here, also in subdirectories
+uvx agent-kwin migrate             # files of the clients above that mention kwin
+uvx agent-kwin migrate .           # every text file here, also in subdirectories
 ```
 
 The [1.0.0 entry of the CHANGELOG](CHANGELOG.md#100---2026-12-26) has the full tool migration table (every 0.11 and 0.12 tool and the 1.0 call that replaces it), the parameter migration table, and the 24 intentional behavior changes.
@@ -742,8 +754,8 @@ The [1.0.0 entry of the CHANGELOG](CHANGELOG.md#100---2026-12-26) has the full t
 - **Window titles from AT-SPI2 are raw names** -- `element_query(max_depth=1)` reports each top-level window's AT-SPI name, which may be empty (`(untitled)`) or differ from the caption KWin shows; use `window_list` for KWin captions and ids, or the element's `window_id`.
 - **Element coordinates are screen-global, or unavailable** -- `element_query` reports rectangles in the same global logical coordinates every `target` takes (`@ screen (x, y, wxh)`). When the element's window cannot be matched to exactly one KWin window — an app that masks its real process id (e.g. a D-Bus proxy), several identical windows of one process, or a window set that changed mid-query — the element reports `@ unavailable (reason)` with `rect: null` rather than a position that could click the wrong window, and a `{ref}` target on it is an error naming that reason.
 - **Window name lookups can be ambiguous** -- A `WindowSelector` matches every window kind, so `{app_id: "kate"}` can match the main window and an open dialog or menu at once. Mutators need exactly one match and fail with the candidate ids and kinds; add `kind: ["normal"]` or use the `id`.
-- **Spectacle fallback can return partial screenshots or refuse a layout** -- When ScreenShot2 is unavailable and Spectacle composites several screens of one scale, Spectacle clips outputs at negative logical positions. Those regions stay transparent, and the `Coordinate space` line reports `coverage partial` with the regions that were captured. When the screens have mixed scales and one lies outside Spectacle's canvas (such as a screen at a negative position), Spectacle before 6.7.90 (including Gear-numbered releases such as 24.12) aborts inside OpenCV, so kwin-mcp reports a capture error without starting it. ScreenShot2 captures the whole workspace in both cases.
-- **`screen_capture` captures the current virtual desktop's whole workspace only; no single-window capture exists** -- `screen_capture` and `capture` frames use KWin ScreenShot2 `CaptureWorkspace` (with a Spectacle fallback, or the opt-in X11 backend enabled by `AGENT_KWIN_X11_SCREENSHOT=1`): a window on another, inactive virtual desktop is not in the image, and no kwin-mcp tool captures a single window by id (#34). `dbus_call` cannot reach `org.kde.KWin.ScreenShot2.CaptureWindow` either, because it cannot pass the unix file descriptor the capture methods require. In a live session, KWin also refuses ScreenShot2 calls with `org.kde.KWin.ScreenShot2.Error.NoAuthorized` unless the caller's executable (`/proc/<pid>/exe`) matches the first token of `Exec=` in a `.desktop` file that declares `X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2`. A user-level file under `~/.local/share/applications` is picked up after `kbuildsycoca6` with no KWin restart (kwin-mcp's own virtual sessions disable this check):
+- **Spectacle fallback can return partial screenshots or refuse a layout** -- When ScreenShot2 is unavailable and Spectacle composites several screens of one scale, Spectacle clips outputs at negative logical positions. Those regions stay transparent, and the `Coordinate space` line reports `coverage partial` with the regions that were captured. When the screens have mixed scales and one lies outside Spectacle's canvas (such as a screen at a negative position), Spectacle before 6.7.90 (including Gear-numbered releases such as 24.12) aborts inside OpenCV, so agent-kwin reports a capture error without starting it. ScreenShot2 captures the whole workspace in both cases.
+- **`screen_capture` captures the current virtual desktop's whole workspace only; no single-window capture exists** -- `screen_capture` and `capture` frames use KWin ScreenShot2 `CaptureWorkspace` (with a Spectacle fallback, or the opt-in X11 backend enabled by `AGENT_KWIN_X11_SCREENSHOT=1`): a window on another, inactive virtual desktop is not in the image, and no agent-kwin tool captures a single window by id (#34). `dbus_call` cannot reach `org.kde.KWin.ScreenShot2.CaptureWindow` either, because it cannot pass the unix file descriptor the capture methods require. In a live session, KWin also refuses ScreenShot2 calls with `org.kde.KWin.ScreenShot2.Error.NoAuthorized` unless the caller's executable (`/proc/<pid>/exe`) matches the first token of `Exec=` in a `.desktop` file that declares `X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2`. A user-level file under `~/.local/share/applications` is picked up after `kbuildsycoca6` with no KWin restart (agent-kwin's own virtual sessions disable this check):
 
   ```ini
   [Desktop Entry]
@@ -753,7 +765,7 @@ The [1.0.0 entry of the CHANGELOG](CHANGELOG.md#100---2026-12-26) has the full t
   X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
   ```
 
-  The grant applies to every process running that exact binary, and KWin compares canonical paths. Install with `uv tool install kwin-mcp` for a stable path, and put the output of `readlink -f "$(command -v agent-kwin)"` in `Exec=`. Even with the whitelist, a window on an inactive desktop stops redrawing, so `CaptureWindow` returns the last frame drawn while it was visible, not its live state; only KWin's screencast path (`zkde_screencast_unstable_v1` `stream_window`) keeps an off-screen window rendering, gated by the same authorization mechanism under `X-KDE-Wayland-Interfaces`. KWin scripts and QML `WindowThumbnail` cannot save a window's pixels.
+  The grant applies to every process running that exact binary, and KWin compares canonical paths. Install with `uv tool install agent-kwin` for a stable path, and put the output of `readlink -f "$(command -v agent-kwin)"` in `Exec=`. Even with the whitelist, a window on an inactive desktop stops redrawing, so `CaptureWindow` returns the last frame drawn while it was visible, not its live state; only KWin's screencast path (`zkde_screencast_unstable_v1` `stream_window`) keeps an off-screen window rendering, gated by the same authorization mechanism under `X-KDE-Wayland-Interfaces`. KWin scripts and QML `WindowThumbnail` cannot save a window's pixels.
 
 ## End-to-End Testing
 
@@ -811,8 +823,8 @@ Physical multi-output capture and negative-origin layouts remain unverified, as 
 Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, code style guidelines, and the pull request process.
 
 ```bash
-git clone https://github.com/isac322/kwin-mcp.git
-cd kwin-mcp
+git clone https://github.com/isac322/agent-kwin.git
+cd agent-kwin
 (cd crates/agent-kwin && cargo clippy --locked --all-targets --all-features -- -D warnings && cargo test --locked)
 uv sync
 uv run ruff check .

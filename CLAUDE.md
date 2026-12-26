@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-agent-kwin is an MCP (Model Context Protocol) server and CLI for Linux desktop GUI automation on KDE Plasma 6 Wayland, written in Rust. The PyPI package `kwin-mcp` installs it, with the commands `agent-kwin`, `kwin-mcp` (`agent-kwin mcp`) and `kwin-mcp-cli` (`agent-kwin repl`).
+agent-kwin is an MCP (Model Context Protocol) server and CLI for Linux desktop GUI automation on KDE Plasma 6 Wayland, written in Rust. The PyPI package `agent-kwin` installs it. The package under the former name, `kwin-mcp`, also has the commands `kwin-mcp` (`agent-kwin mcp`) and `kwin-mcp-cli` (`agent-kwin repl`); `pyproject.toml` builds it, and `packaging/agent-kwin/pyproject.toml` is generated from that file.
 **Purpose**: Enable AI agents (Claude Code and other MCP clients) to launch, interact with, and observe any Wayland application — either in a fully isolated virtual KWin session for reproducible GUI testing, or by connecting to a live KDE Plasma desktop (real session or container) for collaborative live desktop automation workflows.
 
 ## Toolchain
@@ -69,4 +69,4 @@ Other directories:
 
 ## Release Gate
 
-Before tagging a release, verify every kwin-mcp tool end to end on the release commit with the Docker E2E suite (`scripts/run-e2e-docker.sh`, once per `--distro` variant).
+Before tagging a release, verify every agent-kwin tool end to end on the release commit with the Docker E2E suite (`scripts/run-e2e-docker.sh`, once per `--distro` variant).

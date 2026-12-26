@@ -1,6 +1,6 @@
 ---
 name: Bug Report
-about: Report a bug in kwin-mcp
+about: Report a bug in agent-kwin
 title: ""
 labels: bug
 assignees: ""
@@ -12,7 +12,7 @@ A clear description of what the bug is.
 
 ## Environment
 
-- **kwin-mcp version**: (e.g. 1.0.0)
+- **agent-kwin version**: (e.g. 1.0.0)
 - **OS / Distribution**: (e.g. Arch Linux, Fedora 44, Debian 13)
 - **Architecture**: (x86_64 or aarch64)
 - **KDE Plasma version**: (e.g. 6.1.4)

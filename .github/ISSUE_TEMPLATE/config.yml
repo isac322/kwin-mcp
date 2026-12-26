@@ -1,8 +1,8 @@
 blank_issues_enabled: true
 contact_links:
   - name: Documentation
-    url: https://github.com/isac322/kwin-mcp#readme
+    url: https://github.com/isac322/agent-kwin#readme
     about: Read the README for usage instructions and available tools
   - name: PyPI Package
-    url: https://pypi.org/project/kwin-mcp/
+    url: https://pypi.org/project/agent-kwin/
     about: View the package on PyPI

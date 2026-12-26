@@ -6,12 +6,17 @@ import { AbsolutePath } from "@opencode/schema/schema";
 
 const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url));
 const SKILL_NAME = "kwin-desktop-automation";
-const MCP_NAME = "kwin-mcp";
+const LEGACY_NAME = "kwin-mcp";
+// The package is also published under its former name. That one keeps the former server name.
+const IS_LEGACY =
+  JSON.parse(readFileSync(join(PLUGIN_DIR, "..", "package.json"), "utf8")).name ===
+  "@isac322/kwin-mcp-opencode";
+const MCP_NAME = IS_LEGACY ? LEGACY_NAME : "agent-kwin";
 const SKILL_PATH = join(PLUGIN_DIR, "..", "skill", SKILL_NAME, "SKILL.md");
 
 const MCP_CONFIG = {
   type: "local" as const,
-  command: ["uvx", "kwin-mcp"],
+  command: IS_LEGACY ? ["uvx", LEGACY_NAME] : ["uvx", MCP_NAME, "mcp"],
 };
 
 function loadBundledSkill(): Skill.Info | null {
@@ -39,7 +44,7 @@ function loadBundledSkill(): Skill.Info | null {
 }
 
 export default Plugin.define({
-  id: "kwin-mcp-opencode",
+  id: `${MCP_NAME}-opencode`,
   async setup(ctx) {
     await ctx.mcp.transform((editor) => {
       if (!editor.get(MCP_NAME)) {

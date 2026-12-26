@@ -125,7 +125,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     python3 -m venv --system-site-packages /opt/kwin-mcp-venv \
     && uv pip install \
         --python /opt/kwin-mcp-venv/bin/python \
-        /tmp/wheels/*.whl \
+        /tmp/wheels/kwin_mcp-*.whl \
     && uv pip install \
         --python /opt/kwin-mcp-venv/bin/python \
         --group /tmp/pyproject.toml:dev
@@ -135,7 +135,7 @@ ARG TUMBLEWEED_IMAGE
 
 LABEL org.opencontainers.image.title="kwin-mcp E2E (openSUSE Tumbleweed)" \
       org.opencontainers.image.description="Virtual KWin environment for kwin-mcp end-to-end tests on openSUSE Tumbleweed" \
-      org.opencontainers.image.source="https://github.com/isac322/kwin-mcp" \
+      org.opencontainers.image.source="https://github.com/isac322/agent-kwin" \
       org.opencontainers.image.base.name="opensuse/tumbleweed:latest" \
       org.opencontainers.image.base.digest="sha256:8f013f32368a73422e03c4d73fff22abaf8b9131ec9b3cbff1d094540ecb7bcd"
 

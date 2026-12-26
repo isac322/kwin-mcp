@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check built wheels against the [project] table of pyproject.toml and the 1.0 layout.
+"""Check built wheels against the [project] table of their pyproject.toml and the 1.0 layout.
 
 Usage: python3 scripts/check_wheel.py dist/*.whl
 
@@ -12,7 +12,7 @@ For every wheel:
   the product's primary keywords;
 - the platform tag is one PyPI accepts and no newer than the oldest glibc of a
   distribution with Plasma 6;
-- the archive holds the three executables and its metadata, nothing else.
+- the archive holds the executables of its package and its metadata, nothing else.
 
 Exits 1 and lists every mismatch otherwise. Only the standard library is used, so
 the gate runs before any project dependency is installed.
@@ -30,7 +30,11 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-EXECUTABLES = ("agent-kwin", "kwin-mcp", "kwin-mcp-cli")
+# The two PyPI packages, by the directory of their pyproject.toml, and their executables.
+PACKAGES = {
+    ".": ("agent-kwin", "kwin-mcp", "kwin-mcp-cli"),
+    "packaging/agent-kwin": ("agent-kwin",),
+}
 LICENSE_FILES = ("LICENSE", "THIRD-PARTY-LICENSES.txt")
 # KDE neon and Fedora 40 have glibc 2.39.
 MAX_GLIBC = (2, 39)
@@ -46,9 +50,14 @@ def normalize_name(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def load_project() -> dict[str, object]:
-    with (REPO_ROOT / "pyproject.toml").open("rb") as file:
-        return tomllib.load(file)["project"]
+def load_projects() -> dict[str, tuple[dict[str, object], tuple[str, ...]]]:
+    """Return the [project] table and the executables of every package, by its name."""
+    projects = {}
+    for directory, executables in PACKAGES.items():
+        with (REPO_ROOT / directory / "pyproject.toml").open("rb") as file:
+            project = tomllib.load(file)["project"]
+        projects[normalize_name(project["name"])] = (project, executables)
+    return projects
 
 
 def read_metadata(archive: zipfile.ZipFile) -> email.message.Message:
@@ -75,9 +84,9 @@ def check_file_name(wheel: Path, name: str, version: str) -> list[str]:
     return problems
 
 
-def check_contents(names: list[str]) -> list[str]:
+def check_contents(names: list[str], executables: tuple[str, ...]) -> list[str]:
     scripts = {path.rsplit("/", 1)[1] for path in names if ".data/scripts/" in path}
-    problems = [f"wheel lacks executable {name}" for name in EXECUTABLES if name not in scripts]
+    problems = [f"wheel lacks executable {name}" for name in executables if name not in scripts]
     problems.extend(
         f"wheel lacks {name}"
         for name in LICENSE_FILES
@@ -86,7 +95,7 @@ def check_contents(names: list[str]) -> list[str]:
     problems.extend(
         f"wheel ships unexpected {path}"
         for path in names
-        if ".dist-info/" not in path and path.rsplit("/", 1)[-1] not in EXECUTABLES
+        if ".dist-info/" not in path and path.rsplit("/", 1)[-1] not in executables
     )
     return problems
 
@@ -135,7 +144,7 @@ def check_metadata(metadata: email.message.Message, project: dict[str, object]) 
     return problems
 
 
-def check_wheel(wheel: Path, project: dict[str, object]) -> list[str]:
+def check_wheel(wheel: Path, project: dict[str, object], executables: tuple[str, ...]) -> list[str]:
     problems = check_file_name(wheel, str(project["name"]), str(project["version"]))
     try:
         with zipfile.ZipFile(wheel) as archive:
@@ -144,7 +153,7 @@ def check_wheel(wheel: Path, project: dict[str, object]) -> list[str]:
     except (OSError, ValueError, zipfile.BadZipFile) as exc:
         problems.append(f"cannot read wheel: {exc}")
         return problems
-    problems.extend(check_contents(names))
+    problems.extend(check_contents(names, executables))
     problems.extend(check_metadata(metadata, project))
     return problems
 
@@ -153,11 +162,12 @@ def main(argv: list[str]) -> int:
     if not argv:
         print("usage: python3 scripts/check_wheel.py WHEEL [WHEEL ...]", file=sys.stderr)
         return 2
-    project = load_project()
+    projects = load_projects()
     failed = False
     for arg in argv:
         wheel = Path(arg)
-        problems = check_wheel(wheel, project)
+        package = projects.get(normalize_name(wheel.name.split("-")[0]))
+        problems = check_wheel(wheel, *package) if package else ["unknown distribution"]
         if problems:
             failed = True
             print(f"FAIL {wheel}")

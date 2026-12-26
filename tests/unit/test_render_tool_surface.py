@@ -277,7 +277,9 @@ def test_render_markdown_and_html_outputs(
     pointer_click["description"] += " Updated for the surface grid."
     report = surface_module.compute_diff(baseline, head)
 
-    preview_url = "https://raw.githack.com/isac322/kwin-mcp/tool-surface-previews/pr-107/index.html"
+    preview_url = (
+        "https://raw.githack.com/isac322/agent-kwin/tool-surface-previews/pr-107/index.html"
+    )
     markdown = surface_module.render_markdown(report, preview_url=preview_url)
     assert markdown.startswith("<!-- kwin-mcp-tool-grid-summary -->")
     assert preview_url in markdown

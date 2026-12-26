@@ -222,5 +222,5 @@ def test_anchor_rules_match_github() -> None:
     assert _slug("Screenshot Size (`--screenshot-max-edge`, `region`, `max_edge`)") == (
         "screenshot-size---screenshot-max-edge-region-max_edge"
     )
-    assert _slug("Why kwin-mcp?") == "why-kwin-mcp"
+    assert _slug("Why agent-kwin?") == "why-agent-kwin"
     assert _anchors("# A\n## A\n```\n# A\n```\n") == {"a", "a-1"}

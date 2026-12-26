@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-26
+
+kwin-mcp is now called agent-kwin, after the program it has shipped since 1.0. Existing installations and client configurations need no change.
+
+### Added
+
+- The PyPI package `agent-kwin`, with only the `agent-kwin` command: `uvx agent-kwin mcp` runs the MCP server. The package `kwin-mcp` gets the same releases and keeps the commands `agent-kwin`, `kwin-mcp` and `kwin-mcp-cli`. Install only one of the two into an environment.
+- The npm package `@isac322/agent-kwin-opencode`, the OpenCode plugin. It registers the server as `agent-kwin`. `@isac322/kwin-mcp-opencode` gets the same releases and still registers it as `kwin-mcp`.
+- GitHub releases have the binary for x86_64 and aarch64 Linux with glibc 2.39 or later, and `SHA256SUMS`. It needs neither Python nor uv.
+
+### Changed
+
+- The repository moved to [isac322/agent-kwin](https://github.com/isac322/agent-kwin). Old links redirect.
+- The documentation registers the server as `agent-kwin`. The name of the server is part of the tool names in some clients, such as `mcp__kwin-mcp__pointer_click`, so change it in an existing configuration only together with your permission lists.
+
 ## [1.0.1] - 2026-12-26
 
 Help for skills, instruction files and permission lists that still name the tools of 0.12.
@@ -69,7 +84,7 @@ It also replaces the 37-tool surface of 0.12 with 29 orthogonal MCP tools: one t
 - Locator queries, waits and strict actions reject unknown AT-SPI state names, with a spelling suggestion when available, instead of treating a typo as an element that does not match.
 - The OpenCode plugin uses the V2 `Plugin.define` and `plugins` configuration and keeps existing user entries. OpenCode V1 is no longer supported.
 - `session_stop` names each temporary path it could not remove in `warnings`, with the reason and what to do. One such path no longer keeps the rest, and the exit of the MCP server, the REPL and the session daemon tries again.
-- Sound of a virtual session (`session_start`) stays in the session. It runs its own PipeWire, WirePlumber and pipewire-pulse with a silent output named `agent-kwin`; apps started with `app_launch` that use PipeWire, PulseAudio or ALSA's library (libasound) no longer play on the host's speakers, change its saved volumes, or listen to it. A program that opens the devices in `/dev/snd` itself is not stopped. Without `pipewire`, `wireplumber` (0.5+) or `pipewire-pulse` the session starts with a warning and has no sound. Pass `PULSE_SERVER`, `PIPEWIRE_REMOTE` or `ALSA_CONFIG_PATH` in `app_launch`'s `env` to use another server ([#133](https://github.com/isac322/kwin-mcp/issues/133)).
+- Sound of a virtual session (`session_start`) stays in the session. It runs its own PipeWire, WirePlumber and pipewire-pulse with a silent output named `agent-kwin`; apps started with `app_launch` that use PipeWire, PulseAudio or ALSA's library (libasound) no longer play on the host's speakers, change its saved volumes, or listen to it. A program that opens the devices in `/dev/snd` itself is not stopped. Without `pipewire`, `wireplumber` (0.5+) or `pipewire-pulse` the session starts with a warning and has no sound. Pass `PULSE_SERVER`, `PIPEWIRE_REMOTE` or `ALSA_CONFIG_PATH` in `app_launch`'s `env` to use another server ([#133](https://github.com/isac322/agent-kwin/issues/133)).
 - `session_info` warns when the session's sound server stopped.
 - `element_query` without `max_depth` now searches 64 levels deep when the locator has `query`, `role` or `states`, the same depth as `element_act`. An empty or app-only locator still lists 15 levels, and an explicit `max_depth` always wins (#166).
 - `keyboard_press` and `keyboard_hold` press shift for a shifted symbol: `"?"` is `"shift+/"`, `"!"` is `"shift+1"`, and `"ctrl+?"` is `"ctrl+shift+/"`. They used to send the unshifted key while reporting the symbol as pressed. While `keyboard_hold` holds shift, `keyboard_press("?")` is refused like `keyboard_press("shift+/")`. Letters still ignore case: `"A"` is `"a"`. (#159)
@@ -118,9 +133,9 @@ These changes are intentional. Each one keeps the capability; only the call shap
 - Several virtual sessions of one user no longer replace each other's accessibility bus socket.
 - `session_stop` and every exit no longer delete the user's files through a mount (such as `sshfs`, `bindfs` or a bind mount) that an app left in the isolated home. The home stays, and `session_stop` says in `warnings` what to unmount.
 - `session_stop` and every exit now remove an isolated home in which an app left read-only or inaccessible directories, such as Go's module cache. Links out of the home keep their target untouched.
-- `session_stop` and every exit now remove an isolated home in which an app left directories nested thousands of levels deep. ([#215](https://github.com/isac322/kwin-mcp/issues/215))
+- `session_stop` and every exit now remove an isolated home in which an app left directories nested thousands of levels deep. ([#215](https://github.com/isac322/agent-kwin/issues/215))
 - `session_stop` and every exit no longer wait 25 s for a KWin that hangs.
-- A virtual session no longer takes over the host's Flatpak document portal, which kept Flatpak apps from starting, and no longer reads or overwrites the host's saved portal permissions. Services that the session's bus activates run with their own runtime directory and, with `home="host"`, their own data directory; portals and gvfs now also work inside the session ([#132](https://github.com/isac322/kwin-mcp/issues/132)).
+- A virtual session no longer takes over the host's Flatpak document portal, which kept Flatpak apps from starting, and no longer reads or overwrites the host's saved portal permissions. Services that the session's bus activates run with their own runtime directory and, with `home="host"`, their own data directory; portals and gvfs now also work inside the session ([#132](https://github.com/isac322/agent-kwin/issues/132)).
 - An application whose main thread is busy no longer reads as gone. An `element_query` wait with `until="absent"` is not satisfied while an application in scope does not answer, a strict `element_act` is refused with "did not answer", and a ref into the application stays valid instead of being reported as stale. With `locator.app`, a silent application goes by its last known name, so one hung application does not block work on others (#162).
 - `element_query` and strict `element_act` find an application again after the accessibility registry dropped it for not answering (seen with at-spi2-core 2.60 after about 40 s).
 - A strict `element_act` is refused when a part of an application cannot be read. It used to take the unreadable part for empty and could act on one of several matches.
@@ -418,7 +433,7 @@ Every 0.11 or 0.12 parameter that was removed or renamed. Parameters not listed 
 - `clipboard_set` waited a fixed 100 ms and reported success even if `wl-copy` had not set the selection yet or failed afterwards. It now waits for `wl-copy` to confirm the selection, up to 5 seconds, and reports `Failed to set clipboard` when it exits with an error or does not finish in time. As before, the text it sets stays on the clipboard after the call until something replaces it.
 - The private clipboard helper behind `keyboard_type_unicode` checked the `COPY` length only after connecting to the compositor. While a slow compositor held up the connect roundtrips, the helper kept draining stdin and accepted about 1 MiB of payload before the generic input bound rejected an oversized `COPY` header, so a parent still writing never got `EPIPE` (#69). Command headers are now validated as soon as a complete line arrives, even during connect: an oversized, malformed or unknown header, or an overlong command line, is rejected with a single `ERR protocol <why>` after at most one read chunk past the header, and the previous clipboard is left untouched. A framing failure recorded at header time now stays terminal in every later path too — it prints exactly one `ERR` and exits 2 even when a subsequent `QUIT` or signal completes its bounded restore.
 - `screenshot` and `screenshot_after_ms` frame bursts started the Spectacle fallback on mixed-scale layouts where a screen lies outside Spectacle's canvas, such as a screen at a negative position next to a fractionally scaled one. Spectacle releases before 6.7.90 compose mixed scales through OpenCV and aborted there: on Debian's Spectacle 6.3.5 with OpenCV 4.10, the off-canvas screen became a zero-width ROI and `cv::resize` failed `inv_scale_x > 0`. The error was `spectacle failed (exit -6)` plus an OpenCV trace, after several seconds and a crashed Spectacle process (#67). A partly off-canvas screen was squeezed into the clipped region instead. kwin-mcp now recognizes this layout from the KWin topology observed before the capture and does not start Spectacle. On a Spectacle older than 6.7.90 (every Gear-numbered release such as 24.12.3 counts as older), or one whose version cannot be read, the capture fails with an error naming the screens Spectacle cannot place. The version is read with `spectacle --version` only for such a layout, once per screenshot or frame burst. Uniform-scale layouts, mixed-scale layouts inside the canvas, and Spectacle 6.7.90 or later are captured as before.
-- `accessibility_tree`, `find_ui_elements`, and `list_windows` returned `(no accessible applications found)` on the first call after `session_start` on distros whose AT-SPI bus launcher lies outside the paths kwin-mcp knew about, such as openSUSE Tumbleweed (`/usr/libexec/at-spi2/at-spi-bus-launcher`). The wrapper looked the launcher up in a fixed list of paths and ran it in the background, so on an unlisted layout nothing owned `org.a11y.Bus` when the app started, Qt apps did not join the accessibility bus, and the user's first query was what finally started it. The session now activates `org.a11y.Bus` synchronously over D-Bus with `dbus-send` before KWin starts, so `dbus-daemon` runs the launcher named by the distro's own service file, and no new dependency is needed. If activation fails, `session_start` reports it as a `Warning:` line instead of hiding it. Thanks to @davidselassie for reporting the launcher path problem in [#8](https://github.com/isac322/kwin-mcp/pull/8).
+- `accessibility_tree`, `find_ui_elements`, and `list_windows` returned `(no accessible applications found)` on the first call after `session_start` on distros whose AT-SPI bus launcher lies outside the paths kwin-mcp knew about, such as openSUSE Tumbleweed (`/usr/libexec/at-spi2/at-spi-bus-launcher`). The wrapper looked the launcher up in a fixed list of paths and ran it in the background, so on an unlisted layout nothing owned `org.a11y.Bus` when the app started, Qt apps did not join the accessibility bus, and the user's first query was what finally started it. The session now activates `org.a11y.Bus` synchronously over D-Bus with `dbus-send` before KWin starts, so `dbus-daemon` runs the launcher named by the distro's own service file, and no new dependency is needed. If activation fails, `session_start` reports it as a `Warning:` line instead of hiding it. Thanks to @davidselassie for reporting the launcher path problem in [#8](https://github.com/isac322/agent-kwin/pull/8).
 - The `Docs & SEO Review` workflow failed on pull requests from forks even when every check passed: the step that posts the findings as a PR comment got `403 Resource not accessible by integration`, because fork pull requests receive a read-only `GITHUB_TOKEN`. The comment step now runs only for pull requests from branches of this repository; on fork pull requests the findings still appear in the job log.
 - Importing `kwin_mcp` failed on systems without libei installed even when no EIS input functionality was used: the shared library was loaded eagerly at import time. It is now loaded lazily on first use, so the server, CLI, and linting, type-checking and packaging environments work without the native library. When `session_start` or `session_connect` reaches for the missing library, the load failure now surfaces through the existing optional-backend path, before any EIS connection is requested from KWin, so `session_start` reports `No input backend available` with an install hint instead of raising an `OSError` that left the started KWin session running. The README Debian/Ubuntu install commands now include `libei1`.
 - `keyboard_type_unicode` pasted with Ctrl+V into every app, including terminals (#53). Konsole pastes on Ctrl+Shift+V and passes an unbound Ctrl+V to the program as `^V` (VLNEXT, or a shell's quoted-insert), so the call reported failure and left a `^V` behind that changed the next key: in Konsole running `cat`, the following Return arrived as a literal CR, and in zsh a later bracketed paste ran with its escape sequence quoted. No key sent afterwards can cancel that state without being inserted itself, so the chord is now chosen before anything is pressed, from KWin's active window: Ctrl+Shift+V for terminals known to paste on it (Konsole, Yakuake, GNOME Terminal, GNOME Console, kitty, Alacritty, WezTerm, foot, Ghostty, st, Xfce Terminal, Tilix, Terminator), Ctrl+V for other apps. Recognized terminals with no clipboard paste chord (xterm and urxvt, whose Shift+Insert pastes the primary selection) and windows KWin cannot identify now get a failure result without the clipboard being touched or any key pressed; a terminal whose window class is not recognized still gets Ctrl+V. Typing into Konsole now delivers the text exactly, and a failed call leaves the next key unaltered.
@@ -581,22 +596,23 @@ Every 0.11 or 0.12 parameter that was removed or renamed. Parameters not listed 
 - Keyboard input: text typing and key combinations via KWin EIS
 - FastMCP-based MCP server with stdio transport
 
-[Unreleased]: https://github.com/isac322/kwin-mcp/compare/v1.0.1...HEAD
-[1.0.1]: https://github.com/isac322/kwin-mcp/compare/v1.0.0...v1.0.1
-[1.0.0]: https://github.com/isac322/kwin-mcp/compare/v0.12.0...v1.0.0
-[0.12.0]: https://github.com/isac322/kwin-mcp/compare/v0.11.0...v0.12.0
-[0.11.0]: https://github.com/isac322/kwin-mcp/compare/v0.10.0...v0.11.0
-[0.10.0]: https://github.com/isac322/kwin-mcp/compare/v0.9.1...v0.10.0
-[0.9.1]: https://github.com/isac322/kwin-mcp/compare/v0.9.0...v0.9.1
-[0.9.0]: https://github.com/isac322/kwin-mcp/compare/v0.8.0...v0.9.0
-[0.8.0]: https://github.com/isac322/kwin-mcp/compare/v0.7.0...v0.8.0
-[0.7.0]: https://github.com/isac322/kwin-mcp/compare/v0.6.0...v0.7.0
-[0.6.0]: https://github.com/isac322/kwin-mcp/compare/v0.5.1...v0.6.0
-[0.5.1]: https://github.com/isac322/kwin-mcp/compare/v0.5.0...v0.5.1
-[0.5.0]: https://github.com/isac322/kwin-mcp/compare/v0.4.2...v0.5.0
-[0.4.2]: https://github.com/isac322/kwin-mcp/compare/v0.4.1...v0.4.2
-[0.4.1]: https://github.com/isac322/kwin-mcp/compare/v0.4.0...v0.4.1
-[0.4.0]: https://github.com/isac322/kwin-mcp/compare/v0.3.0...v0.4.0
-[0.3.0]: https://github.com/isac322/kwin-mcp/compare/v0.2.0...v0.3.0
-[0.2.0]: https://github.com/isac322/kwin-mcp/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/isac322/kwin-mcp/releases/tag/v0.1.0
+[Unreleased]: https://github.com/isac322/agent-kwin/compare/v1.0.2...HEAD
+[1.0.2]: https://github.com/isac322/agent-kwin/compare/v1.0.1...v1.0.2
+[1.0.1]: https://github.com/isac322/agent-kwin/compare/v1.0.0...v1.0.1
+[1.0.0]: https://github.com/isac322/agent-kwin/compare/v0.12.0...v1.0.0
+[0.12.0]: https://github.com/isac322/agent-kwin/compare/v0.11.0...v0.12.0
+[0.11.0]: https://github.com/isac322/agent-kwin/compare/v0.10.0...v0.11.0
+[0.10.0]: https://github.com/isac322/agent-kwin/compare/v0.9.1...v0.10.0
+[0.9.1]: https://github.com/isac322/agent-kwin/compare/v0.9.0...v0.9.1
+[0.9.0]: https://github.com/isac322/agent-kwin/compare/v0.8.0...v0.9.0
+[0.8.0]: https://github.com/isac322/agent-kwin/compare/v0.7.0...v0.8.0
+[0.7.0]: https://github.com/isac322/agent-kwin/compare/v0.6.0...v0.7.0
+[0.6.0]: https://github.com/isac322/agent-kwin/compare/v0.5.1...v0.6.0
+[0.5.1]: https://github.com/isac322/agent-kwin/compare/v0.5.0...v0.5.1
+[0.5.0]: https://github.com/isac322/agent-kwin/compare/v0.4.2...v0.5.0
+[0.4.2]: https://github.com/isac322/agent-kwin/compare/v0.4.1...v0.4.2
+[0.4.1]: https://github.com/isac322/agent-kwin/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/isac322/agent-kwin/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/isac322/agent-kwin/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/isac322/agent-kwin/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/isac322/agent-kwin/releases/tag/v0.1.0

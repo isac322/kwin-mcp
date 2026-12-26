@@ -240,7 +240,7 @@ async def test_initialize_reports_kwin_mcp_server_name_and_package_version() -> 
         server_info = client.initialize_result.server_info
 
     assert server_info.name == "agent-kwin"
-    assert server_info.version == "1.0.0"
+    assert server_info.version == "1.0.1"
 
 
 @pytest.mark.qa("QA-SURF-007")
@@ -307,7 +307,7 @@ async def test_initialize_instructions() -> None:
         tools = await client.list_tools()
     assert isinstance(instructions, str), instructions
 
-    assert 150 <= len(instructions) / 4 <= 450, len(instructions)
+    assert 150 <= len(instructions) / 4 <= 500, len(instructions)
     for fragment in (
         "session_start",
         "session_connect",

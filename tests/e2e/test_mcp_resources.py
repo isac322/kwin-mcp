@@ -32,7 +32,12 @@ if TYPE_CHECKING:
     from mcp_harness import McpTestClient
 
 APP_LOG_TEMPLATE = "kwin://apps/{pid}/log"
-STATIC_RESOURCES = {"kwin://session", "kwin://windows", "kwin://desktops"}
+STATIC_RESOURCES = {
+    "kwin://session",
+    "kwin://windows",
+    "kwin://desktops",
+    "skill://migrate/SKILL.md",
+}
 TEMPLATES = {APP_LOG_TEMPLATE, "kwin://screenshots/{name}"}
 LOG_LINES = ["kwin-mcp-resource-log-1", "kwin-mcp-resource-log-2"]
 LOG_COMMAND = f"sh -c 'echo {LOG_LINES[0]}; echo {LOG_LINES[1]}; exec sleep 120'"

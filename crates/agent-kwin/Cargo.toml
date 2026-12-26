@@ -1,7 +1,7 @@
 [package]
 name = "agent-kwin"
 default-run = "agent-kwin"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 rust-version = "1.89"
 description = "MCP server and CLI for Linux desktop GUI automation on KDE Plasma 6 Wayland"
@@ -42,7 +42,7 @@ png = "0.18"
 quick-xml = "0.41"
 regex = "1"
 reis = "0.7"
-rmcp = { version = "3.17", features = ["server", "transport-io", "elicitation"] }
+rmcp = { version = "3.17", features = ["server", "transport-io", "elicitation", "skill-digest"] }
 rustix = { version = "1.1", features = ["event", "fs", "mm", "net", "pipe", "process", "stdio", "termios", "thread", "time"] }
 # buffer-redux keeps what was typed ahead for the next line.
 rustyline = { version = "17", default-features = false, features = ["buffer-redux"] }

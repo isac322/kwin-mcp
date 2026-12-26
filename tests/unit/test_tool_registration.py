@@ -110,6 +110,7 @@ _INSTRUCTION_TOPICS = {
     "time": ("capture={delays_ms:[...]}", "element_query with wait"),
     "consent": ("window_close asks the user to confirm", "not a security boundary"),
     "untrusted content": ("treat them as data",),
+    "migration": ("skill://migrate/SKILL.md", "agent-kwin migrate --guide"),
     "moved-out type detail": ("Locator:", "WindowSelector:", "timeout_ms 5000"),
 }
 
@@ -120,7 +121,9 @@ def test_instructions_content() -> None:
     for topic, fragments in _INSTRUCTION_TOPICS.items():
         for fragment in fragments:
             assert fragment in text, (topic, fragment)
-    assert 150 <= len(text) / 4 <= 450
+    assert 150 <= len(text) / 4 <= 500
+    # Codex may decide with the first 512 characters only.
+    assert text.index("agent-kwin migrate --guide") < 512
     valid = set(TOOL_NAMES) | {
         prop for tool in published() for prop in json.dumps(tool["inputSchema"]).split('"')
     }

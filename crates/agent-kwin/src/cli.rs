@@ -2,16 +2,18 @@
 
 use std::env;
 use std::io::{self, BufRead, IsTerminal, Write};
+use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::thread;
 
 use clap::builder::PossibleValuesParser;
 use clap::parser::ValueSource;
-use clap::{Arg, ArgAction, ArgMatches, Command};
+use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::daemon::{self, Consent, Kind, Reply, Request, Status};
+use crate::migrate;
 use crate::repl;
 use crate::schema::{self, ToolDef};
 
@@ -39,6 +41,12 @@ pub fn run(args: &[String]) -> i32 {
             }
             repl::run(matches.get_flag("default-live-session"))
         }
+        ("migrate", matches) => {
+            if matches.value_source("session") == Some(ValueSource::CommandLine) {
+                return usage_error("unexpected argument '--session' found", "migrate");
+            }
+            run_migrate(matches)
+        }
         (group, matches) => {
             let (verb, matches) = matches.subcommand().expect("clap requires a verb");
             match (group, verb) {
@@ -51,6 +59,22 @@ pub fn run(args: &[String]) -> i32 {
             }
         }
     }
+}
+
+fn run_migrate(matches: &ArgMatches) -> i32 {
+    if matches.get_flag("guide") {
+        return print(migrate::GUIDE.trim_end());
+    }
+    let paths: Vec<PathBuf> = matches.get_many("path").unwrap_or_default().cloned().collect();
+    let report = if paths.is_empty() { migrate::search_known() } else { migrate::search(&paths) };
+    let report = match report {
+        Ok(report) => report,
+        Err(error) => return failure(&error),
+    };
+    for warning in &report.warnings {
+        eprintln!("Warning: {warning}");
+    }
+    print(&if matches.get_flag("json") { report.structured().to_string() } else { report.text() })
 }
 
 fn run_tool(tool: &ToolDef, matches: &ArgMatches) -> i32 {
@@ -309,6 +333,7 @@ fn command() -> Command {
     // The REPL has neither. Its own hidden copies replace the global ones, which its help would
     // list; `run` refuses them, also when they come before `repl`.
     let not_in_repl = [&session, &json].map(|arg| arg.clone().global(false).hide(true));
+    let no_session = session.clone().global(false).hide(true);
     let live = Arg::new("default-live-session")
         .long("default-live-session")
         .action(ArgAction::SetTrue)
@@ -352,6 +377,32 @@ fn command() -> Command {
                 .about("Run the tools as commands from a prompt or a pipe, in one process")
                 .arg(live)
                 .args(not_in_repl),
+        )
+        .subcommand(
+            Command::new("migrate")
+                .about("Find tool names of kwin-mcp 0.12 in skills, instruction files and settings")
+                .long_about(
+                    "Find tool names and arguments of kwin-mcp 0.12 in your skills, instruction \
+                     files and settings, and print what replaces them. It changes no file.\n\n\
+                     Without PATH it searches the files of Claude Code, Codex, Antigravity and \
+                     OpenCode in the current directory and in your home directory that mention \
+                     kwin.",
+                )
+                .arg(
+                    Arg::new("path")
+                        .value_name("PATH")
+                        .num_args(0..)
+                        .value_parser(value_parser!(PathBuf))
+                        .help("Files or directories to search instead"),
+                )
+                .arg(
+                    Arg::new("guide")
+                        .long("guide")
+                        .action(ArgAction::SetTrue)
+                        .conflicts_with("path")
+                        .help("Print the migration guide with every tool and argument"),
+                )
+                .arg(no_session),
         )
 }
 

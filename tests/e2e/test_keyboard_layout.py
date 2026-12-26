@@ -32,7 +32,7 @@ from test_eis_device_replacement import wait_for_entry_text
 from driver.models import HeldInput, WindowSelector
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Generator
     from pathlib import Path
 
     from session_harness import LiveKWin
@@ -53,7 +53,7 @@ def _desktop(
     layouts: str,
     variants: str = "",
     options: str = "",
-) -> Iterator[LiveKWin]:
+) -> Generator[LiveKWin]:
     config = tmp_path / "desktop-config"
     config.mkdir()
     (config / "kxkbrc").write_text(

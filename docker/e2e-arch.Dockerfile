@@ -16,7 +16,7 @@
 
 ARG ARCH_ARCHIVE_DATE=2026/09/26
 
-FROM ghcr.io/astral-sh/uv:0.12.19@sha256:04d046b13e60d6bcec73cbc5e1cad25d680dea90c8573340950a0ac2d1aef424 AS uv-bin
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv-bin
 
 FROM archlinux:base-20260920.0.596911@sha256:f3691b4dde62ba4c4b6f0ae2c1fbf28e8c0c8c4b9a35c7e06dc1f70e21aa29f6 AS arch-base
 
@@ -50,7 +50,7 @@ COPY crates/agent-kwin/ ./crates/agent-kwin/
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/crates/agent-kwin/target \
-    uv tool run --managed-python maturin@1.17.0 build --release --locked --compatibility pypi --out /build/dist
+    uv tool run --managed-python maturin@1.17.1 build --release --locked --compatibility pypi --out /build/dist
 
 # CI builds this stage once per architecture and passes the result to every variant with
 # --build-context wheel=DIR, which replaces the stage.

@@ -9,7 +9,7 @@ The product is `agent-kwin`, a Rust program in `crates/agent-kwin`. The PyPI pac
 ### Prerequisites
 
 - [Rust](https://rustup.rs/) 1.89 or later, and a C linker such as the one in `gcc`
-- [uv](https://docs.astral.sh/uv/) package manager, for the Python tests and scripts (Python 3.12+)
+- [uv](https://docs.astral.sh/uv/) package manager, for the Python tests and scripts (Python 3.13+)
 - KDE Plasma 6 on Wayland, for running the program
 
 ### System Dependencies
@@ -75,7 +75,7 @@ uv run ty check tests
 Key style rules:
 
 - Line length: 100 characters
-- Python: 3.12+ syntax (use `type` aliases, `|` unions, etc.), double quotes, type hints on all function signatures
+- Python: 3.13+ syntax (use `type` aliases, `|` unions, etc.), double quotes, type hints on all function signatures
 - All code comments and documentation in English
 
 ## Testing Changes

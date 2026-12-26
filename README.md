@@ -720,7 +720,7 @@ To list the old names yourself, without changing anything:
 
 ```bash
 uvx --from kwin-mcp agent-kwin migrate             # files of the clients above that mention kwin
-uvx --from kwin-mcp agent-kwin migrate docs/ e2e/  # other files or directories
+uvx --from kwin-mcp agent-kwin migrate .           # every text file here, also in subdirectories
 ```
 
 The [1.0.0 entry of the CHANGELOG](CHANGELOG.md#100---2026-12-26) has the full tool migration table (every 0.11 and 0.12 tool and the 1.0 call that replaces it), the parameter migration table, and the 24 intentional behavior changes.

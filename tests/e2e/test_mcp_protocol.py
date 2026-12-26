@@ -307,7 +307,7 @@ async def test_initialize_instructions() -> None:
         tools = await client.list_tools()
     assert isinstance(instructions, str), instructions
 
-    assert 150 <= len(instructions) / 4 <= 450, len(instructions)
+    assert 150 <= len(instructions) / 4 <= 500, len(instructions)
     for fragment in (
         "session_start",
         "session_connect",

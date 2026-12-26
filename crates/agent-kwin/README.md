@@ -185,7 +185,7 @@ KWin restricts its ScreenShot2 interface on a live desktop to authorized executa
 
 ```bash
 agent-kwin migrate          # Claude Code, Codex, Antigravity and OpenCode files that mention kwin
-agent-kwin migrate docs/    # every text file in other places
+agent-kwin migrate .        # every text file of a directory, such as an AGENTS.md in a subdirectory
 agent-kwin migrate --guide  # the guide with every old tool and argument, for you or your agent
 ```
 

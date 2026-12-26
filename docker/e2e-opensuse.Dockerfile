@@ -13,7 +13,7 @@
 
 ARG TUMBLEWEED_IMAGE=opensuse/tumbleweed:latest@sha256:8f013f32368a73422e03c4d73fff22abaf8b9131ec9b3cbff1d094540ecb7bcd
 
-FROM ghcr.io/astral-sh/uv:0.12.19@sha256:04d046b13e60d6bcec73cbc5e1cad25d680dea90c8573340950a0ac2d1aef424 AS uv-bin
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv-bin
 
 # Keep the Rust image in sync with the `checks` job in .github/workflows/rust.yml. It is Debian
 # trixie in every variant, so all of them install the same wheel.
@@ -26,7 +26,7 @@ COPY crates/agent-kwin/ ./crates/agent-kwin/
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/crates/agent-kwin/target \
-    uv tool run --managed-python maturin@1.17.0 build --release --locked --compatibility pypi --out /build/dist
+    uv tool run --managed-python maturin@1.17.1 build --release --locked --compatibility pypi --out /build/dist
 
 # CI builds this stage once per architecture and passes the result to every variant with
 # --build-context wheel=DIR, which replaces the stage.

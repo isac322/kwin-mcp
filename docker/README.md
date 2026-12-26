@@ -8,7 +8,7 @@
 
 The image fixes the inputs that define the test environment:
 
-- the build helper is `ghcr.io/astral-sh/uv:0.12.19@sha256:04d046b13e60d6bcec73cbc5e1cad25d680dea90c8573340950a0ac2d1aef424`;
+- the build helper is `ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f`;
 - the runtime base is `debian:trixie-slim@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a`;
 - APT reads Debian trixie, trixie-updates, and trixie-security from snapshot `20260926T000000Z`;
 - the wheel is built in a `rust:1.100.1-slim-trixie` image pinned by digest, with the locked crates of `Cargo.lock` and a fixed maturin version, and installed into `/opt/kwin-mcp-venv`. Tests run its executables `agent-kwin`, `kwin-mcp` and `kwin-mcp-cli`.

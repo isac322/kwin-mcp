@@ -14,7 +14,7 @@ import signal
 import subprocess
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 import service_probe
@@ -159,9 +159,9 @@ def test_stop_does_not_follow_a_replaced_service_directory(
 def test_permissions_of_the_host_are_neither_read_nor_overwritten(
     host: HostDesktop, start_session: Callable[..., SessionInfo], engine: AutomationEngine
 ) -> None:
-    def grant(store: object, entry: str) -> None:
+    def grant(store: Any, entry: str) -> None:
         args = ("kwin-mcp-e2e", True, entry, "app.x", ["yes"])
-        store.SetPermission(*args, signature="sbssas")  # ty: ignore[unresolved-attribute]
+        store.SetPermission(*args, signature="sbssas")
 
     store = interface(host.bus, PERMISSIONS)
     grant(store, "host-1")

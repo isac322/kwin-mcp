@@ -91,7 +91,7 @@ The published npm tarball ships only `dist/`, `skill/`, `README.md`, and `LICENS
 - OpenCode (anomalyco/opencode) v2.0+ — uses the V2 `Plugin.define({ id, setup })` contract from [`@opencode/plugin`](https://www.npmjs.com/package/@opencode/plugin), with MCP and skill transforms.
 - This package is V2-only. OpenCode V1 is not supported.
 - Bun runtime (OpenCode runs plugins on Bun).
-- Build toolchain: [`swc`](https://swc.rs/) for transpile (`src/` → `dist/index.js`) and [`tsgo`](https://github.com/microsoft/typescript-go) (TypeScript v7 native preview, package `@typescript/native-preview`) for typecheck-only.
+- Build toolchain: [`swc`](https://swc.rs/) for transpile (`src/` → `dist/index.js`) and TypeScript 7 (`tsc`) for typecheck-only.
 - Linux with KDE Plasma 6 Wayland to actually run the MCP server.
 
 ## License

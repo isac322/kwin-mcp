@@ -9,7 +9,7 @@ agent-kwin is an MCP (Model Context Protocol) server and CLI for Linux desktop G
 
 - **Program**: Rust 1.89 or later, in `crates/agent-kwin`: `cargo fmt`, `cargo clippy`, `cargo test`
 - **Package**: maturin builds the binary into a platform wheel. Config in `pyproject.toml` under `[tool.maturin]`
-- **Tests and scripts**: Python 3.12+, managed with `uv` (Astral); never pip or poetry. Lint and format with `ruff`, type-check with `ty`. Config in `pyproject.toml`
+- **Tests and scripts**: Python 3.13+, managed with `uv` (Astral); never pip or poetry. Lint and format with `ruff`, type-check with `ty`. Config in `pyproject.toml`
 
 ### Common Commands
 

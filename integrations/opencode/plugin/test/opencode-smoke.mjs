@@ -113,7 +113,7 @@ try {
       plugins: [`@isac322/agent-kwin-opencode@file:${artifactPath}`],
     }));
 
-    await run("npm", ["install", "--prefix", consumer, "--no-audit", "--no-fund", artifactPath, "@opencode/cli@2.0.32"]);
+    await run("npm", ["install", "--prefix", consumer, "--no-audit", "--no-fund", artifactPath, "@opencode/cli@2.6.7"]);
     const packageJson = JSON.parse(
       await readFile(join(consumer, "node_modules", "@isac322", "agent-kwin-opencode", "package.json"), "utf8"),
     );
@@ -193,7 +193,7 @@ try {
       }
 
       latest = snapshot;
-      assert.equal(latest.info?.version, "2.0.32", "OpenCode server must be V2.0.32");
+      assert.equal(latest.info?.version, "2.6.7", "OpenCode server must be V2.6.7");
       const plugin = latest.plugins.find((entry) => entry.id === "agent-kwin-opencode");
       if (plugin?.state?.status === "failed") {
         throw new Error(`OpenCode plugin failed to load: ${JSON.stringify(plugin)}`);

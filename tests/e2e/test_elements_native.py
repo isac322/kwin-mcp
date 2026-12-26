@@ -30,7 +30,7 @@ from driver.core import AutomationEngine
 from driver.models import ElementActResult, ElementPoint, Locator, Point, RefAddr, StrictAddr, Wait
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Generator, Iterator
 
     from driver.models import AppLaunchResult, ElementList, SessionInfo
 
@@ -345,7 +345,7 @@ class Proxied:
 
 
 @contextmanager
-def _proxied(monkeypatch: pytest.MonkeyPatch, directory: Path) -> Iterator[Proxied]:
+def _proxied(monkeypatch: pytest.MonkeyPatch, directory: Path) -> Generator[Proxied]:
     engine = AutomationEngine()
     with live_kwin() as live, BusProxy(a11y_address(live.dbus_address), directory) as proxy:
         # Only the binary goes through the proxy.
@@ -673,7 +673,7 @@ def test_wait_longer_than_the_request_timeout_ends_softly(kcalc_session: Automat
 
 
 @contextmanager
-def _script_loads(dbus_address: str) -> Iterator[list[str]]:
+def _script_loads(dbus_address: str) -> Generator[list[str]]:
     """Every KWin script loaded meanwhile; a poll loads one before and one after its walk."""
     monitor = subprocess.Popen(
         [

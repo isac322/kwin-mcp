@@ -305,7 +305,9 @@ def test_without_its_servers_a_session_is_silent(
     else:
         assert _servers(engine) == {}
         _assert_silent(host, launch, engine, tone)
-    assert engine.session_info().session.warnings == [found]  # ty: ignore[unresolved-attribute]
+    session = engine.session_info().session
+    assert session is not None
+    assert session.warnings == [found]
 
 
 @pytest.mark.parametrize("victim", SERVERS)

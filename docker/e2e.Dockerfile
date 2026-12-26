@@ -7,7 +7,7 @@
 
 ARG DEBIAN_SNAPSHOT=20260926T000000Z
 
-FROM ghcr.io/astral-sh/uv:0.12.19@sha256:04d046b13e60d6bcec73cbc5e1cad25d680dea90c8573340950a0ac2d1aef424 AS uv-bin
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv-bin
 
 FROM debian:trixie-slim@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a AS debian-snapshot
 
@@ -45,7 +45,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/crates/agent-kwin/target \
     for package in . packaging/agent-kwin; do \
-        (cd "$package" && uv tool run --managed-python maturin@1.17.0 build \
+        (cd "$package" && uv tool run --managed-python maturin@1.17.1 build \
             --release --locked --compatibility pypi --out /build/dist) || exit 1; \
     done
 

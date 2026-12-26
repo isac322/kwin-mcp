@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Check that ``uvx --from <wheel> kwin-mcp`` serves the 1.0 tool listing (QA-PKG-003).
 
+A wheel of agent-kwin is run as ``agent-kwin mcp``.
+
 Usage: ``python3 scripts/check_uvx_listing.py WHEEL``
 
 Runs the wheel the way users run kwin-mcp (``uvx``), speaks plain newline-delimited
@@ -58,8 +60,10 @@ def _listing(wheel: Path) -> list[dict[str, object]]:
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
     ]
     stdin = "".join(json.dumps(request) + "\n" for request in requests)
+    is_agent_kwin = wheel.name.startswith("agent_kwin-")
+    command = ["agent-kwin", "mcp"] if is_agent_kwin else ["kwin-mcp"]
     process = subprocess.Popen(
-        ["uvx", "--from", str(wheel), "kwin-mcp"],
+        ["uvx", "--from", str(wheel), *command],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -77,7 +81,8 @@ def _listing(wheel: Path) -> list[dict[str, object]]:
                     raise SystemExit(msg)
                 return list(message["result"]["tools"])
         _, stderr = process.communicate(timeout=TIMEOUT_S)
-        msg = f"kwin-mcp exited before answering tools/list (exit {process.returncode}):\n{stderr}"
+        status = f"exit {process.returncode}"
+        msg = f"{command[0]} exited before answering tools/list ({status}):\n{stderr}"
         raise SystemExit(msg)
     finally:
         # Closing stdin ends the session; the server then exits on its own.

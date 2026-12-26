@@ -1,6 +1,6 @@
 ---
 name: Feature Request
-about: Suggest a new feature or improvement for kwin-mcp
+about: Suggest a new feature or improvement for agent-kwin
 title: ""
 labels: enhancement
 assignees: ""

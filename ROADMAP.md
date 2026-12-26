@@ -1,4 +1,4 @@
-# kwin-mcp Roadmap
+# agent-kwin Roadmap
 
 ## Purpose
 
@@ -18,7 +18,7 @@ Claude Code, shell, terminal
         └── Input injection: KWin EIS D-Bus + EI protocol
 ```
 
-The PyPI package `kwin-mcp` ships the binary, and adds the commands `kwin-mcp` and `kwin-mcp-cli`.
+The PyPI package `agent-kwin` ships the binary. The package under the former name, `kwin-mcp`, also adds the commands `kwin-mcp` and `kwin-mcp-cli`.
 
 Four layers of isolation ensure no impact on the host desktop:
 1. A private dbus-daemon → D-Bus session isolation
@@ -135,7 +135,7 @@ M0 to M14 were built in Python. M15 replaced that implementation, so the module 
 - [x] `app_launch` supported on live sessions (subprocess with host env)
 - [x] `--default-live-session` CLI/server flag to switch default session mode
 - [x] Dynamic MCP tool descriptions based on session mode
-- **Goal**: Support "share my screen" collaboration and container-based agent desktops ([#1](https://github.com/isac322/kwin-mcp/issues/1))
+- **Goal**: Support "share my screen" collaboration and container-based agent desktops ([#1](https://github.com/isac322/agent-kwin/issues/1))
 
 ### M13: Reproducible Installed MCP Docker E2E QA ✅
 - [x] Add `scripts/run-e2e-docker.sh` as the supported local build, execution, cleanup, and artifact-collection path

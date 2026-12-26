@@ -57,7 +57,7 @@ def test_usage_lists_every_flag() -> None:
         "--live-consent {elicit,refuse}",
     ):
         assert flag in usage, flag
-    assert usage.rstrip().endswith("Documentation: https://github.com/isac322/kwin-mcp#readme")
+    assert usage.rstrip().endswith("Documentation: https://github.com/isac322/agent-kwin#readme")
     # The usage line names every flag the parser accepts.
     usage_line = usage.split("\n\n", 1)[0]
     assert re.findall(r"--[a-z-]+", usage_line) == [

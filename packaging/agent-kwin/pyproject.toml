@@ -1,0 +1,73 @@
+# Written by scripts/sync_plugin_version.py from the pyproject.toml in the root.
+[project]
+name = "agent-kwin"
+version = "1.0.2"
+description = "MCP server for Linux desktop GUI automation on KDE Plasma 6 Wayland — virtual testing and live desktop automation"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "THIRD-PARTY-LICENSES.txt"]
+authors = [{ name = "Byeonghoon Yoo", email = "bhyoo@bhyoo.com" }]
+requires-python = ">=3.12"
+keywords = [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "kwin",
+    "kde",
+    "wayland",
+    "wayland-automation",
+    "gui-automation",
+    "desktop-automation",
+    "plasma",
+    "testing",
+    "e2e-testing",
+    "headless-testing",
+    "ai-agents",
+    "accessibility",
+    "at-spi2",
+    "libei",
+    "linux-desktop",
+    "headless",
+    "claude-code",
+    "live-desktop",
+    "live-session",
+    "session-connect",
+    "desktop-automation-platform",
+    "virtual-session",
+    "screen-capture",
+    "kiosk-automation",
+    "embedded-desktop",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Programming Language :: Rust",
+    "Topic :: Software Development :: Testing",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Desktop Environment :: K Desktop Environment (KDE)",
+    "Environment :: X11 Applications :: KDE",
+]
+
+[project.urls]
+Homepage = "https://pypi.org/project/agent-kwin/"
+Repository = "https://github.com/isac322/agent-kwin"
+Issues = "https://github.com/isac322/agent-kwin/issues"
+Changelog = "https://github.com/isac322/agent-kwin/blob/main/CHANGELOG.md"
+Documentation = "https://github.com/isac322/agent-kwin#readme"
+
+[build-system]
+requires = ["maturin>=1.17,<2"]
+build-backend = "maturin"
+
+# The wheel holds only the native program agent-kwin.
+[tool.maturin]
+bindings = "bin"
+manifest-path = "../../crates/agent-kwin/Cargo.toml"
+strip = true

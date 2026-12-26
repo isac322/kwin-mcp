@@ -113,7 +113,7 @@ options:
                           client supports one, refuse never asks and refuses the
                           close; may be given once
 
-Documentation: https://github.com/isac322/kwin-mcp#readme
+Documentation: https://github.com/isac322/agent-kwin#readme
 ";
 
 /// Parse the arguments after `mcp`; `-h`/`--help` is not one ([`main`] answers it first).

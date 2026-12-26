@@ -1,4 +1,4 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["@isac322/kwin-mcp-opencode"]
+  "plugins": ["@isac322/agent-kwin-opencode"]
 }

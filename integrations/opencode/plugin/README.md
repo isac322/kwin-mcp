@@ -1,28 +1,30 @@
-# @isac322/kwin-mcp-opencode
+# @isac322/agent-kwin-opencode
 
-OpenCode plugin for [`kwin-mcp`](https://github.com/isac322/kwin-mcp) — the MCP server for Linux desktop GUI automation on KDE Plasma 6 Wayland.
+OpenCode plugin for [`agent-kwin`](https://github.com/isac322/agent-kwin) — the MCP server for Linux desktop GUI automation on KDE Plasma 6 Wayland.
 
 On every OpenCode backend startup the plugin's V2 `setup` hook:
 
-1. **Registers the `kwin-mcp` MCP server** through `ctx.mcp.transform`, equivalent to a static local server entry but without requiring users to edit config.
-2. **Registers the bundled skill** through `ctx.skill.transform`. The skill teaches which kwin-mcp tool to call when, plus the platform pitfalls of Wayland / AT-SPI2 / EIS.
+1. **Registers the `agent-kwin` MCP server** through `ctx.mcp.transform`, equivalent to a static local server entry but without requiring users to edit config.
+2. **Registers the bundled skill** through `ctx.skill.transform`. The skill teaches which agent-kwin tool to call when, plus the platform pitfalls of Wayland / AT-SPI2 / EIS.
 
 Both steps are idempotent — re-running OpenCode is a no-op. The plugin never copies files outside the npm package, so removing the plugin from the configured `plugins` list and reloading OpenCode removes both registrations from the active runtime config.
 
 ## Installation
+
+> This package was named `@isac322/kwin-mcp-opencode`. That name gets the same releases and still registers the server as `kwin-mcp`. Configure only one of the two.
 
 In your `opencode.json`:
 
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["@isac322/kwin-mcp-opencode"]
+  "plugins": ["@isac322/agent-kwin-opencode"]
 }
 ```
 
 OpenCode resolves the npm package and runs the plugin on every startup.
 
-The plugin assumes [`uvx`](https://docs.astral.sh/uv/) is on your `PATH` and uses `uvx kwin-mcp` to launch the MCP server. Install `uv` first:
+The plugin assumes [`uvx`](https://docs.astral.sh/uv/) is on your `PATH` and uses `uvx agent-kwin mcp` to launch the MCP server. Install `uv` first:
 
 ```bash
 # Arch / Manjaro
@@ -35,15 +37,15 @@ sudo dnf install uv
 # see https://docs.astral.sh/uv/getting-started/installation/
 ```
 
-You also need the kwin-mcp system dependencies (`kwin_wayland` with KWin's EIS plugin, `dbus-daemon`, `at-spi2-core`, the Qt Wayland plugin for Qt apps, optionally `spectacle`). See [the kwin-mcp README](https://github.com/isac322/kwin-mcp#installing-system-dependencies) for distro-specific commands.
+You also need the agent-kwin system dependencies (`kwin_wayland` with KWin's EIS plugin, `dbus-daemon`, `at-spi2-core`, the Qt Wayland plugin for Qt apps, optionally `spectacle`). See [the agent-kwin README](https://github.com/isac322/agent-kwin#installing-system-dependencies) for distro-specific commands.
 
 ## Manual fallback
 
-If you do not want to install the plugin, configure the local `kwin-mcp` server through OpenCode's V2 MCP configuration and add the bundled skill through another V2 skill source.
+If you do not want to install the plugin, configure the local `agent-kwin` server through OpenCode's V2 MCP configuration and add the bundled skill through another V2 skill source.
 
 ## Bundled skill
 
-This package ships the host-agnostic `kwin-desktop-automation` skill (mirrored from [`integrations/claude-code/skills/kwin-desktop-automation/SKILL.md`](https://github.com/isac322/kwin-mcp/blob/main/integrations/claude-code/skills/kwin-desktop-automation/SKILL.md) during `npm run build`), covering session-mode selection (`session_start` vs `session_connect`), the observe → act → verify loop, Wayland/AT-SPI2/EIS platform pitfalls, and session cleanup.
+This package ships the host-agnostic `kwin-desktop-automation` skill (mirrored from [`integrations/claude-code/skills/kwin-desktop-automation/SKILL.md`](https://github.com/isac322/agent-kwin/blob/main/integrations/claude-code/skills/kwin-desktop-automation/SKILL.md) during `npm run build`), covering session-mode selection (`session_start` vs `session_connect`), the observe → act → verify loop, Wayland/AT-SPI2/EIS platform pitfalls, and session cleanup.
 
 ## Customising the skill
 
@@ -64,11 +66,11 @@ The skill ID is the directory basename; frontmatter `name` is display-only. A sk
    }
    ```
 
-   If other plugins are configured, remove only `"@isac322/kwin-mcp-opencode"` (or the target you configured).
+   If other plugins are configured, remove only `"@isac322/agent-kwin-opencode"` (or the target you configured).
 2. If the plugin is configured in OpenCode's global plugin configuration, remove it with:
 
    ```bash
-   opencode plugin remove @isac322/kwin-mcp-opencode
+   opencode plugin remove @isac322/agent-kwin-opencode
    ```
 
    Use the exact configured target if it differs. This command edits the global plugin configuration; it does not delete the package cache. You do not need both steps—use the one that matches where the plugin is configured.
@@ -94,4 +96,4 @@ The published npm tarball ships only `dist/`, `skill/`, `README.md`, and `LICENS
 
 ## License
 
-MIT — see [LICENSE](https://github.com/isac322/kwin-mcp/blob/main/LICENSE).
+MIT — see [LICENSE](https://github.com/isac322/agent-kwin/blob/main/LICENSE).

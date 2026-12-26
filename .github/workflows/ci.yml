@@ -71,7 +71,7 @@ jobs:
           name: wheel-amd64
           path: dist/
       - run: uv sync --locked --no-install-project
-      - run: uv pip install --no-deps dist/*.whl
+      - run: uv pip install --no-deps dist/kwin_mcp-*.whl
       - run: >-
           uv run --no-sync pytest tests/unit -q
           --junitxml=artifacts/unit/junit.xml
@@ -95,6 +95,7 @@ jobs:
       - run: python3 scripts/third_party_licenses.py --check
       # Also builds a wheel from the sdist, as pip does on a platform without one.
       - run: uv build --out-dir sdist
+      - run: uv build packaging/agent-kwin --out-dir sdist
       - uses: actions/download-artifact@v8
         with:
           pattern: wheel-*
@@ -104,7 +105,14 @@ jobs:
       - run: uvx twine check dist/*
       - run: python3 scripts/check_wheel.py dist/*.whl
       # QA-PKG-003: the wheel run the way users run it serves the 1.0 listing.
-      - run: python3 scripts/check_uvx_listing.py dist/*x86_64.whl
+      - run: python3 scripts/check_uvx_listing.py dist/kwin_mcp-*x86_64.whl
+      - run: python3 scripts/check_uvx_listing.py dist/agent_kwin-*x86_64.whl
+      - run: python3 scripts/release_archives.py release dist/agent_kwin-*.whl
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v7
         with:
           name: dist
@@ -162,3 +170,21 @@ jobs:
           name: dist
           path: dist/
       - uses: pypa/gh-action-pypi-publish@v1.14.3
+
+  # A published release cannot be changed, so the binaries go into a draft. Add the release
+  # notes, then publish it.
+  release-draft:
+    needs: publish
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: release/
+      - run: >-
+          gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY"
+          --draft --verify-tag --title "$GITHUB_REF_NAME" --notes "Release notes pending."
+        env:
+          GH_TOKEN: ${{ github.token }}

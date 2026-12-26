@@ -1,15 +1,15 @@
 {
   "$schema": "https://claude.ai/schemas/plugin.json",
   "name": "kwin-mcp",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "MCP server + skill for Linux KDE Plasma 6 Wayland GUI automation. Provides 29 MCP tools (sessions, apps, screen capture, AT-SPI2 elements with refs, windows and virtual desktops, pointer, keyboard, touch, clipboard, D-Bus and Wayland escape hatches) plus the kwin-desktop-automation skill that guides session-mode selection, observation/action sequencing, and platform pitfalls.",
   "author": {
     "name": "Byeonghoon Yoo",
     "email": "bhyoo@bhyoo.com",
     "url": "https://github.com/isac322"
   },
-  "homepage": "https://github.com/isac322/kwin-mcp",
-  "repository": "https://github.com/isac322/kwin-mcp",
+  "homepage": "https://github.com/isac322/agent-kwin",
+  "repository": "https://github.com/isac322/agent-kwin",
   "license": "MIT",
   "keywords": [
     "mcp",

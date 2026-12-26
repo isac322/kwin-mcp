@@ -26,7 +26,7 @@ SERVER_FLAGS = (
     "--screenshot-max-edge",
     "--live-consent {elicit,refuse}",
 )
-DOCUMENTATION_LINE = "Documentation: https://github.com/isac322/kwin-mcp#readme\n"
+DOCUMENTATION_LINE = "Documentation: https://github.com/isac322/agent-kwin#readme\n"
 SERVER_HELP_COMMANDS = (
     (VENV_BIN / "agent-kwin", "mcp", "--help"),
     (VENV_BIN / "kwin-mcp", "--help"),

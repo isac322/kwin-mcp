@@ -1,6 +1,6 @@
 [project]
 name = "kwin-mcp"
-version = "1.0.1"
+version = "1.0.2"
 description = "MCP server for Linux desktop GUI automation on KDE Plasma 6 Wayland — virtual testing and live desktop automation"
 readme = "README.md"
 license = "MIT"
@@ -56,10 +56,10 @@ classifiers = [
 
 [project.urls]
 Homepage = "https://pypi.org/project/kwin-mcp/"
-Repository = "https://github.com/isac322/kwin-mcp"
-Issues = "https://github.com/isac322/kwin-mcp/issues"
-Changelog = "https://github.com/isac322/kwin-mcp/blob/main/CHANGELOG.md"
-Documentation = "https://github.com/isac322/kwin-mcp#readme"
+Repository = "https://github.com/isac322/agent-kwin"
+Issues = "https://github.com/isac322/agent-kwin/issues"
+Changelog = "https://github.com/isac322/agent-kwin/blob/main/CHANGELOG.md"
+Documentation = "https://github.com/isac322/agent-kwin#readme"
 
 [build-system]
 requires = ["maturin>=1.17,<2"]

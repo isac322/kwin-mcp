@@ -1,18 +1,24 @@
 import assert from "node:assert/strict";
-import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const rootPlugin = (await import("@isac322/kwin-mcp-opencode")).default;
-const serverPlugin = (await import("@isac322/kwin-mcp-opencode/server")).default;
+const packageName = JSON.parse(await readFile(join(root, "package.json"), "utf8")).name;
+const [serverName, command] = {
+  "@isac322/agent-kwin-opencode": ["agent-kwin", ["uvx", "agent-kwin", "mcp"]],
+  "@isac322/kwin-mcp-opencode": ["kwin-mcp", ["uvx", "kwin-mcp"]],
+}[packageName];
+
+const rootPlugin = (await import(packageName)).default;
+const serverPlugin = (await import(`${packageName}/server`)).default;
 
 for (const [name, plugin] of [
   ["root", rootPlugin],
   ["/server", serverPlugin],
 ]) {
   assert.equal(typeof plugin, "object", `${name} export must be an object`);
-  assert.equal(plugin.id, "kwin-mcp-opencode", `${name} export must have the plugin id`);
+  assert.equal(plugin.id, `${serverName}-opencode`, `${name} export must have the plugin id`);
   assert.equal(typeof plugin.setup, "function", `${name} export must expose setup`);
 }
 assert.equal(rootPlugin.id, serverPlugin.id);
@@ -46,10 +52,10 @@ async function assertRegistration(plugin) {
   await plugin.setup(createContext(mcp, skills));
 
   assert.deepEqual(mcp.get("user-server"), { type: "local", command: ["user-tool"] });
-  const config = mcp.get("kwin-mcp");
-  assert.deepEqual(config, { type: "local", command: ["uvx", "kwin-mcp"] });
+  const config = mcp.get(serverName);
+  assert.deepEqual(config, { type: "local", command: command });
   assert.equal(config.type, "local");
-  assert.deepEqual(config.command, ["uvx", "kwin-mcp"]);
+  assert.deepEqual(config.command, command);
   assert.equal("enabled" in config, false);
   assert.deepEqual(Object.keys(config).sort(), ["command", "type"]);
   assert.equal(mcp.size, 2);
@@ -75,13 +81,13 @@ async function assertSameIdPreservation(plugin) {
     path: "/tmp/user-configured/SKILL.md",
     content: "User-provided skill",
   };
-  const mcp = new Map([["kwin-mcp", existingMcp]]);
+  const mcp = new Map([[serverName, existingMcp]]);
   const skills = new Map([["kwin-desktop-automation", existingSkill]]);
 
   await plugin.setup(createContext(mcp, skills));
   await plugin.setup(createContext(mcp, skills));
 
-  assert.deepEqual(mcp.get("kwin-mcp"), existingMcp);
+  assert.deepEqual(mcp.get(serverName), existingMcp);
   assert.deepEqual(skills.get("kwin-desktop-automation"), existingSkill);
   assert.equal(mcp.size, 1);
   assert.equal(skills.size, 1);
@@ -98,6 +104,7 @@ try {
   const missingSkillEntry = join(missingSkillDist, "index.js");
   await mkdir(missingSkillDist, { recursive: true });
   await copyFile(join(root, "dist", "index.js"), missingSkillEntry);
+  await copyFile(join(root, "package.json"), join(missingSkillRoot, "package.json"));
 
   const missingSkillPlugin = (
     await import(`${pathToFileURL(missingSkillEntry).href}?missing-skill`)
@@ -115,11 +122,11 @@ try {
     }),
   );
 
-  assert.deepEqual(mcp.get("kwin-mcp"), { type: "local", command: ["uvx", "kwin-mcp"] });
+  assert.deepEqual(mcp.get(serverName), { type: "local", command: command });
   assert.equal(skillTransformCalls, 0);
   assert.equal(skills.size, 0);
 } finally {
   await rm(missingSkillRoot, { recursive: true, force: true });
 }
 
-console.log("OpenCode V2 plugin contract checks passed");
+console.log(`${packageName}: OpenCode V2 plugin contract checks passed`);

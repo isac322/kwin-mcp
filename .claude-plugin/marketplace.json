@@ -8,13 +8,13 @@
   },
   "metadata": {
     "description": "kwin-mcp marketplace \u2014 MCP server and skill for Linux KDE Plasma 6 Wayland desktop GUI automation (virtual sessions for headless testing, live sessions for real-desktop / container / kiosk control).",
-    "version": "1.0.1"
+    "version": "1.0.2"
   },
   "plugins": [
     {
       "name": "kwin-mcp",
       "source": "./integrations/claude-code",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "description": "Bundles the kwin-mcp MCP server (uvx kwin-mcp) plus the kwin-desktop-automation skill that teaches session-mode selection, the observe-act-verify loop, element refs, ASCII vs Unicode typing, held input, and platform pitfalls (global logical coordinates, QMenu invisibility, EIS edge limits, clipboard opt-in).",
       "category": "automation",
       "keywords": [
@@ -35,8 +35,8 @@
         "live-desktop"
       ],
       "license": "MIT",
-      "homepage": "https://github.com/isac322/kwin-mcp",
-      "repository": "https://github.com/isac322/kwin-mcp",
+      "homepage": "https://github.com/isac322/agent-kwin",
+      "repository": "https://github.com/isac322/agent-kwin",
       "author": {
         "name": "Byeonghoon Yoo",
         "email": "bhyoo@bhyoo.com"

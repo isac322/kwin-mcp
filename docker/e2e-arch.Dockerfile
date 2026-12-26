@@ -147,7 +147,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     python -m venv --system-site-packages /opt/kwin-mcp-venv \
     && uv pip install \
         --python /opt/kwin-mcp-venv/bin/python \
-        /tmp/wheels/*.whl \
+        /tmp/wheels/kwin_mcp-*.whl \
     && uv pip install \
         --python /opt/kwin-mcp-venv/bin/python \
         --group /tmp/pyproject.toml:dev
@@ -157,7 +157,7 @@ ARG ARCH_ARCHIVE_DATE
 
 LABEL org.opencontainers.image.title="kwin-mcp E2E (Arch Linux)" \
       org.opencontainers.image.description="Reproducible virtual KWin environment for kwin-mcp end-to-end tests on Arch Linux" \
-      org.opencontainers.image.source="https://github.com/isac322/kwin-mcp" \
+      org.opencontainers.image.source="https://github.com/isac322/agent-kwin" \
       org.opencontainers.image.base.name="archlinux:base-20260920.0.596911" \
       org.opencontainers.image.base.digest="sha256:f3691b4dde62ba4c4b6f0ae2c1fbf28e8c0c8c4b9a35c7e06dc1f70e21aa29f6" \
       io.github.isac322.kwin-mcp.arch-archive-date="${ARCH_ARCHIVE_DATE}"

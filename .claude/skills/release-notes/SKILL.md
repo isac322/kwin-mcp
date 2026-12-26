@@ -1,6 +1,6 @@
 # Release Notes Generator
 
-Generate SEO-optimized GitHub release notes for kwin-mcp.
+Generate SEO-optimized GitHub release notes for agent-kwin.
 
 ## Usage
 
@@ -44,7 +44,7 @@ If new MCP tools were added or renamed in this release, also confirm that `integ
 #### Minor+ Release Template
 
 ```markdown
-kwin-mcp vX.Y.Z <one-line value proposition with primary keywords>.
+agent-kwin vX.Y.Z <one-line value proposition with primary keywords>.
 
 ## Highlights
 
@@ -63,25 +63,25 @@ kwin-mcp vX.Y.Z <one-line value proposition with primary keywords>.
 
 \```bash
 # Using uv (recommended)
-uv tool install kwin-mcp
+uv tool install agent-kwin
 
 # Using pip
-pip install kwin-mcp
+pip install agent-kwin
 \```
 
-**Full Changelog**: https://github.com/isac322/kwin-mcp/compare/vPREVIOUS...vCURRENT
+**Full Changelog**: https://github.com/isac322/agent-kwin/compare/vPREVIOUS...vCURRENT
 ```
 
 #### Patch Release Template
 
 ```markdown
-kwin-mcp vX.Y.Z <one-line summary of what was fixed/improved>.
+agent-kwin vX.Y.Z <one-line summary of what was fixed/improved>.
 
 ## What's Changed
 
 - **Change description**: Detailed explanation mentioning exact technologies and tool names
 
-**Full Changelog**: https://github.com/isac322/kwin-mcp/compare/vPREVIOUS...vCURRENT
+**Full Changelog**: https://github.com/isac322/agent-kwin/compare/vPREVIOUS...vCURRENT
 ```
 
 ### Step 4: SEO Rules for Release Notes
@@ -97,8 +97,10 @@ kwin-mcp vX.Y.Z <one-line summary of what was fixed/improved>.
 
 ### Step 5: Present for Review
 
-Show the generated release notes to the user for review before creating the GitHub release. Ask for confirmation before running:
+Show the generated release notes to the user for review before publishing the GitHub release. Ask for confirmation before running:
 
 ```bash
-gh release create vX.Y.Z --title "vX.Y.Z" --notes "..."
+gh release edit vX.Y.Z --notes-file NOTES.md --draft=false
 ```
+
+The tag's CI run created the release as a draft, with the binaries and `SHA256SUMS`. Never create it by hand: a published release cannot get files any more.
